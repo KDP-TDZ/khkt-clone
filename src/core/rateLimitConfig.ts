@@ -52,7 +52,7 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   analysesPerDay: 100,
   cooldownSeconds: 2,
   maximumConcurrentJobs: 3,
-  maximumPagesPerAnalysis: 25,
+  maximumPagesPerAnalysis: 4,
   maximumFileSizeMb: 20,
   adaptiveLongTextThresholdChars: ADAPTIVE_LONG_TEXT_CHAR_THRESHOLD,
 };

@@ -80,7 +80,7 @@ export const HERO_SLIDES: readonly HeroSlideItem[] = [
       summary:
         'StudyCheck AI hiển thị song song ảnh gốc và văn bản nhận diện để bạn xác nhận trước khi đối chiếu kiến thức, tránh chấm sai vì đọc nhầm chữ viết tay hoặc chỉ số dưới.',
       proofLabel: 'Định dạng đầu vào hỗ trợ',
-      proofValue: 'Ảnh chụp điện thoại (JPG, PNG, WEBP, HEIC), PDF nhiều trang và DOCX tối đa 25 trang',
+      proofValue: 'Ảnh chụp điện thoại (JPG, PNG, WEBP, HEIC), PDF nhiều trang và DOCX tối đa 4 trang',
       highlights: [
         { title: 'Cảnh báo vùng chữ mờ', desc: 'Đoạn có độ tin cậy OCR thấp được đánh dấu để bạn chỉnh sửa ngay trong vài giây.' },
         { title: 'Bảo toàn ký hiệu khoa học', desc: 'Hỗ trợ công thức H₂SO₄, đơn vị SI, chỉ số mũ và biểu thức toán phổ thông.' },

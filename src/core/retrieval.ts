@@ -1,12 +1,111 @@
 import type { GradeLevel, ReferenceChunk, SubjectId } from './types.js';
 
+const SUBSCRIPT_SUPERSCRIPT_MAP: Record<string, string> = {
+  '₀': '0',
+  '₁': '1',
+  '₂': '2',
+  '₃': '3',
+  '₄': '4',
+  '₅': '5',
+  '₆': '6',
+  '₇': '7',
+  '₈': '8',
+  '₉': '9',
+  '⁰': '^0',
+  '¹': '^1',
+  '²': '^2',
+  '³': '^3',
+  '⁴': '^4',
+  '⁵': '^5',
+  '⁶': '^6',
+  '⁷': '^7',
+  '⁸': '^8',
+  '⁹': '^9',
+  '−': '-',
+  '÷': '/',
+};
+
+const ACADEMIC_SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
+  ['vận tốc', 'tốc độ'],
+  ['liên kết hiđro', 'liên kết hydrogen'],
+  ['hiđro', 'hydrogen'],
+  ['oxi', 'oxygen'],
+  ['nitơ', 'nitrogen'],
+  ['cacbon', 'carbon'],
+  ['lưu huỳnh', 'sulfur'],
+  ['axit', 'acid'],
+  ['bazơ', 'base'],
+  ['ancol', 'alcohol'],
+  ['este', 'ester'],
+  ['điện áp', 'hiệu điện thế'],
+  ['gia tốc trọng trường', 'gia tốc rơi tự do'],
+];
+
+function normalizeFormulaSymbols(text: string): string {
+  return text.replace(/[₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹−÷]/g, (ch) => SUBSCRIPT_SUPERSCRIPT_MAP[ch] ?? ch);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractFormulaTokens(normalizedLowerText: string): string[] {
+  const prepared = normalizeFormulaSymbols(normalizedLowerText);
+  const formulas = new Set<string>();
+
+  // 1. Expressions containing math/physics/chemistry operators (=, +, -, /, ^) with at least one letter
+  const operatorExprRegex = /[a-z0-9_]+(?:\s*[=+\-/^]\s*[a-z0-9_]+)+/g;
+  for (const match of prepared.matchAll(operatorExprRegex)) {
+    const compact = match[0].replace(/\s+/g, '');
+    if (compact.length >= 2 && /[a-z]/.test(compact)) {
+      formulas.add(compact);
+    }
+  }
+
+  // 2. Chemical formulas / indexed physics symbols with letter+digit or digit+letter (e.g. v0, h2so4, fe2o3)
+  const indexedSymbolRegex = /\b[a-z0-9]*?(?:[a-z]\d|\d[a-z])[a-z0-9]*\b/g;
+  for (const match of prepared.matchAll(indexedSymbolRegex)) {
+    const token = match[0];
+    if (token.length >= 2) {
+      formulas.add(token);
+    }
+  }
+
+  return Array.from(formulas);
+}
+
+function expandAcademicSynonyms(normalizedLowerText: string): string[] {
+  const collapsed = normalizedLowerText.replace(/\s+/g, ' ');
+  const extraTokens: string[] = [];
+
+  for (const group of ACADEMIC_SYNONYM_GROUPS) {
+    const matched = group.some((phrase) => {
+      const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(phrase)}(?![\\p{L}\\p{N}])`, 'u');
+      return pattern.test(collapsed);
+    });
+    if (!matched) continue;
+    for (const phrase of group) {
+      for (const part of phrase.split(/\s+/)) {
+        if (part.length >= 2) {
+          extraTokens.push(part);
+        }
+      }
+    }
+  }
+
+  return extraTokens;
+}
+
 function tokenizeVietnamese(text: string): string[] {
-  return text
-    .toLowerCase()
-    .normalize('NFC')
+  const normalized = (text || '').toLowerCase().normalize('NFC');
+  const formulaTokens = extractFormulaTokens(normalized);
+  const synonymTokens = expandAcademicSynonyms(normalized);
+  const baseTokens = normalized
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
     .filter((token) => token.length >= 2);
+
+  return [...baseTokens, ...formulaTokens, ...synonymTokens];
 }
 
 export interface RetrievedChunkResult {

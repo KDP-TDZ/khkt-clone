@@ -137,7 +137,6 @@ import {
   type BearApiReasoningEffort,
 } from './bearApiProvider.js';
 import { resolveScopedApiKeyForStage } from './singleKeyService.js';
-import { tryBuildPresetRawEvalForDocument } from './presetAnalysisCache.js';
 
 export interface TokenTelemetry {
   promptTokens: number;
@@ -1719,31 +1718,7 @@ export class KnowledgeAnalysisService {
     const gradeModelsUsed: string[] = [];
     const gradeProvidersUsed: AiProviderId[] = [];
 
-    const enablePresetAnalysisCache = process.env.ENABLE_PRESET_ANALYSIS_CACHE === 'true';
-    const presetRawEval = enablePresetAnalysisCache
-      ? tryBuildPresetRawEvalForDocument({
-          fullText,
-          pages,
-          fixedRubric,
-        })
-      : null;
-
-    if (presetRawEval) {
-      rawEval = presetRawEval;
-      primaryRoutedResult = {
-        data: { data: presetRawEval, resolvedModel: resolvedPrimaryModel },
-        modelId: resolvedPrimaryModel,
-        requestedModel: resolvedPrimaryModel,
-        actualModel: resolvedPrimaryModel,
-        usedFallback: false,
-        usedOverride: effectiveStrictModelLock,
-        cached: false,
-        promptVersion: GRADING_PROMPT_VERSION,
-        configVersion: effectiveConfig.configVersion || 1,
-      };
-      gradeModelsUsed.push(resolvedPrimaryModel);
-      gradeProvidersUsed.push(detectProviderIdFromModel(resolvedPrimaryModel));
-    } else if (gradingClusters.length >= 2 && !forceSinglePass) {
+    if (gradingClusters.length >= 2 && !forceSinglePass) {
       const slot1Primary = resolvedPrimaryModel;
       const slot1Fallback = resolvedFallbackModel;
       const slot2Primary = resolvedPrimaryModel;

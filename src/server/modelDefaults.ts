@@ -147,7 +147,7 @@ export const DEFAULT_TASK_MODELS: Record<AiTaskType, TaskModelConfig> = {
   },
   knowledge_analysis: {
     defaultModel: 'bear:gpt-6-sol',
-    fallbackModel: 'bear:gpt-6-sol',
+    fallbackModel: UNIFIED_VERIFY_MODEL,
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,

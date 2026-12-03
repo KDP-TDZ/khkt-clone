@@ -26,7 +26,7 @@ import {
   validateCloudflareAccountId,
   validateCloudflareToken,
 } from './singleKeyService.js';
-import { DEFAULT_TASK_MODELS, MODEL_CATALOG } from './modelDefaults.js';
+import { DEFAULT_TASK_MODELS, MODEL_CATALOG, UNIFIED_VERIFY_MODEL } from './modelDefaults.js';
 
 test('isMistralModelId, isGroqModelId, isCloudflareModelId, and prefix strippers handle 3-provider IDs cleanly', () => {
   assert.equal(isMistralModelId('mistral:mistral-small-latest'), true);
@@ -143,7 +143,7 @@ test('MODEL_CATALOG prioritizes BearAPI (#1) and retains legacy 3-provider free 
     const taskModel = DEFAULT_TASK_MODELS[t].defaultModel;
     if (t === 'knowledge_analysis') {
       assert.equal(taskModel, 'bear:gpt-6-sol');
-      assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, taskModel);
+      assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, UNIFIED_VERIFY_MODEL);
     } else {
       assert.ok(taskModel.startsWith('bear:'));
       assert.ok(DEFAULT_TASK_MODELS[t].fallbackModel.startsWith('bear:'));

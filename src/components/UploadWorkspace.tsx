@@ -128,7 +128,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
   const aiEnabled = systemStatus ? systemStatus.enabled : true;
   const maxFileMb = systemStatus?.rateLimitConfig?.maximumFileSizeMb || 20;
   const uploadLimits = getEffectiveUploadLimits(maxFileMb);
-  const maxPages = systemStatus?.rateLimitConfig?.maximumPagesPerAnalysis || 25;
+  const maxPages = systemStatus?.rateLimitConfig?.maximumPagesPerAnalysis || 4;
   const hasManualScope = selectedSubject !== 'auto';
 
   useEffect(() => {

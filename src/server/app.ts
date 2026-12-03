@@ -57,7 +57,6 @@ import {
   TextbookSynthesisService,
   type TokenTelemetry,
 } from './geminiPipeline.js';
-import { matchesAnyPresetDocument } from './presetAnalysisCache.js';
 import {
   ingestReferenceFromDocxBuffer,
   ingestReferenceFromPdfBuffer,
@@ -640,7 +639,7 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.post('/api/ai/extract', requireAuth, upload.array('files', 25), async (req, res) => {
+  app.post('/api/ai/extract', requireAuth, upload.array('files', 4), async (req, res) => {
     const user = req.authUser!;
     const tokens: TokenTelemetry = { promptTokens: 0, candidateTokens: 0, totalTokens: 0 };
     let guardPassed = false;
@@ -989,13 +988,10 @@ export function createApiApp(): express.Express {
         ? `${user.uid}:analyze:${idempotencyKey}:${canonicalDocSignature.slice(0, 12)}`
         : '';
 
-      const isPresetDoc = matchesAnyPresetDocument(
-        canonicalPages.map((p) => p.rawText).join('\n')
-      );
       const hasOneTimeOverride = Boolean(
         preCfg.taskModels?.knowledge_analysis?.oneTimeOverrideModel
       );
-      if (!isPresetDoc && !hasOneTimeOverride && scopedUserIdempotencyKey) {
+      if (!hasOneTimeOverride && scopedUserIdempotencyKey) {
         const userCached = getIdempotentResult(scopedUserIdempotencyKey);
         if (userCached) {
           res.json(userCached);
@@ -1015,7 +1011,7 @@ export function createApiApp(): express.Express {
       }
       guardPassed = true;
 
-      if (!isPresetDoc && !hasOneTimeOverride) {
+      if (!hasOneTimeOverride) {
         const canonicalCached = getIdempotentResult(canonicalAnalyzeCacheKey) as
           | Record<string, unknown>
           | undefined;
@@ -1059,10 +1055,10 @@ export function createApiApp(): express.Express {
           adaptiveAudit.gradeApiCount === 2 &&
           (adaptiveAudit.gradeModels?.length ?? 0) < 2
       );
-      if (!isPresetDoc && scopedUserIdempotencyKey && !wasDegradedDualGrading) {
+      if (scopedUserIdempotencyKey && !wasDegradedDualGrading) {
         setIdempotentResult(scopedUserIdempotencyKey, payload);
       }
-      if (!isPresetDoc && !result.gradingAudit?.usedOverride && !wasDegradedDualGrading) {
+      if (!result.gradingAudit?.usedOverride && !wasDegradedDualGrading) {
         setIdempotentResult(canonicalAnalyzeCacheKey, payload);
       }
 
@@ -1133,7 +1129,7 @@ export function createApiApp(): express.Express {
       advancedCount?: number;
     };
 
-    const quizSysConfig = getAuthoritativeAiConfigSnapshot();
+    const quizSysConfig = await loadAuthoritativeAiConfig(user.idToken);
     if (!quizSysConfig.enabled) {
       res.status(503).json({
         code: 'AI_SERVICE_DISABLED',
@@ -3078,14 +3074,14 @@ export function createApiApp(): express.Express {
         res.status(413).json({
           code: 'PAYLOAD_TOO_LARGE',
           error:
-            'Tệp tải lên vượt quá dung lượng cho phép. Vui lòng chọn ảnh ≤ 5MB hoặc PDF/DOCX ≤ 4MB.',
+            'Tệp tải lên vượt quá dung lượng cho phép (tối đa 12 MB mỗi tệp, tối đa 4 trang mỗi lượt).',
         });
         return;
       }
       if (err.code === 'LIMIT_FILE_COUNT') {
         res.status(400).json({
           code: 'TOO_MANY_FILES',
-          error: 'Số lượng tệp gửi lên vượt quá giới hạn tối đa 25 tệp mỗi lượt.',
+          error: 'Số lượng tệp gửi lên vượt quá giới hạn tối đa 4 trang mỗi lượt.',
         });
         return;
       }

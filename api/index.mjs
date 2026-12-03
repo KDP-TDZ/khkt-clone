@@ -14,8 +14,56 @@ var __export = (target, all) => {
 };
 
 // src/core/retrieval.ts
+function normalizeFormulaSymbols(text) {
+  return text.replace(/[₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹−÷]/g, (ch) => SUBSCRIPT_SUPERSCRIPT_MAP[ch] ?? ch);
+}
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function extractFormulaTokens(normalizedLowerText) {
+  const prepared = normalizeFormulaSymbols(normalizedLowerText);
+  const formulas = /* @__PURE__ */ new Set();
+  const operatorExprRegex = /[a-z0-9_]+(?:\s*[=+\-/^]\s*[a-z0-9_]+)+/g;
+  for (const match of prepared.matchAll(operatorExprRegex)) {
+    const compact = match[0].replace(/\s+/g, "");
+    if (compact.length >= 2 && /[a-z]/.test(compact)) {
+      formulas.add(compact);
+    }
+  }
+  const indexedSymbolRegex = /\b[a-z0-9]*?(?:[a-z]\d|\d[a-z])[a-z0-9]*\b/g;
+  for (const match of prepared.matchAll(indexedSymbolRegex)) {
+    const token = match[0];
+    if (token.length >= 2) {
+      formulas.add(token);
+    }
+  }
+  return Array.from(formulas);
+}
+function expandAcademicSynonyms(normalizedLowerText) {
+  const collapsed = normalizedLowerText.replace(/\s+/g, " ");
+  const extraTokens = [];
+  for (const group of ACADEMIC_SYNONYM_GROUPS) {
+    const matched = group.some((phrase) => {
+      const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(phrase)}(?![\\p{L}\\p{N}])`, "u");
+      return pattern.test(collapsed);
+    });
+    if (!matched) continue;
+    for (const phrase of group) {
+      for (const part of phrase.split(/\s+/)) {
+        if (part.length >= 2) {
+          extraTokens.push(part);
+        }
+      }
+    }
+  }
+  return extraTokens;
+}
 function tokenizeVietnamese(text) {
-  return text.toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((token) => token.length >= 2);
+  const normalized = (text || "").toLowerCase().normalize("NFC");
+  const formulaTokens = extractFormulaTokens(normalized);
+  const synonymTokens = expandAcademicSynonyms(normalized);
+  const baseTokens = normalized.replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((token) => token.length >= 2);
+  return [...baseTokens, ...formulaTokens, ...synonymTokens];
 }
 function sanitizeReferenceChunkForFirestore(params) {
   const safeRefId = params.referenceId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "ref_book";
@@ -166,8 +214,48 @@ function buildChunksFromPages(params) {
   }
   return chunks;
 }
+var SUBSCRIPT_SUPERSCRIPT_MAP, ACADEMIC_SYNONYM_GROUPS;
 var init_retrieval = __esm({
   "src/core/retrieval.ts"() {
+    SUBSCRIPT_SUPERSCRIPT_MAP = {
+      "\u2080": "0",
+      "\u2081": "1",
+      "\u2082": "2",
+      "\u2083": "3",
+      "\u2084": "4",
+      "\u2085": "5",
+      "\u2086": "6",
+      "\u2087": "7",
+      "\u2088": "8",
+      "\u2089": "9",
+      "\u2070": "^0",
+      "\xB9": "^1",
+      "\xB2": "^2",
+      "\xB3": "^3",
+      "\u2074": "^4",
+      "\u2075": "^5",
+      "\u2076": "^6",
+      "\u2077": "^7",
+      "\u2078": "^8",
+      "\u2079": "^9",
+      "\u2212": "-",
+      "\xF7": "/"
+    };
+    ACADEMIC_SYNONYM_GROUPS = [
+      ["v\u1EADn t\u1ED1c", "t\u1ED1c \u0111\u1ED9"],
+      ["li\xEAn k\u1EBFt hi\u0111ro", "li\xEAn k\u1EBFt hydrogen"],
+      ["hi\u0111ro", "hydrogen"],
+      ["oxi", "oxygen"],
+      ["nit\u01A1", "nitrogen"],
+      ["cacbon", "carbon"],
+      ["l\u01B0u hu\u1EF3nh", "sulfur"],
+      ["axit", "acid"],
+      ["baz\u01A1", "base"],
+      ["ancol", "alcohol"],
+      ["este", "ester"],
+      ["\u0111i\u1EC7n \xE1p", "hi\u1EC7u \u0111i\u1EC7n th\u1EBF"],
+      ["gia t\u1ED1c tr\u1ECDng tr\u01B0\u1EDDng", "gia t\u1ED1c r\u01A1i t\u1EF1 do"]
+    ];
   }
 });
 
@@ -1141,7 +1229,7 @@ var DEFAULT_TASK_MODELS = {
   },
   knowledge_analysis: {
     defaultModel: "bear:gpt-6-sol",
-    fallbackModel: "bear:gpt-6-sol",
+    fallbackModel: UNIFIED_VERIFY_MODEL,
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
@@ -5564,7 +5652,7 @@ var DEFAULT_RATE_LIMITS = {
   analysesPerDay: 100,
   cooldownSeconds: 2,
   maximumConcurrentJobs: 3,
-  maximumPagesPerAnalysis: 25,
+  maximumPagesPerAnalysis: 4,
   maximumFileSizeMb: 20,
   adaptiveLongTextThresholdChars: ADAPTIVE_LONG_TEXT_CHAR_THRESHOLD
 };
@@ -8824,861 +8912,6 @@ var EXAM_TYPE_LABELS = {
   on_tap_tong_hop: "\u0110\u1EC1 \xF4n t\u1EADp t\u1ED5ng h\u1EE3p"
 };
 
-// src/server/presetAnalysisCache.ts
-function normalizeMatchText(text) {
-  return (text || "").normalize("NFC").toLowerCase().replace(/\u2212/g, "-").replace(/\s+/g, " ").trim();
-}
-function matchesPhysics10ReviewPreset(fullText) {
-  const norm = normalizeMatchText(fullText);
-  if (norm.length < 1800 || norm.length > 9e3) {
-    return false;
-  }
-  const requiredMarkers = [
-    "m\xF4 t\u1EA3 chuy\u1EC3n \u0111\u1ED9ng",
-    "chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u",
-    "s\u1EF1 r\u01A1i t\u1EF1 do v\xE0 chuy\u1EC3n \u0111\u1ED9ng n\xE9m",
-    "ba \u0111\u1ECBnh lu\u1EADt newton v\xE0 l\u1EF1c",
-    "t\u1ED1c \u0111\u1ED9 trung b\xECnh b\u1EB1ng \u0111\u1ED9 d\u1ECBch chuy\u1EC3n chia cho th\u1EDDi gian chuy\u1EC3n \u0111\u1ED9ng",
-    "m\xE9t tr\xEAn gi\xE2y (m/s), gi\u1ED1ng v\u1EDBi v\u1EADn t\u1ED1c",
-    "m\u1ED9t l\u1EF1c c\xF9ng chi\u1EC1u, c\xF3 \u0111\u1ED9 l\u1EDBn l\u1EDBn h\u01A1n v\xE0 c\u1EA3 hai l\u1EF1c \u0111\u1EB7t l\xEAn v\u1EADt b"
-  ];
-  return requiredMarkers.every((marker) => norm.includes(marker));
-}
-function matchesMath10Sem1ReviewPreset(fullText) {
-  const norm = normalizeMatchText(fullText);
-  if (norm.length < 1800 || norm.length > 9500) {
-    return false;
-  }
-  const requiredMarkers = [
-    "m\u1EC7nh \u0111\u1EC1 v\xE0 t\u1EADp h\u1EE3p",
-    "c\xE1c ph\xE9p to\xE1n tr\xEAn t\u1EADp h\u1EE3p",
-    "b\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n",
-    "h\xE0m s\u1ED1 v\xE0 h\xE0m s\u1ED1 b\u1EADc hai",
-    "d\u1EA5u tam th\u1EE9c b\u1EADc hai v\xE0 ph\u01B0\u01A1ng tr\xECnh quy v\u1EC1 b\u1EADc hai",
-    "h\u1EC7 th\u1EE9c l\u01B0\u1EE3ng trong tam gi\xE1c",
-    "2 \u2282 a v\xE0 {2} \u2208 a",
-    "a/sin a = b/sin b = c/sin c = r",
-    "trong \u0111\xF3 p = a + b + c"
-  ];
-  return requiredMarkers.every((marker) => norm.includes(marker));
-}
-function matchesAnyPresetDocument(fullText) {
-  return matchesPhysics10ReviewPreset(fullText) || matchesMath10Sem1ReviewPreset(fullText);
-}
-function locateBlockForText(pages, searchTargets) {
-  const targets = searchTargets.map((t) => normalizeMatchText(t || "")).filter((t) => t.length >= 6);
-  for (const target of targets) {
-    for (const page of pages) {
-      for (const block of page.blocks || []) {
-        if (normalizeMatchText(block.extractedText).includes(target)) {
-          return {
-            blockId: block.blockId,
-            sourcePage: page.pageNumber || 1
-          };
-        }
-      }
-    }
-  }
-  return { sourcePage: pages[0]?.pageNumber || 1 };
-}
-var PHYSICS_10_PRESET_CLAIMS = [
-  {
-    sourceText: "Chuy\u1EC3n \u0111\u1ED9ng c\u01A1 l\xE0 s\u1EF1 thay \u0111\u1ED5i v\u1ECB tr\xED c\u1EE7a v\u1EADt theo th\u1EDDi gian so v\u1EDBi v\u1EADt \u0111\u01B0\u1EE3c ch\u1ECDn l\xE0m m\u1ED1c. M\u1ED9t v\u1EADt c\xF3 th\u1EC3 \u0111\u1EE9ng y\xEAn so v\u1EDBi v\u1EADt n\xE0y nh\u01B0ng l\u1EA1i chuy\u1EC3n \u0111\u1ED9ng so v\u1EDBi v\u1EADt kh\xE1c, v\xEC v\u1EADy tr\u1EA1ng th\xE1i chuy\u1EC3n \u0111\u1ED9ng c\xF3 t\xEDnh t\u01B0\u01A1ng \u0111\u1ED1i.",
-    chapter: "M\xF4 t\u1EA3 chuy\u1EC3n \u0111\u1ED9ng",
-    concept: "Chuy\u1EC3n \u0111\u1ED9ng c\u01A1 v\xE0 t\xEDnh t\u01B0\u01A1ng \u0111\u1ED1i c\u1EE7a chuy\u1EC3n \u0111\u1ED9ng",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK V\u1EADt l\xED 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "\u0110\u1EC3 m\xF4 t\u1EA3 chuy\u1EC3n \u0111\u1ED9ng, c\u1EA7n x\xE1c \u0111\u1ECBnh v\u1EADt m\u1ED1c, h\u1EC7 t\u1ECDa \u0111\u1ED9 v\xE0 m\u1ED1c th\u1EDDi gian.",
-    errorSpan: "c\u1EA7n x\xE1c \u0111\u1ECBnh v\u1EADt m\u1ED1c, h\u1EC7 t\u1ECDa \u0111\u1ED9 v\xE0 m\u1ED1c th\u1EDDi gian.",
-    shortFix: "B\u1ED5 sung \u0111\u1ED3ng h\u1ED3 \u0111o th\u1EDDi gian \u0111\u1EC3 th\xE0nh h\u1EC7 quy chi\u1EBFu \u0111\u1EA7y \u0111\u1EE7 (v\u1EADt m\u1ED1c, h\u1EC7 t\u1ECDa \u0111\u1ED9, m\u1ED1c th\u1EDDi gian, \u0111\u1ED3ng h\u1ED3).",
-    chapter: "M\xF4 t\u1EA3 chuy\u1EC3n \u0111\u1ED9ng",
-    concept: "H\u1EC7 quy chi\u1EBFu v\xE0 c\xE1ch x\xE1c \u0111\u1ECBnh v\u1ECB tr\xED, th\u1EDDi gian",
-    importanceWeight: 2,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "Thi\u1EBFu \u0111\u1ED3ng h\u1ED3 \u0111o th\u1EDDi gian \u0111\u1EC3 ho\xE0n ch\u1EC9nh kh\xE1i ni\u1EC7m h\u1EC7 quy chi\u1EBFu (v\u1EADt l\xE0m m\u1ED1c, h\u1EC7 t\u1ECDa \u0111\u1ED9, m\u1ED1c th\u1EDDi gian v\xE0 \u0111\u1ED3ng h\u1ED3).",
-    correctKnowledge: "H\u1EC7 quy chi\u1EBFu \u0111\u1EA7y \u0111\u1EE7 g\u1ED3m: v\u1EADt l\xE0m m\u1ED1c g\u1EAFn v\u1EDBi h\u1EC7 t\u1ECDa \u0111\u1ED9, m\u1ED1c th\u1EDDi gian v\xE0 \u0111\u1ED3ng h\u1ED3 \u0111o th\u1EDDi gian."
-  },
-  {
-    sourceText: "\u0110\u1ED9 d\u1ECBch chuy\u1EC3n l\xE0 \u0111\u1EA1i l\u01B0\u1EE3ng vect\u01A1, cho bi\u1EBFt s\u1EF1 thay \u0111\u1ED5i v\u1ECB tr\xED c\u1EE7a v\u1EADt. Qu\xE3ng \u0111\u01B0\u1EDDng l\xE0 \u0111\u1ED9 d\xE0i \u0111\u01B0\u1EDDng \u0111i th\u1EF1c t\u1EBF v\xE0 l\xE0 \u0111\u1EA1i l\u01B0\u1EE3ng v\xF4 h\u01B0\u1EDBng. Trong m\u1ED9t chuy\u1EC3n \u0111\u1ED9ng b\u1EA5t k\u1EF3, \u0111\u1ED9 l\u1EDBn \u0111\u1ED9 d\u1ECBch chuy\u1EC3n kh\xF4ng v\u01B0\u1EE3t qu\xE1 qu\xE3ng \u0111\u01B0\u1EDDng \u0111i \u0111\u01B0\u1EE3c.",
-    chapter: "M\xF4 t\u1EA3 chuy\u1EC3n \u0111\u1ED9ng",
-    concept: "Ph\xE2n bi\u1EC7t \u0111\u1ED9 d\u1ECBch chuy\u1EC3n v\xE0 qu\xE3ng \u0111\u01B0\u1EDDng",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK V\u1EADt l\xED 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "T\u1ED1c \u0111\u1ED9 trung b\xECnh b\u1EB1ng \u0111\u1ED9 d\u1ECBch chuy\u1EC3n chia cho th\u1EDDi gian chuy\u1EC3n \u0111\u1ED9ng, n\xEAn c\xF3 th\u1EC3 mang gi\xE1 tr\u1ECB \xE2m n\u1EBFu v\u1EADt \u0111i ng\u01B0\u1EE3c chi\u1EC1u.",
-    errorSpan: "T\u1ED1c \u0111\u1ED9 trung b\xECnh b\u1EB1ng \u0111\u1ED9 d\u1ECBch chuy\u1EC3n chia cho th\u1EDDi gian chuy\u1EC3n \u0111\u1ED9ng, n\xEAn c\xF3 th\u1EC3 mang gi\xE1 tr\u1ECB \xE2m n\u1EBFu v\u1EADt \u0111i ng\u01B0\u1EE3c chi\u1EC1u.",
-    shortFix: "S\u1EEDa th\xE0nh: T\u1ED1c \u0111\u1ED9 trung b\xECnh = qu\xE3ng \u0111\u01B0\u1EDDng / th\u1EDDi gian (lu\xF4n \u2265 0); v\u1EADn t\u1ED1c trung b\xECnh m\u1EDBi t\xEDnh b\u1EB1ng \u0111\u1ED9 d\u1ECBch chuy\u1EC3n / th\u1EDDi gian.",
-    chapter: "M\xF4 t\u1EA3 chuy\u1EC3n \u0111\u1ED9ng",
-    concept: "T\u1ED1c \u0111\u1ED9 trung b\xECnh v\xE0 v\u1EADn t\u1ED1c trung b\xECnh",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai \u0111\u1ECBnh ngh\u0129a: t\u1ED1c \u0111\u1ED9 trung b\xECnh b\u1EB1ng qu\xE3ng \u0111\u01B0\u1EDDng \u0111i \u0111\u01B0\u1EE3c chia cho th\u1EDDi gian (v_tb = s/t) n\xEAn lu\xF4n kh\xF4ng \xE2m. \u0110\u1EA1i l\u01B0\u1EE3ng b\u1EB1ng \u0111\u1ED9 d\u1ECBch chuy\u1EC3n chia cho th\u1EDDi gian v\xE0 c\xF3 th\u1EC3 \xE2m l\xE0 v\u1EADn t\u1ED1c trung b\xECnh.",
-    correctKnowledge: "T\u1ED1c \u0111\u1ED9 trung b\xECnh = qu\xE3ng \u0111\u01B0\u1EDDng / th\u1EDDi gian (v_tb = s/t \u2265 0). V\u1EADn t\u1ED1c trung b\xECnh = \u0111\u1ED9 d\u1ECBch chuy\u1EC3n / th\u1EDDi gian (v = d/t), c\xF3 th\u1EC3 \xE2m khi v\u1EADt chuy\u1EC3n \u0111\u1ED9ng ng\u01B0\u1EE3c chi\u1EC1u d\u01B0\u01A1ng."
-  },
-  {
-    sourceText: "V\u1EADn t\u1ED1c trung b\xECnh \u0111\u01B0\u1EE3c x\xE1c \u0111\u1ECBnh b\u1EB1ng \u0111\u1ED9 d\u1ECBch chuy\u1EC3n chia cho kho\u1EA3ng th\u1EDDi gian th\u1EF1c hi\u1EC7n \u0111\u1ED9 d\u1ECBch chuy\u1EC3n. Hai \u0111\u1EA1i l\u01B0\u1EE3ng n\xE0y kh\xF4ng ph\u1EA3i l\xFAc n\xE0o c\u0169ng c\xF3 c\xF9ng gi\xE1 tr\u1ECB s\u1ED1.",
-    chapter: "M\xF4 t\u1EA3 chuy\u1EC3n \u0111\u1ED9ng",
-    concept: "V\u1EADn t\u1ED1c trung b\xECnh",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK V\u1EADt l\xED 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "Chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u l\xE0 chuy\u1EC3n \u0111\u1ED9ng c\xF3 gia t\u1ED1c kh\xF4ng \u0111\u1ED5i theo th\u1EDDi gian. N\u1EBFu gia t\u1ED1c c\xF9ng h\u01B0\u1EDBng v\u1EDBi v\u1EADn t\u1ED1c th\xEC t\u1ED1c \u0111\u1ED9 t\u0103ng; n\u1EBFu gia t\u1ED1c ng\u01B0\u1EE3c h\u01B0\u1EDBng v\u1EDBi v\u1EADn t\u1ED1c th\xEC t\u1ED1c \u0111\u1ED9 gi\u1EA3m.",
-    chapter: "Chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u",
-    concept: "Kh\xE1i ni\u1EC7m chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng nhanh d\u1EA7n \u0111\u1EC1u v\xE0 ch\u1EADm d\u1EA7n \u0111\u1EC1u",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK V\u1EADt l\xED 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "Trong h\u1EC7 SI, gia t\u1ED1c c\xF3 \u0111\u01A1n v\u1ECB l\xE0 m\xE9t tr\xEAn gi\xE2y (m/s), gi\u1ED1ng v\u1EDBi v\u1EADn t\u1ED1c.",
-    errorSpan: "m\xE9t tr\xEAn gi\xE2y (m/s), gi\u1ED1ng v\u1EDBi v\u1EADn t\u1ED1c.",
-    shortFix: "S\u1EEDa \u0111\u01A1n v\u1ECB gia t\u1ED1c trong h\u1EC7 SI th\xE0nh m\xE9t tr\xEAn gi\xE2y b\xECnh ph\u01B0\u01A1ng (m/s\xB2), kh\xE1c v\u1EDBi v\u1EADn t\u1ED1c (m/s).",
-    chapter: "Chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u",
-    concept: "\u0110\u01A1n v\u1ECB c\u1EE7a gia t\u1ED1c trong h\u1EC7 SI",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai \u0111\u01A1n v\u1ECB SI c\u1EE7a gia t\u1ED1c: \u0111\u01A1n v\u1ECB chu\u1EA9n c\u1EE7a gia t\u1ED1c l\xE0 m\xE9t tr\xEAn gi\xE2y b\xECnh ph\u01B0\u01A1ng (m/s\xB2), kh\xF4ng ph\u1EA3i m/s (m/s l\xE0 \u0111\u01A1n v\u1ECB c\u1EE7a v\u1EADn t\u1ED1c/t\u1ED1c \u0111\u1ED9).",
-    correctKnowledge: "Trong h\u1EC7 SI, gia t\u1ED1c c\xF3 \u0111\u01A1n v\u1ECB l\xE0 m\xE9t tr\xEAn gi\xE2y b\xECnh ph\u01B0\u01A1ng (m/s\xB2), kh\xE1c v\u1EDBi \u0111\u01A1n v\u1ECB c\u1EE7a v\u1EADn t\u1ED1c (m/s)."
-  },
-  {
-    sourceText: "V\u1EDBi chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u, v\u1EADn t\u1ED1c t\u1EA1i th\u1EDDi \u0111i\u1EC3m t c\xF3 th\u1EC3 x\xE1c \u0111\u1ECBnh b\u1EB1ng c\xF4ng th\u1EE9c v = v0 + at. \u0110\u1ED9 d\u1ECBch chuy\u1EC3n trong th\u1EDDi gian t \u0111\u01B0\u1EE3c x\xE1c \u0111\u1ECBnh b\u1EDFi d = v0t + 1/2 at\xB2 khi ch\u1ECDn chi\u1EC1u d\u01B0\u01A1ng ph\xF9 h\u1EE3p.",
-    errorSpan: "v = v0 + at. \u0110\u1ED9 d\u1ECBch chuy\u1EC3n trong th\u1EDDi gian t \u0111\u01B0\u1EE3c x\xE1c \u0111\u1ECBnh b\u1EDFi d = v0t + 1/2 at\xB2",
-    shortFix: "N\xEAu r\xF5 \u0111i\u1EC1u ki\u1EC7n m\u1ED1c th\u1EDDi gian t0 = 0 v\xE0 b\u1ED5 sung c\xF4ng th\u1EE9c \u0111\u1ED9c l\u1EADp th\u1EDDi gian v\xB2 - v0\xB2 = 2ad.",
-    chapter: "Chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u",
-    concept: "C\xE1c c\xF4ng th\u1EE9c chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u",
-    importanceWeight: 3,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "Hai c\xF4ng th\u1EE9c \u0111\xFAng khi ch\u1ECDn m\u1ED1c th\u1EDDi gian t0 = 0, nh\u01B0ng b\xE0i \xF4n t\u1EADp c\xF2n thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n t0 = 0 v\xE0 c\xF4ng th\u1EE9c \u0111\u1ED9c l\u1EADp th\u1EDDi gian v\xB2 - v0\xB2 = 2ad.",
-    correctKnowledge: "V\u1EDBi t0 = 0: v = v0 + at; d = v0t + 1/2 at\xB2; c\xF4ng th\u1EE9c li\xEAn h\u1EC7 \u0111\u1ED9c l\u1EADp th\u1EDDi gian: v\xB2 - v0\xB2 = 2ad."
-  },
-  {
-    sourceText: "\u0110\u1ED3 th\u1ECB v\u1EADn t\u1ED1c \u2013 th\u1EDDi gian c\u1EE7a chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u l\xE0 \u0111\u01B0\u1EDDng th\u1EB3ng. \u0110\u1ED9 d\u1ED1c c\u1EE7a \u0111\u1ED3 th\u1ECB cho bi\u1EBFt gia t\u1ED1c, c\xF2n di\u1EC7n t\xEDch \u0111\u1EA1i s\u1ED1 d\u01B0\u1EDBi \u0111\u1ED3 th\u1ECB bi\u1EC3u di\u1EC5n \u0111\u1ED9 d\u1ECBch chuy\u1EC3n trong kho\u1EA3ng th\u1EDDi gian x\xE9t.",
-    chapter: "Chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u",
-    concept: "\u0110\u1ED3 th\u1ECB v\u1EADn t\u1ED1c \u2013 th\u1EDDi gian (v\u2013t)",
-    importanceWeight: 2,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK V\u1EADt l\xED 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "S\u1EF1 r\u01A1i t\u1EF1 do l\xE0 chuy\u1EC3n \u0111\u1ED9ng ch\u1EC9 d\u01B0\u1EDBi t\xE1c d\u1EE5ng c\u1EE7a tr\u1ECDng l\u1EF1c, khi c\xF3 th\u1EC3 b\u1ECF qua \u1EA3nh h\u01B0\u1EDFng c\u1EE7a l\u1EF1c c\u1EA3n kh\xF4ng kh\xED. G\u1EA7n m\u1EB7t \u0111\u1EA5t, gia t\u1ED1c r\u01A1i t\u1EF1 do c\xF3 ph\u01B0\u01A1ng th\u1EB3ng \u0111\u1EE9ng, chi\u1EC1u h\u01B0\u1EDBng xu\u1ED1ng v\xE0 \u0111\u1ED9 l\u1EDBn x\u1EA5p x\u1EC9 9,8 m/s\xB2.",
-    chapter: "S\u1EF1 r\u01A1i t\u1EF1 do v\xE0 chuy\u1EC3n \u0111\u1ED9ng n\xE9m",
-    concept: "\u0110\u1ECBnh ngh\u0129a s\u1EF1 r\u01A1i t\u1EF1 do v\xE0 \u0111\u1EB7c \u0111i\u1EC3m gia t\u1ED1c r\u01A1i t\u1EF1 do",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK V\u1EADt l\xED 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "Trong \u0111i\u1EC1u ki\u1EC7n r\u01A1i t\u1EF1 do t\u1EEB tr\u1EA1ng th\xE1i ngh\u1EC9, v\u1EADn t\u1ED1c t\u0103ng \u0111\u1EC1u theo th\u1EDDi gian. Qu\xE3ng \u0111\u01B0\u1EDDng r\u01A1i sau th\u1EDDi gian t \u0111\u01B0\u1EE3c t\xEDnh b\u1EB1ng s = 1/2 gt\xB2.",
-    errorSpan: "Qu\xE3ng \u0111\u01B0\u1EDDng r\u01A1i sau th\u1EDDi gian t \u0111\u01B0\u1EE3c t\xEDnh b\u1EB1ng s = 1/2 gt\xB2.",
-    shortFix: "B\u1ED5 sung c\xF4ng th\u1EE9c v\u1EADn t\u1ED1c v = gt v\xE0 c\xF4ng th\u1EE9c \u0111\u1ED9c l\u1EADp th\u1EDDi gian v\xB2 = 2gs (v\u1EDBi v0 = 0, t0 = 0).",
-    chapter: "S\u1EF1 r\u01A1i t\u1EF1 do v\xE0 chuy\u1EC3n \u0111\u1ED9ng n\xE9m",
-    concept: "C\xF4ng th\u1EE9c s\u1EF1 r\u01A1i t\u1EF1 do",
-    importanceWeight: 3,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "\u0110\xFAng c\xF4ng th\u1EE9c qu\xE3ng \u0111\u01B0\u1EDDng khi r\u01A1i t\u1EEB tr\u1EA1ng th\xE1i ngh\u1EC9 (v0 = 0, t0 = 0), nh\u01B0ng thi\u1EBFu c\xF4ng th\u1EE9c t\xEDnh v\u1EADn t\u1ED1c t\u1EE9c th\u1EDDi v = gt v\xE0 h\u1EC7 th\u1EE9c v = \u221A(2gs).",
-    correctKnowledge: "Khi r\u01A1i t\u1EF1 do t\u1EEB tr\u1EA1ng th\xE1i ngh\u1EC9 (v0 = 0, t0 = 0): v = gt, s = 1/2 gt\xB2 v\xE0 v\xB2 = 2gs."
-  },
-  {
-    sourceText: "N\xE9m ngang l\xE0 s\u1EF1 k\u1EBFt h\u1EE3p c\u1EE7a chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng \u0111\u1EC1u theo ph\u01B0\u01A1ng ngang v\xE0 chuy\u1EC3n \u0111\u1ED9ng r\u01A1i t\u1EF1 do theo ph\u01B0\u01A1ng th\u1EB3ng \u0111\u1EE9ng. N\u1EBFu b\u1ECF qua s\u1EE9c c\u1EA3n kh\xF4ng kh\xED, hai chuy\u1EC3n \u0111\u1ED9ng th\xE0nh ph\u1EA7n c\xF3 th\u1EC3 \u0111\u01B0\u1EE3c x\xE9t \u0111\u1ED9c l\u1EADp.",
-    chapter: "S\u1EF1 r\u01A1i t\u1EF1 do v\xE0 chuy\u1EC3n \u0111\u1ED9ng n\xE9m",
-    concept: "Ph\xE2n t\xEDch chuy\u1EC3n \u0111\u1ED9ng n\xE9m ngang",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK V\u1EADt l\xED 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "V\u1EADt n\xE9m ngang t\u1EEB \u0111\u1ED9 cao h c\xF3 th\u1EDDi gian r\u01A1i ph\u1EE5 thu\u1ED9c v\xE0o h v\xE0 g, kh\xF4ng ph\u1EE5 thu\u1ED9c v\xE0o v\u1EADn t\u1ED1c n\xE9m theo ph\u01B0\u01A1ng ngang. T\u1EA7m xa ph\u1EE5 thu\u1ED9c v\xE0o v\u1EADn t\u1ED1c ban \u0111\u1EA7u theo ph\u01B0\u01A1ng ngang v\xE0 th\u1EDDi gian r\u01A1i.",
-    errorSpan: "th\u1EDDi gian r\u01A1i ph\u1EE5 thu\u1ED9c v\xE0o h v\xE0 g, kh\xF4ng ph\u1EE5 thu\u1ED9c v\xE0o v\u1EADn t\u1ED1c n\xE9m theo ph\u01B0\u01A1ng ngang. T\u1EA7m xa ph\u1EE5 thu\u1ED9c v\xE0o v\u1EADn t\u1ED1c ban \u0111\u1EA7u theo ph\u01B0\u01A1ng ngang v\xE0 th\u1EDDi gian r\u01A1i.",
-    shortFix: "B\u1ED5 sung \u0111i\u1EC1u ki\u1EC7n b\u1ECF qua l\u1EF1c c\u1EA3n, c\xF4ng th\u1EE9c t = \u221A(2h/g), t\u1EA7m xa L = v0\xB7\u221A(2h/g) v\xE0 ph\u1EA7n chuy\u1EC3n \u0111\u1ED9ng n\xE9m xi\xEAn.",
-    chapter: "S\u1EF1 r\u01A1i t\u1EF1 do v\xE0 chuy\u1EC3n \u0111\u1ED9ng n\xE9m",
-    concept: "C\xF4ng th\u1EE9c n\xE9m ngang v\xE0 chuy\u1EC3n \u0111\u1ED9ng n\xE9m xi\xEAn",
-    importanceWeight: 3,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "\u0110\xFAng v\u1EC1 \u0111\u1ECBnh t\xEDnh khi b\u1ECF qua s\u1EE9c c\u1EA3n kh\xF4ng kh\xED, nh\u01B0ng thi\u1EBFu c\xF4ng th\u1EE9c \u0111\u1ECBnh l\u01B0\u1EE3ng t = \u221A(2h/g), L = v0\xB7\u221A(2h/g) v\xE0 b\u1ECF s\xF3t n\u1ED9i dung chuy\u1EC3n \u0111\u1ED9ng n\xE9m xi\xEAn.",
-    correctKnowledge: "Khi b\u1ECF qua s\u1EE9c c\u1EA3n kh\xF4ng kh\xED: th\u1EDDi gian r\u01A1i n\xE9m ngang t = \u221A(2h/g), t\u1EA7m xa L = v0\xB7t = v0\xB7\u221A(2h/g). Chuy\u1EC3n \u0111\u1ED9ng n\xE9m c\xF2n c\xF3 n\xE9m xi\xEAn: L = v0\xB2\xB7sin(2\u03B1)/g, H = v0\xB2\xB7sin\xB2\u03B1/(2g)."
-  },
-  {
-    sourceText: "\u0110\u1ECBnh lu\u1EADt I Newton cho bi\u1EBFt n\u1EBFu m\u1ED9t v\u1EADt kh\xF4ng ch\u1ECBu l\u1EF1c t\xE1c d\u1EE5ng ho\u1EB7c h\u1EE3p l\u1EF1c t\xE1c d\u1EE5ng l\xEAn v\u1EADt b\u1EB1ng kh\xF4ng th\xEC v\u1EADt gi\u1EEF nguy\xEAn tr\u1EA1ng th\xE1i \u0111\u1EE9ng y\xEAn ho\u1EB7c chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng \u0111\u1EC1u. T\xEDnh ch\u1EA5t n\xE0y \u0111\u01B0\u1EE3c g\u1ECDi l\xE0 qu\xE1n t\xEDnh.",
-    errorSpan: "th\xEC v\u1EADt gi\u1EEF nguy\xEAn tr\u1EA1ng th\xE1i \u0111\u1EE9ng y\xEAn ho\u1EB7c chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng \u0111\u1EC1u.",
-    shortFix: "B\u1ED5 sung \u0111i\u1EC1u ki\u1EC7n ph\xE1t bi\u1EC3u trong h\u1EC7 quy chi\u1EBFu qu\xE1n t\xEDnh (v\xE0 qu\xE1n t\xEDnh l\xE0 t\xEDnh ch\u1EA5t b\u1EA3o to\xE0n tr\u1EA1ng th\xE1i chuy\u1EC3n \u0111\u1ED9ng).",
-    chapter: "Ba \u0111\u1ECBnh lu\u1EADt Newton v\xE0 l\u1EF1c",
-    concept: "\u0110\u1ECBnh lu\u1EADt I Newton v\xE0 qu\xE1n t\xEDnh",
-    importanceWeight: 3,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "Thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n b\u1EAFt bu\u1ED9c: \u0110\u1ECBnh lu\u1EADt I Newton ch\u1EC9 nghi\u1EC7m \u0111\xFAng trong h\u1EC7 quy chi\u1EBFu qu\xE1n t\xEDnh.",
-    correctKnowledge: "Trong h\u1EC7 quy chi\u1EBFu qu\xE1n t\xEDnh, n\u1EBFu m\u1ED9t v\u1EADt kh\xF4ng ch\u1ECBu l\u1EF1c t\xE1c d\u1EE5ng ho\u1EB7c h\u1EE3p l\u1EF1c b\u1EB1ng kh\xF4ng th\xEC v\u1EADt \u0111\u1EE9ng y\xEAn ti\u1EBFp t\u1EE5c \u0111\u1EE9ng y\xEAn, \u0111ang chuy\u1EC3n \u0111\u1ED9ng ti\u1EBFp t\u1EE5c chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng \u0111\u1EC1u."
-  },
-  {
-    sourceText: "\u0110\u1ECBnh lu\u1EADt II Newton m\xF4 t\u1EA3 m\u1ED1i li\xEAn h\u1EC7 gi\u1EEFa h\u1EE3p l\u1EF1c, kh\u1ED1i l\u01B0\u1EE3ng v\xE0 gia t\u1ED1c: h\u1EE3p l\u1EF1c b\u1EB1ng kh\u1ED1i l\u01B0\u1EE3ng nh\xE2n gia t\u1ED1c. V\u1EDBi c\xF9ng m\u1ED9t h\u1EE3p l\u1EF1c, v\u1EADt c\xF3 kh\u1ED1i l\u01B0\u1EE3ng c\xE0ng l\u1EDBn th\xEC gia t\u1ED1c c\xE0ng nh\u1ECF.",
-    errorSpan: "h\u1EE3p l\u1EF1c b\u1EB1ng kh\u1ED1i l\u01B0\u1EE3ng nh\xE2n gia t\u1ED1c.",
-    shortFix: "B\u1ED5 sung bi\u1EC3u th\u1EE9c vect\u01A1 F\u20D7 = m\xB7a\u20D7 (gia t\u1ED1c c\xF9ng h\u01B0\u1EDBng h\u1EE3p l\u1EF1c) v\xE0 v\u1EBF t\u1EC9 l\u1EC7 thu\u1EADn v\u1EDBi \u0111\u1ED9 l\u1EDBn h\u1EE3p l\u1EF1c F.",
-    chapter: "Ba \u0111\u1ECBnh lu\u1EADt Newton v\xE0 l\u1EF1c",
-    concept: "\u0110\u1ECBnh lu\u1EADt II Newton",
-    importanceWeight: 3,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "Thi\u1EBFu t\xEDnh ch\u1EA5t vect\u01A1/c\xF9ng h\u01B0\u1EDBng v\xE0 v\u1EBF t\u1EC9 l\u1EC7 thu\u1EADn: gia t\u1ED1c lu\xF4n c\xF9ng h\u01B0\u1EDBng v\u1EDBi h\u1EE3p l\u1EF1c t\xE1c d\u1EE5ng (a\u20D7 = F\u20D7/m), \u0111\u1ED9 l\u1EDBn t\u1EC9 l\u1EC7 thu\u1EADn v\u1EDBi h\u1EE3p l\u1EF1c v\xE0 t\u1EC9 l\u1EC7 ngh\u1ECBch v\u1EDBi kh\u1ED1i l\u01B0\u1EE3ng.",
-    correctKnowledge: "Gia t\u1ED1c c\u1EE7a m\u1ED9t v\u1EADt c\xF9ng h\u01B0\u1EDBng v\u1EDBi h\u1EE3p l\u1EF1c t\xE1c d\u1EE5ng l\xEAn v\u1EADt, c\xF3 \u0111\u1ED9 l\u1EDBn t\u1EC9 l\u1EC7 thu\u1EADn v\u1EDBi \u0111\u1ED9 l\u1EDBn h\u1EE3p l\u1EF1c v\xE0 t\u1EC9 l\u1EC7 ngh\u1ECBch v\u1EDBi kh\u1ED1i l\u01B0\u1EE3ng: a\u20D7 = F\u20D7/m hay F\u20D7 = m\xB7a\u20D7."
-  },
-  {
-    sourceText: "\u0110\u1ECBnh lu\u1EADt III Newton n\xF3i r\u1EB1ng khi v\u1EADt A t\xE1c d\u1EE5ng l\xEAn v\u1EADt B m\u1ED9t l\u1EF1c th\xEC v\u1EADt B t\xE1c d\u1EE5ng tr\u1EDF l\u1EA1i v\u1EADt A m\u1ED9t l\u1EF1c c\xF9ng chi\u1EC1u, c\xF3 \u0111\u1ED9 l\u1EDBn l\u1EDBn h\u01A1n v\xE0 c\u1EA3 hai l\u1EF1c \u0111\u1EB7t l\xEAn v\u1EADt B.",
-    errorSpan: "c\xF9ng chi\u1EC1u, c\xF3 \u0111\u1ED9 l\u1EDBn l\u1EDBn h\u01A1n v\xE0 c\u1EA3 hai l\u1EF1c \u0111\u1EB7t l\xEAn v\u1EADt B.",
-    shortFix: "S\u1EEDa th\xE0nh: ng\u01B0\u1EE3c chi\u1EC1u, c\xF3 c\xF9ng \u0111\u1ED9 l\u1EDBn (c\xF9ng ph\u01B0\u01A1ng) v\xE0 \u0111\u1EB7t v\xE0o hai v\u1EADt kh\xE1c nhau (F\u20D7_AB = -F\u20D7_BA).",
-    chapter: "Ba \u0111\u1ECBnh lu\u1EADt Newton v\xE0 l\u1EF1c",
-    concept: "\u0110\u1ECBnh lu\u1EADt III Newton (c\u1EB7p l\u1EF1c \u2013 ph\u1EA3n l\u1EF1c)",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai c\u1EA3 3 \u0111\u1EB7c \u0111i\u1EC3m c\u1EE7a c\u1EB7p l\u1EF1c \u2013 ph\u1EA3n l\u1EF1c: hai l\u1EF1c ph\u1EA3i ng\u01B0\u1EE3c chi\u1EC1u (kh\xF4ng c\xF9ng chi\u1EC1u), c\xF9ng \u0111\u1ED9 l\u1EDBn (kh\xF4ng l\u1EDBn h\u01A1n) v\xE0 \u0111\u1EB7t l\xEAn hai v\u1EADt kh\xE1c nhau (kh\xF4ng c\xF9ng \u0111\u1EB7t l\xEAn v\u1EADt B).",
-    correctKnowledge: "Khi v\u1EADt A t\xE1c d\u1EE5ng l\xEAn v\u1EADt B m\u1ED9t l\u1EF1c, v\u1EADt B c\u0169ng t\xE1c d\u1EE5ng tr\u1EDF l\u1EA1i v\u1EADt A m\u1ED9t l\u1EF1c. Hai l\u1EF1c n\xE0y c\xF9ng ph\u01B0\u01A1ng, ng\u01B0\u1EE3c chi\u1EC1u, c\xF9ng \u0111\u1ED9 l\u1EDBn v\xE0 \u0111\u1EB7t v\xE0o hai v\u1EADt kh\xE1c nhau: F\u20D7_AB = -F\u20D7_BA."
-  },
-  {
-    sourceText: "L\u1EF1c ma s\xE1t xu\u1EA5t hi\u1EC7n \u1EDF b\u1EC1 m\u1EB7t ti\u1EBFp x\xFAc v\xE0 c\xF3 xu h\u01B0\u1EDBng c\u1EA3n tr\u1EDF chuy\u1EC3n \u0111\u1ED9ng t\u01B0\u01A1ng \u0111\u1ED1i ho\u1EB7c xu h\u01B0\u1EDBng chuy\u1EC3n \u0111\u1ED9ng t\u01B0\u01A1ng \u0111\u1ED1i gi\u1EEFa c\xE1c b\u1EC1 m\u1EB7t.",
-    errorSpan: "L\u1EF1c ma s\xE1t xu\u1EA5t hi\u1EC7n \u1EDF b\u1EC1 m\u1EB7t ti\u1EBFp x\xFAc v\xE0 c\xF3 xu h\u01B0\u1EDBng c\u1EA3n tr\u1EDF chuy\u1EC3n \u0111\u1ED9ng t\u01B0\u01A1ng \u0111\u1ED1i ho\u1EB7c xu h\u01B0\u1EDBng chuy\u1EC3n \u0111\u1ED9ng t\u01B0\u01A1ng \u0111\u1ED1i gi\u1EEFa c\xE1c b\u1EC1 m\u1EB7t.",
-    shortFix: "B\u1ED5 sung ph\xE2n lo\u1EA1i ma s\xE1t ngh\u1EC9, ma s\xE1t tr\u01B0\u1EE3t, ma s\xE1t l\u0103n v\xE0 c\xF4ng th\u1EE9c l\u1EF1c ma s\xE1t tr\u01B0\u1EE3t F_ms = \u03BC\xB7N.",
-    chapter: "Ba \u0111\u1ECBnh lu\u1EADt Newton v\xE0 l\u1EF1c",
-    concept: "L\u1EF1c ma s\xE1t (ngh\u1EC9, tr\u01B0\u1EE3t, l\u0103n)",
-    importanceWeight: 2,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "\u0110\xFAng b\u1EA3n ch\u1EA5t chung nh\u01B0ng thi\u1EBFu ph\xE2n lo\u1EA1i 3 lo\u1EA1i l\u1EF1c ma s\xE1t (ma s\xE1t ngh\u1EC9, ma s\xE1t tr\u01B0\u1EE3t, ma s\xE1t l\u0103n) v\xE0 c\xF4ng th\u1EE9c \u0111\u1ED9 l\u1EDBn l\u1EF1c ma s\xE1t tr\u01B0\u1EE3t F_ms = \u03BCN.",
-    correctKnowledge: "L\u1EF1c ma s\xE1t g\u1ED3m: ma s\xE1t ngh\u1EC9, ma s\xE1t tr\u01B0\u1EE3t (F_ms = \u03BCN, t\u1EC9 l\u1EC7 v\u1EDBi \xE1p l\u1EF1c N) v\xE0 ma s\xE1t l\u0103n."
-  },
-  {
-    sourceText: "Tr\u1ECDng l\u1EF1c l\xE0 l\u1EF1c h\xFAt c\u1EE7a Tr\xE1i \u0110\u1EA5t t\xE1c d\u1EE5ng l\xEAn v\u1EADt. G\u1EA7n m\u1EB7t \u0111\u1EA5t, tr\u1ECDng l\u1EF1c c\xF3 \u0111\u1ED9 l\u1EDBn P = mg.",
-    errorSpan: "G\u1EA7n m\u1EB7t \u0111\u1EA5t, tr\u1ECDng l\u1EF1c c\xF3 \u0111\u1ED9 l\u1EDBn P = mg.",
-    shortFix: "B\u1ED5 sung ph\u01B0\u01A1ng th\u1EB3ng \u0111\u1EE9ng, chi\u1EC1u h\u01B0\u1EDBng xu\u1ED1ng (v\u1EC1 t\xE2m Tr\xE1i \u0110\u1EA5t), \u0111i\u1EC3m \u0111\u1EB7t t\u1EA1i tr\u1ECDng t\xE2m v\xE0 \u0111\u01A1n v\u1ECB Newton (N).",
-    chapter: "Ba \u0111\u1ECBnh lu\u1EADt Newton v\xE0 l\u1EF1c",
-    concept: "Tr\u1ECDng l\u1EF1c v\xE0 tr\u1ECDng l\u01B0\u1EE3ng",
-    importanceWeight: 3,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "\u0110\xFAng c\xF4ng th\u1EE9c \u0111\u1ED9 l\u1EDBn P = mg nh\u01B0ng thi\u1EBFu \u0111\u1EB7c \u0111i\u1EC3m vect\u01A1 c\u1EE7a tr\u1ECDng l\u1EF1c (ph\u01B0\u01A1ng th\u1EB3ng \u0111\u1EE9ng, chi\u1EC1u h\u01B0\u1EDBng xu\u1ED1ng, \u0111\u1EB7t t\u1EA1i tr\u1ECDng t\xE2m) v\xE0 \u0111\u01A1n v\u1ECB tr\u1ECDng l\u01B0\u1EE3ng (N).",
-    correctKnowledge: "Tr\u1ECDng l\u1EF1c P\u20D7 = m\xB7g\u20D7 \u0111\u1EB7t t\u1EA1i tr\u1ECDng t\xE2m v\u1EADt, ph\u01B0\u01A1ng th\u1EB3ng \u0111\u1EE9ng, chi\u1EC1u h\u01B0\u1EDBng v\u1EC1 t\xE2m Tr\xE1i \u0110\u1EA5t (xu\u1ED1ng d\u01B0\u1EDBi), c\xF3 \u0111\u1ED9 l\u1EDBn (tr\u1ECDng l\u01B0\u1EE3ng) P = mg (\u0111\u01A1n v\u1ECB Newton, N)."
-  }
-];
-var MATH_10_SEM1_PRESET_CLAIMS = [
-  {
-    sourceText: "M\u1EC7nh \u0111\u1EC1 l\xE0 c\xE2u kh\u1EB3ng \u0111\u1ECBnh c\xF3 th\u1EC3 x\xE1c \u0111\u1ECBnh \u0111\u01B0\u1EE3c t\xEDnh \u0111\xFAng ho\u1EB7c sai.",
-    chapter: "B\xE0i 1. M\u1EC7nh \u0111\u1EC1 v\xE0 t\u1EADp h\u1EE3p",
-    concept: "Kh\xE1i ni\u1EC7m m\u1EC7nh \u0111\u1EC1",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK To\xE1n 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "C\xE2u h\u1ECFi \u201Cx l\xE0 s\u1ED1 nguy\xEAn t\u1ED1\u201D lu\xF4n l\xE0 m\u1ED9t m\u1EC7nh \u0111\u1EC1 v\xEC ta c\xF3 th\u1EC3 ki\u1EC3m tra gi\xE1 tr\u1ECB c\u1EE7a x.",
-    errorSpan: "lu\xF4n l\xE0 m\u1ED9t m\u1EC7nh \u0111\u1EC1 v\xEC ta c\xF3 th\u1EC3 ki\u1EC3m tra gi\xE1 tr\u1ECB c\u1EE7a x.",
-    shortFix: "S\u1EEDa th\xE0nh: \u0111\xE2y l\xE0 m\u1EC7nh \u0111\u1EC1 ch\u1EE9a bi\u1EBFn (kh\xF4ng ph\u1EA3i m\u1EC7nh \u0111\u1EC1) v\xEC ch\u01B0a x\xE1c \u0111\u1ECBnh \u0111\u01B0\u1EE3c \u0111\xFAng hay sai khi ch\u01B0a cho gi\xE1 tr\u1ECB c\u1EE7a x.",
-    chapter: "B\xE0i 1. M\u1EC7nh \u0111\u1EC1 v\xE0 t\u1EADp h\u1EE3p",
-    concept: "Ph\xE2n bi\u1EC7t m\u1EC7nh \u0111\u1EC1 v\xE0 m\u1EC7nh \u0111\u1EC1 ch\u1EE9a bi\u1EBFn",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: 'Sai b\u1EA3n ch\u1EA5t: "x l\xE0 s\u1ED1 nguy\xEAn t\u1ED1" l\xE0 m\u1EC7nh \u0111\u1EC1 ch\u1EE9a bi\u1EBFn (kh\xF4ng ph\u1EA3i c\xE2u h\u1ECFi v\xE0 kh\xF4ng ph\u1EA3i m\u1EC7nh \u0111\u1EC1), v\xEC t\xEDnh \u0111\xFAng sai c\xF2n ph\u1EE5 thu\u1ED9c v\xE0o gi\xE1 tr\u1ECB c\u1EE5 th\u1EC3 c\u1EE7a x.',
-    correctKnowledge: '"x l\xE0 s\u1ED1 nguy\xEAn t\u1ED1" l\xE0 m\u1EC7nh \u0111\u1EC1 ch\u1EE9a bi\u1EBFn; ch\u1EC9 khi g\xE1n gi\xE1 tr\u1ECB c\u1EE5 th\u1EC3 cho bi\u1EBFn x m\u1EDBi thu \u0111\u01B0\u1EE3c m\u1ED9t m\u1EC7nh \u0111\u1EC1.'
-  },
-  {
-    sourceText: "M\u1EC7nh \u0111\u1EC1 ph\u1EE7 \u0111\u1ECBnh c\u1EE7a P \u0111\u01B0\u1EE3c k\xED hi\u1EC7u l\xE0 \xACP; n\u1EBFu P \u0111\xFAng th\xEC \xACP sai. V\u1EDBi m\u1EC7nh \u0111\u1EC1 k\xE9o theo P \u21D2 Q, m\u1EC7nh \u0111\u1EC1 ch\u1EC9 sai khi P \u0111\xFAng v\xE0 Q sai. M\u1EC7nh \u0111\u1EC1 t\u01B0\u01A1ng \u0111\u01B0\u01A1ng P \u21D4 Q \u0111\xFAng khi hai m\u1EC7nh \u0111\u1EC1 th\xE0nh ph\u1EA7n c\xF9ng gi\xE1 tr\u1ECB ch\xE2n l\xED.",
-    chapter: "B\xE0i 1. M\u1EC7nh \u0111\u1EC1 v\xE0 t\u1EADp h\u1EE3p",
-    concept: "M\u1EC7nh \u0111\u1EC1 ph\u1EE7 \u0111\u1ECBnh, k\xE9o theo v\xE0 t\u01B0\u01A1ng \u0111\u01B0\u01A1ng",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n logic m\u1EC7nh \u0111\u1EC1 SGK To\xE1n 10.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "T\u1EADp h\u1EE3p c\xF3 th\u1EC3 \u0111\u01B0\u1EE3c m\xF4 t\u1EA3 b\u1EB1ng c\xE1ch li\u1EC7t k\xEA ph\u1EA7n t\u1EED ho\u1EB7c n\xEAu t\xEDnh ch\u1EA5t \u0111\u1EB7c tr\u01B0ng.",
-    chapter: "B\xE0i 1. M\u1EC7nh \u0111\u1EC1 v\xE0 t\u1EADp h\u1EE3p",
-    concept: "C\xE1ch m\xF4 t\u1EA3 t\u1EADp h\u1EE3p",
-    importanceWeight: 2,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK To\xE1n 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "N\u1EBFu A = {1; 2; 3} th\xEC 2 \u2282 A v\xE0 {2} \u2208 A.",
-    errorSpan: "2 \u2282 A v\xE0 {2} \u2208 A.",
-    shortFix: "S\u1EEDa ng\u01B0\u1EE3c k\xED hi\u1EC7u th\xE0nh: 2 \u2208 A (ph\u1EA7n t\u1EED thu\u1ED9c t\u1EADp) v\xE0 {2} \u2282 A (t\u1EADp con).",
-    chapter: "B\xE0i 1. M\u1EC7nh \u0111\u1EC1 v\xE0 t\u1EADp h\u1EE3p",
-    concept: "K\xED hi\u1EC7u ph\u1EA7n t\u1EED thu\u1ED9c t\u1EADp h\u1EE3p (\u2208) v\xE0 t\u1EADp h\u1EE3p con (\u2282)",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "D\xF9ng ng\u01B0\u1EE3c k\xED hi\u1EC7u \u2208 v\xE0 \u2282: 2 l\xE0 ph\u1EA7n t\u1EED c\u1EE7a A n\xEAn vi\u1EBFt 2 \u2208 A; {2} l\xE0 t\u1EADp h\u1EE3p g\u1ED3m ph\u1EA7n t\u1EED 2 n\xEAn vi\u1EBFt {2} \u2282 A.",
-    correctKnowledge: "V\u1EDBi A = {1; 2; 3}, ta vi\u1EBFt \u0111\xFAng l\xE0 2 \u2208 A v\xE0 {2} \u2282 A."
-  },
-  {
-    sourceText: "Hai t\u1EADp h\u1EE3p b\u1EB1ng nhau khi ch\xFAng c\xF3 c\xF9ng s\u1ED1 ph\u1EA7n t\u1EED.",
-    errorSpan: "khi ch\xFAng c\xF3 c\xF9ng s\u1ED1 ph\u1EA7n t\u1EED.",
-    shortFix: "S\u1EEDa th\xE0nh: hai t\u1EADp h\u1EE3p b\u1EB1ng nhau khi m\u1ED7i ph\u1EA7n t\u1EED c\u1EE7a t\u1EADp n\xE0y \u0111\u1EC1u thu\u1ED9c t\u1EADp kia v\xE0 ng\u01B0\u1EE3c l\u1EA1i (A \u2282 B v\xE0 B \u2282 A).",
-    chapter: "B\xE0i 1. M\u1EC7nh \u0111\u1EC1 v\xE0 t\u1EADp h\u1EE3p",
-    concept: "Hai t\u1EADp h\u1EE3p b\u1EB1ng nhau",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai \u0111\u1ECBnh ngh\u0129a: c\xF3 c\xF9ng s\u1ED1 ph\u1EA7n t\u1EED ch\u01B0a ch\u1EAFc b\u1EB1ng nhau (v\xED d\u1EE5 {1; 2} v\xE0 {3; 4}). A = B khi v\xE0 ch\u1EC9 khi A \u2282 B v\xE0 B \u2282 A.",
-    correctKnowledge: "Hai t\u1EADp h\u1EE3p A v\xE0 B b\u1EB1ng nhau (A = B) khi m\u1ECDi ph\u1EA7n t\u1EED c\u1EE7a A \u0111\u1EC1u l\xE0 ph\u1EA7n t\u1EED c\u1EE7a B v\xE0 ng\u01B0\u1EE3c l\u1EA1i (A \u2282 B v\xE0 B \u2282 A)."
-  },
-  {
-    sourceText: "Giao A \u2229 B g\u1ED3m c\xE1c ph\u1EA7n t\u1EED thu\u1ED9c A ho\u1EB7c thu\u1ED9c B.",
-    errorSpan: "thu\u1ED9c A ho\u1EB7c thu\u1ED9c B.",
-    shortFix: "S\u1EEDa th\xE0nh: giao A \u2229 B g\u1ED3m c\xE1c ph\u1EA7n t\u1EED v\u1EEBa thu\u1ED9c A v\u1EEBa thu\u1ED9c B (thu\u1ED9c \u0111\u1ED3ng th\u1EDDi c\u1EA3 A v\xE0 B).",
-    chapter: "B\xE0i 2. C\xE1c ph\xE9p to\xE1n tr\xEAn t\u1EADp h\u1EE3p",
-    concept: "Ph\xE9p giao hai t\u1EADp h\u1EE3p",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: 'Nh\u1EA7m \u0111\u1ECBnh ngh\u0129a Giao v\u1EDBi H\u1EE3p: giao A \u2229 B g\u1ED3m c\xE1c ph\u1EA7n t\u1EED thu\u1ED9c \u0111\u1ED3ng th\u1EDDi c\u1EA3 A v\xE0 B, kh\xF4ng ph\u1EA3i "ho\u1EB7c".',
-    correctKnowledge: "A \u2229 B = {x | x \u2208 A v\xE0 x \u2208 B} (thu\u1ED9c \u0111\u1ED3ng th\u1EDDi c\u1EA3 A v\xE0 B)."
-  },
-  {
-    sourceText: "H\u1EE3p A \u222A B g\u1ED3m c\xE1c ph\u1EA7n t\u1EED thu\u1ED9c \u0111\u1ED3ng th\u1EDDi c\u1EA3 A v\xE0 B.",
-    errorSpan: "thu\u1ED9c \u0111\u1ED3ng th\u1EDDi c\u1EA3 A v\xE0 B.",
-    shortFix: "S\u1EEDa th\xE0nh: h\u1EE3p A \u222A B g\u1ED3m c\xE1c ph\u1EA7n t\u1EED thu\u1ED9c A ho\u1EB7c thu\u1ED9c B.",
-    chapter: "B\xE0i 2. C\xE1c ph\xE9p to\xE1n tr\xEAn t\u1EADp h\u1EE3p",
-    concept: "Ph\xE9p h\u1EE3p hai t\u1EADp h\u1EE3p",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Nh\u1EA7m \u0111\u1ECBnh ngh\u0129a H\u1EE3p v\u1EDBi Giao: h\u1EE3p A \u222A B g\u1ED3m c\xE1c ph\u1EA7n t\u1EED thu\u1ED9c A ho\u1EB7c thu\u1ED9c B.",
-    correctKnowledge: "A \u222A B = {x | x \u2208 A ho\u1EB7c x \u2208 B}."
-  },
-  {
-    sourceText: "Hi\u1EC7u A \\ B g\u1ED3m ph\u1EA7n t\u1EED thu\u1ED9c A nh\u01B0ng kh\xF4ng thu\u1ED9c B. Ph\u1EA7n b\xF9 c\u1EE7a A trong t\u1EADp h\u1EE3p v\u0169 tr\u1EE5 U l\xE0 t\u1EADp h\u1EE3p c\xE1c ph\u1EA7n t\u1EED c\u1EE7a U kh\xF4ng thu\u1ED9c A.",
-    errorSpan: "Ph\u1EA7n b\xF9 c\u1EE7a A trong t\u1EADp h\u1EE3p v\u0169 tr\u1EE5 U l\xE0 t\u1EADp h\u1EE3p c\xE1c ph\u1EA7n t\u1EED c\u1EE7a U kh\xF4ng thu\u1ED9c A.",
-    shortFix: "B\u1ED5 sung \u0111i\u1EC1u ki\u1EC7n b\u1EAFt bu\u1ED9c: A ph\u1EA3i l\xE0 t\u1EADp con c\u1EE7a U (A \u2282 U) m\u1EDBi x\xE1c \u0111\u1ECBnh ph\u1EA7n b\xF9 C_U A.",
-    chapter: "B\xE0i 2. C\xE1c ph\xE9p to\xE1n tr\xEAn t\u1EADp h\u1EE3p",
-    concept: "Hi\u1EC7u v\xE0 ph\u1EA7n b\xF9 c\u1EE7a hai t\u1EADp h\u1EE3p",
-    importanceWeight: 3,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "\u0110\u1ECBnh ngh\u0129a hi\u1EC7u A \\ B \u0111\xFAng, nh\u01B0ng \u0111\u1ECBnh ngh\u0129a ph\u1EA7n b\xF9 thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n b\u1EAFt bu\u1ED9c A \u2282 U.",
-    correctKnowledge: "Khi A \u2282 U, ph\u1EA7n b\xF9 c\u1EE7a A trong U (k\xED hi\u1EC7u C_U A) l\xE0 hi\u1EC7u U \\ A = {x \u2208 U | x \u2209 A}."
-  },
-  {
-    sourceText: "V\u1EDBi A = {1; 2; 3}, B = {3; 4}, ta c\xF3 A \u2229 B = {3}, A \u222A B = {1; 2; 3; 4} v\xE0 A \\ B = {4}.",
-    errorSpan: "A \\ B = {4}.",
-    shortFix: "S\u1EEDa th\xE0nh: A \\ B = {1; 2} (v\xEC c\xE1c ph\u1EA7n t\u1EED thu\u1ED9c A nh\u01B0ng kh\xF4ng thu\u1ED9c B l\xE0 1 v\xE0 2; {4} l\xE0 B \\ A).",
-    chapter: "B\xE0i 2. C\xE1c ph\xE9p to\xE1n tr\xEAn t\u1EADp h\u1EE3p",
-    concept: "T\xEDnh hi\u1EC7u hai t\u1EADp h\u1EE3p A \\ B",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "T\xEDnh sai hi\u1EC7u A \\ B: c\xE1c ph\u1EA7n t\u1EED thu\u1ED9c A nh\u01B0ng kh\xF4ng thu\u1ED9c B l\xE0 1 v\xE0 2 n\xEAn A \\ B = {1; 2}; c\xF2n {4} l\xE0 B \\ A.",
-    correctKnowledge: "V\u1EDBi A = {1; 2; 3}, B = {3; 4}: A \\ B = {1; 2} v\xE0 B \\ A = {4}."
-  },
-  {
-    sourceText: "B\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n c\xF3 d\u1EA1ng ax + by + c < 0, trong \u0111\xF3 a v\xE0 b kh\xF4ng \u0111\u1ED3ng th\u1EDDi b\u1EB1ng 0.",
-    errorSpan: "ax + by + c < 0",
-    shortFix: "N\xEAu \u0111\u1EE7 4 d\u1EA1ng d\u1EA5u (<, >, \u2264, \u2265) v\xE0 \u0111i\u1EC1u ki\u1EC7n h\u1EC7 s\u1ED1 a, b, c l\xE0 s\u1ED1 th\u1EF1c (a, b kh\xF4ng \u0111\u1ED3ng th\u1EDDi b\u1EB1ng 0).",
-    chapter: "B\xE0i 3. B\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n",
-    concept: "D\u1EA1ng t\u1ED5ng qu\xE1t b\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n",
-    importanceWeight: 2,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "Thi\u1EBFu c\xE1c d\u1EA1ng d\u1EA5u kh\xE1c: b\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n c\xF3 m\u1ED9t trong 4 d\u1EA1ng ax + by + c < 0, > 0, \u2264 0 ho\u1EB7c \u2265 0.",
-    correctKnowledge: "B\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n x, y c\xF3 d\u1EA1ng t\u1ED5ng qu\xE1t ax + by + c < 0 (ho\u1EB7c \u2264 0, > 0, \u2265 0), v\u1EDBi a, b, c \u2208 \u211D v\xE0 a, b kh\xF4ng \u0111\u1ED3ng th\u1EDDi b\u1EB1ng 0."
-  },
-  {
-    sourceText: "M\u1ED7i nghi\u1EC7m c\u1EE7a b\u1EA5t ph\u01B0\u01A1ng tr\xECnh l\xE0 m\u1ED9t c\u1EB7p s\u1ED1 (x; y) l\xE0m cho b\u1EA5t ph\u01B0\u01A1ng tr\xECnh tr\u1EDF th\xE0nh m\u1EC7nh \u0111\u1EC1 \u0111\xFAng.",
-    chapter: "B\xE0i 3. B\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n",
-    concept: "Nghi\u1EC7m c\u1EE7a b\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n",
-    importanceWeight: 2,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK To\xE1n 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "\u0110\u01B0\u1EDDng th\u1EB3ng ax + by + c = 0 chia m\u1EB7t ph\u1EB3ng th\xE0nh hai n\u1EEDa m\u1EB7t ph\u1EB3ng; mi\u1EC1n nghi\u1EC7m lu\xF4n bao g\u1ED3m c\u1EA3 \u0111\u01B0\u1EDDng bi\xEAn, b\u1EA5t k\u1EC3 d\u1EA5u b\u1EA5t ph\u01B0\u01A1ng tr\xECnh l\xE0 < hay \u2264.",
-    errorSpan: "mi\u1EC1n nghi\u1EC7m lu\xF4n bao g\u1ED3m c\u1EA3 \u0111\u01B0\u1EDDng bi\xEAn, b\u1EA5t k\u1EC3 d\u1EA5u b\u1EA5t ph\u01B0\u01A1ng tr\xECnh l\xE0 < hay \u2264.",
-    shortFix: "S\u1EEDa th\xE0nh: mi\u1EC1n nghi\u1EC7m ch\u1EC9 k\u1EC3 \u0111\u01B0\u1EDDng bi\xEAn khi d\u1EA5u l\xE0 \u2264 ho\u1EB7c \u2265; v\u1EDBi d\u1EA5u < ho\u1EB7c > th\xEC KH\xD4NG k\u1EC3 \u0111\u01B0\u1EDDng bi\xEAn.",
-    chapter: "B\xE0i 3. B\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n",
-    concept: "Bi\u1EC3u di\u1EC5n mi\u1EC1n nghi\u1EC7m tr\xEAn m\u1EB7t ph\u1EB3ng t\u1ECDa \u0111\u1ED9",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai quy t\u1EAFc \u0111\u01B0\u1EDDng bi\xEAn: d\u1EA5u ng\u1EB7t (< ho\u1EB7c >) KH\xD4NG bao g\u1ED3m \u0111\u01B0\u1EDDng th\u1EB3ng b\u1EDD ax + by + c = 0; ch\u1EC9 d\u1EA5u \u2264 ho\u1EB7c \u2265 m\u1EDBi bao g\u1ED3m \u0111\u01B0\u1EDDng bi\xEAn.",
-    correctKnowledge: "Mi\u1EC1n nghi\u1EC7m c\u1EE7a ax + by + c \u2264 0 (ho\u1EB7c \u2265 0) bao g\u1ED3m \u0111\u01B0\u1EDDng bi\xEAn; c\xF2n v\u1EDBi ax + by + c < 0 (ho\u1EB7c > 0) th\xEC kh\xF4ng k\u1EC3 \u0111\u01B0\u1EDDng bi\xEAn."
-  },
-  {
-    sourceText: "C\xF3 th\u1EC3 ch\u1ECDn m\u1ED9t \u0111i\u1EC3m kh\xF4ng n\u1EB1m tr\xEAn \u0111\u01B0\u1EDDng th\u1EB3ng \u0111\u1EC3 th\u1EED, t\u1EEB \u0111\xF3 x\xE1c \u0111\u1ECBnh n\u1EEDa m\u1EB7t ph\u1EB3ng nghi\u1EC7m. H\u1EC7 b\u1EA5t ph\u01B0\u01A1ng tr\xECnh c\xF3 mi\u1EC1n nghi\u1EC7m l\xE0 ph\u1EA7n giao c\xE1c mi\u1EC1n nghi\u1EC7m th\xE0nh ph\u1EA7n.",
-    chapter: "B\xE0i 3. B\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n",
-    concept: "X\xE1c \u0111\u1ECBnh mi\u1EC1n nghi\u1EC7m c\u1EE7a b\u1EA5t ph\u01B0\u01A1ng tr\xECnh v\xE0 h\u1EC7 b\u1EA5t ph\u01B0\u01A1ng tr\xECnh",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK To\xE1n 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "Trong b\xE0i to\xE1n t\u1ED1i \u01B0u tuy\u1EBFn t\xEDnh, gi\xE1 tr\u1ECB l\u1EDBn nh\u1EA5t ho\u1EB7c nh\u1ECF nh\u1EA5t c\u1EE7a bi\u1EC3u th\u1EE9c m\u1EE5c ti\xEAu lu\xF4n \u0111\u1EA1t t\u1EA1i m\u1ECDi \u0111i\u1EC3m trong mi\u1EC1n nghi\u1EC7m.",
-    errorSpan: "lu\xF4n \u0111\u1EA1t t\u1EA1i m\u1ECDi \u0111i\u1EC3m trong mi\u1EC1n nghi\u1EC7m.",
-    shortFix: "S\u1EEDa th\xE0nh: gi\xE1 tr\u1ECB l\u1EDBn nh\u1EA5t ho\u1EB7c nh\u1ECF nh\u1EA5t (n\u1EBFu t\u1ED3n t\u1EA1i) tr\xEAn mi\u1EC1n \u0111a gi\xE1c l\u1ED3i \u0111\u1EA1t \u0111\u01B0\u1EE3c t\u1EA1i m\u1ED9t trong c\xE1c \u0111\u1EC9nh c\u1EE7a mi\u1EC1n nghi\u1EC7m.",
-    chapter: "B\xE0i 3. B\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n",
-    concept: "B\xE0i to\xE1n quy ho\u1EA1ch tuy\u1EBFn t\xEDnh tr\xEAn mi\u1EC1n \u0111a gi\xE1c nghi\u1EC7m",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai t\xEDnh ch\u1EA5t c\u1EF1c tr\u1ECB: bi\u1EC3u th\u1EE9c b\u1EADc nh\u1EA5t F(x; y) = \u03B1x + \u03B2y tr\xEAn mi\u1EC1n \u0111a gi\xE1c l\u1ED3i \u0111\u1EA1t GTLN/GTNN t\u1EA1i m\u1ED9t trong c\xE1c \u0111\u1EC9nh c\u1EE7a mi\u1EC1n nghi\u1EC7m, kh\xF4ng ph\u1EA3i t\u1EA1i m\u1ECDi \u0111i\u1EC3m.",
-    correctKnowledge: "Gi\xE1 tr\u1ECB l\u1EDBn nh\u1EA5t ho\u1EB7c nh\u1ECF nh\u1EA5t c\u1EE7a bi\u1EC3u th\u1EE9c F(x; y) = ax + by tr\xEAn mi\u1EC1n nghi\u1EC7m \u0111a gi\xE1c l\u1ED3i \u0111\u1EA1t \u0111\u01B0\u1EE3c t\u1EA1i m\u1ED9t trong c\xE1c \u0111\u1EC9nh c\u1EE7a \u0111a gi\xE1c \u0111\xF3."
-  },
-  {
-    sourceText: "H\xE0m s\u1ED1 y = f(x) x\xE1c \u0111\u1ECBnh khi m\u1ED7i gi\xE1 tr\u1ECB x thu\u1ED9c t\u1EADp x\xE1c \u0111\u1ECBnh \u0111\u01B0\u1EE3c g\xE1n \u0111\xFAng m\u1ED9t gi\xE1 tr\u1ECB y. \u0110\u1ED3 th\u1ECB h\xE0m s\u1ED1 l\xE0 t\u1EADp h\u1EE3p c\xE1c \u0111i\u1EC3m c\xF3 t\u1ECDa \u0111\u1ED9 (x; f(x)).",
-    errorSpan: "t\u1EADp h\u1EE3p c\xE1c \u0111i\u1EC3m c\xF3 t\u1ECDa \u0111\u1ED9 (x; f(x)).",
-    shortFix: "N\xEAu r\xF5 t\u1EADp x\xE1c \u0111\u1ECBnh D \u2282 \u211D v\xE0 \u0111i\u1EC1u ki\u1EC7n x \u2208 D cho c\xE1c \u0111i\u1EC3m M(x; f(x)) tr\xEAn m\u1EB7t ph\u1EB3ng Oxy.",
-    chapter: "B\xE0i 4. H\xE0m s\u1ED1 v\xE0 h\xE0m s\u1ED1 b\u1EADc hai",
-    concept: "Kh\xE1i ni\u1EC7m h\xE0m s\u1ED1 v\xE0 \u0111\u1ED3 th\u1ECB h\xE0m s\u1ED1",
-    importanceWeight: 2,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "Thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n x \u2208 D (t\u1EADp x\xE1c \u0111\u1ECBnh D \u2282 \u211D) khi \u0111\u1ECBnh ngh\u0129a \u0111\u1ED3 th\u1ECB h\xE0m s\u1ED1 tr\xEAn m\u1EB7t ph\u1EB3ng t\u1ECDa \u0111\u1ED9 Oxy.",
-    correctKnowledge: "\u0110\u1ED3 th\u1ECB h\xE0m s\u1ED1 y = f(x) x\xE1c \u0111\u1ECBnh tr\xEAn t\u1EADp D l\xE0 t\u1EADp h\u1EE3p t\u1EA5t c\u1EA3 c\xE1c \u0111i\u1EC3m M(x; f(x)) tr\xEAn m\u1EB7t ph\u1EB3ng t\u1ECDa \u0111\u1ED9 Oxy v\u1EDBi m\u1ECDi x \u2208 D."
-  },
-  {
-    sourceText: "V\u1EDBi h\xE0m s\u1ED1 y = ax\xB2 + bx + c (a \u2260 0), \u0111\u1ED3 th\u1ECB l\xE0 m\u1ED9t \u0111\u01B0\u1EDDng th\u1EB3ng c\xF3 tr\u1EE5c \u0111\u1ED1i x\u1EE9ng x = \u2212b/(2a).",
-    errorSpan: "l\xE0 m\u1ED9t \u0111\u01B0\u1EDDng th\u1EB3ng",
-    shortFix: "S\u1EEDa th\xE0nh: l\xE0 m\u1ED9t \u0111\u01B0\u1EDDng parabol c\xF3 tr\u1EE5c \u0111\u1ED1i x\u1EE9ng x = \u2212b/(2a).",
-    chapter: "B\xE0i 4. H\xE0m s\u1ED1 v\xE0 h\xE0m s\u1ED1 b\u1EADc hai",
-    concept: "H\xECnh d\u1EA1ng \u0111\u1ED3 th\u1ECB h\xE0m s\u1ED1 b\u1EADc hai",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai h\xECnh d\u1EA1ng \u0111\u1ED3 th\u1ECB: \u0111\u1ED3 th\u1ECB h\xE0m s\u1ED1 b\u1EADc hai y = ax\xB2 + bx + c (a \u2260 0) l\xE0 m\u1ED9t \u0111\u01B0\u1EDDng parabol, kh\xF4ng ph\u1EA3i \u0111\u01B0\u1EDDng th\u1EB3ng.",
-    correctKnowledge: "\u0110\u1ED3 th\u1ECB h\xE0m s\u1ED1 b\u1EADc hai y = ax\xB2 + bx + c (a \u2260 0) l\xE0 m\u1ED9t parabol c\xF3 \u0111\u1EC9nh I(\u2212b/(2a); \u2212\u0394/(4a)) v\xE0 tr\u1EE5c \u0111\u1ED1i x\u1EE9ng x = \u2212b/(2a)."
-  },
-  {
-    sourceText: "N\u1EBFu a > 0, parabol quay b\u1EC1 l\xF5m xu\u1ED1ng d\u01B0\u1EDBi v\xE0 c\xF3 gi\xE1 tr\u1ECB l\u1EDBn nh\u1EA5t t\u1EA1i \u0111\u1EC9nh; n\u1EBFu a < 0, parabol quay b\u1EC1 l\xF5m l\xEAn tr\xEAn v\xE0 c\xF3 gi\xE1 tr\u1ECB nh\u1ECF nh\u1EA5t t\u1EA1i \u0111\u1EC9nh.",
-    errorSpan: "N\u1EBFu a > 0, parabol quay b\u1EC1 l\xF5m xu\u1ED1ng d\u01B0\u1EDBi v\xE0 c\xF3 gi\xE1 tr\u1ECB l\u1EDBn nh\u1EA5t t\u1EA1i \u0111\u1EC9nh; n\u1EBFu a < 0, parabol quay b\u1EC1 l\xF5m l\xEAn tr\xEAn v\xE0 c\xF3 gi\xE1 tr\u1ECB nh\u1ECF nh\u1EA5t t\u1EA1i \u0111\u1EC9nh.",
-    shortFix: "S\u1EEDa ng\u01B0\u1EE3c d\u1EA5u h\u1EC7 s\u1ED1 a: a > 0 b\u1EC1 l\xF5m quay l\xEAn tr\xEAn (GTNN t\u1EA1i \u0111\u1EC9nh); a < 0 b\u1EC1 l\xF5m quay xu\u1ED1ng d\u01B0\u1EDBi (GTLN t\u1EA1i \u0111\u1EC9nh).",
-    chapter: "B\xE0i 4. H\xE0m s\u1ED1 v\xE0 h\xE0m s\u1ED1 b\u1EADc hai",
-    concept: "Chi\u1EC1u b\u1EC1 l\xF5m v\xE0 c\u1EF1c tr\u1ECB c\u1EE7a parabol",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Ng\u01B0\u1EE3c ho\xE0n to\xE0n t\xEDnh ch\u1EA5t c\u1EE7a parabol: khi a > 0 b\u1EC1 l\xF5m quay l\xEAn tr\xEAn v\xE0 h\xE0m s\u1ED1 \u0111\u1EA1t gi\xE1 tr\u1ECB nh\u1ECF nh\u1EA5t t\u1EA1i \u0111\u1EC9nh; khi a < 0 b\u1EC1 l\xF5m quay xu\u1ED1ng d\u01B0\u1EDBi v\xE0 \u0111\u1EA1t gi\xE1 tr\u1ECB l\u1EDBn nh\u1EA5t t\u1EA1i \u0111\u1EC9nh.",
-    correctKnowledge: "V\u1EDBi y = ax\xB2 + bx + c (a \u2260 0): n\u1EBFu a > 0 parabol quay b\u1EC1 l\xF5m l\xEAn tr\xEAn (\u0111\u1EA1t GTNN t\u1EA1i \u0111\u1EC9nh); n\u1EBFu a < 0 parabol quay b\u1EC1 l\xF5m xu\u1ED1ng d\u01B0\u1EDBi (\u0111\u1EA1t GTLN t\u1EA1i \u0111\u1EC9nh)."
-  },
-  {
-    sourceText: "T\u1ECDa \u0111\u1ED9 \u0111\u1EC9nh l\xE0 I(\u2212b/(2a); \u2212\u0394/(4a)).",
-    chapter: "B\xE0i 4. H\xE0m s\u1ED1 v\xE0 h\xE0m s\u1ED1 b\u1EADc hai",
-    concept: "T\u1ECDa \u0111\u1ED9 \u0111\u1EC9nh parabol",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK To\xE1n 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "Tam th\u1EE9c b\u1EADc hai f(x) = ax\xB2 + bx + c (a \u2260 0) c\xF3 bi\u1EC7t th\u1EE9c \u0394 = b\xB2 \u2212 4ac. N\u1EBFu \u0394 < 0 th\xEC tam th\u1EE9c lu\xF4n c\xF9ng d\u1EA5u v\u1EDBi h\u1EC7 s\u1ED1 a tr\xEAn \u211D. N\u1EBFu \u0394 > 0, tam th\u1EE9c c\xF3 hai nghi\u1EC7m ph\xE2n bi\u1EC7t x\u2081 < x\u2082; khi \u0111\xF3 tam th\u1EE9c tr\xE1i d\u1EA5u v\u1EDBi a tr\xEAn kho\u1EA3ng (x\u2081; x\u2082) v\xE0 c\xF9ng d\u1EA5u v\u1EDBi a \u1EDF ngo\xE0i kho\u1EA3ng n\xE0y.",
-    chapter: "B\xE0i 5. D\u1EA5u tam th\u1EE9c b\u1EADc hai v\xE0 ph\u01B0\u01A1ng tr\xECnh quy v\u1EC1 b\u1EADc hai",
-    concept: "\u0110\u1ECBnh l\xED v\u1EC1 d\u1EA5u tam th\u1EE9c b\u1EADc hai (\u0394 < 0 v\xE0 \u0394 > 0)",
-    importanceWeight: 3,
-    evaluationStatus: "CORRECT",
-    explanation: "\u0110\xFAng chu\u1EA9n SGK To\xE1n 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.",
-    correctKnowledge: ""
-  },
-  {
-    sourceText: "N\u1EBFu \u0394 = 0, tam th\u1EE9c \u0111\u1ED5i d\u1EA5u khi \u0111i qua nghi\u1EC7m k\xE9p.",
-    errorSpan: "\u0111\u1ED5i d\u1EA5u khi \u0111i qua nghi\u1EC7m k\xE9p.",
-    shortFix: "S\u1EEDa th\xE0nh: khi \u0394 = 0, tam th\u1EE9c KH\xD4NG \u0111\u1ED5i d\u1EA5u khi \u0111i qua nghi\u1EC7m k\xE9p (lu\xF4n c\xF9ng d\u1EA5u v\u1EDBi a v\u1EDBi m\u1ECDi x \u2260 \u2212b/(2a)).",
-    chapter: "B\xE0i 5. D\u1EA5u tam th\u1EE9c b\u1EADc hai v\xE0 ph\u01B0\u01A1ng tr\xECnh quy v\u1EC1 b\u1EADc hai",
-    concept: "D\u1EA5u tam th\u1EE9c b\u1EADc hai khi \u0394 = 0",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai quy t\u1EAFc d\u1EA5u khi \u0394 = 0: tam th\u1EE9c f(x) = a(x + b/(2a))\xB2 lu\xF4n c\xF9ng d\u1EA5u v\u1EDBi a v\u1EDBi m\u1ECDi x \u2260 \u2212b/(2a) v\xE0 KH\xD4NG \u0111\u1ED5i d\u1EA5u qua nghi\u1EC7m k\xE9p.",
-    correctKnowledge: "N\u1EBFu \u0394 = 0 th\xEC tam th\u1EE9c f(x) c\xF9ng d\u1EA5u v\u1EDBi h\u1EC7 s\u1ED1 a v\u1EDBi m\u1ECDi x \u2260 \u2212b/(2a) (kh\xF4ng \u0111\u1ED5i d\u1EA5u khi \u0111i qua nghi\u1EC7m k\xE9p)."
-  },
-  {
-    sourceText: "Ph\u01B0\u01A1ng tr\xECnh ch\u1EE9a c\u0103n th\u1EE9c c\xF3 th\u1EC3 \u0111\u01B0\u1EE3c b\xECnh ph\u01B0\u01A1ng hai v\u1EBF \u0111\u1EC3 kh\u1EED c\u0103n; m\u1ECDi nghi\u1EC7m c\u1EE7a ph\u01B0\u01A1ng tr\xECnh sau khi b\xECnh ph\u01B0\u01A1ng \u0111\u1EC1u l\xE0 nghi\u1EC7m c\u1EE7a ph\u01B0\u01A1ng tr\xECnh ban \u0111\u1EA7u.",
-    errorSpan: "m\u1ECDi nghi\u1EC7m c\u1EE7a ph\u01B0\u01A1ng tr\xECnh sau khi b\xECnh ph\u01B0\u01A1ng \u0111\u1EC1u l\xE0 nghi\u1EC7m c\u1EE7a ph\u01B0\u01A1ng tr\xECnh ban \u0111\u1EA7u.",
-    shortFix: "S\u1EEDa th\xE0nh: ph\xE9p b\xECnh ph\u01B0\u01A1ng t\u1EA1o ph\u01B0\u01A1ng tr\xECnh h\u1EC7 qu\u1EA3, c\xF3 th\u1EC3 xu\u1EA5t hi\u1EC7n nghi\u1EC7m ngo\u1EA1i lai n\xEAn B\u1EAET BU\u1ED8C th\u1EED l\u1EA1i nghi\u1EC7m v\xE0o ph\u01B0\u01A1ng tr\xECnh ban \u0111\u1EA7u.",
-    chapter: "B\xE0i 5. D\u1EA5u tam th\u1EE9c b\u1EADc hai v\xE0 ph\u01B0\u01A1ng tr\xECnh quy v\u1EC1 b\u1EADc hai",
-    concept: "Gi\u1EA3i ph\u01B0\u01A1ng tr\xECnh quy v\u1EC1 ph\u01B0\u01A1ng tr\xECnh b\u1EADc hai (ch\u1EE9a c\u0103n)",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai b\u1EA3n ch\u1EA5t ph\xE9p bi\u1EBFn \u0111\u1ED5i: b\xECnh ph\u01B0\u01A1ng hai v\u1EBF ch\u1EC9 t\u1EA1o ph\u01B0\u01A1ng tr\xECnh h\u1EC7 qu\u1EA3, c\xF3 th\u1EC3 sinh nghi\u1EC7m ngo\u1EA1i lai n\xEAn ph\u1EA3i th\u1EED l\u1EA1i (ho\u1EB7c \u0111\u1EB7t \u0111i\u1EC1u ki\u1EC7n hai v\u1EBF kh\xF4ng \xE2m).",
-    correctKnowledge: "Khi b\xECnh ph\u01B0\u01A1ng hai v\u1EBF ph\u01B0\u01A1ng tr\xECnh ch\u1EE9a c\u0103n (\u221AA = \u221AB ho\u1EB7c \u221AA = B), nghi\u1EC7m thu \u0111\u01B0\u1EE3c c\xF3 th\u1EC3 l\xE0 nghi\u1EC7m ngo\u1EA1i lai \u2014 b\u1EAFt bu\u1ED9c th\u1EED l\u1EA1i v\xE0o ph\u01B0\u01A1ng tr\xECnh ban \u0111\u1EA7u (ho\u1EB7c \u0111\u1EB7t \u0111i\u1EC1u ki\u1EC7n t\u01B0\u01A1ng \u0111\u01B0\u01A1ng) \u0111\u1EC3 ch\u1ECDn nghi\u1EC7m \u0111\xFAng."
-  },
-  {
-    sourceText: "\u0110\u1ECBnh l\xED cosin c\xF3 d\u1EA1ng a\xB2 = b\xB2 + c\xB2 \u2212 2bc cos A.",
-    errorSpan: "a\xB2 = b\xB2 + c\xB2 \u2212 2bc cos A.",
-    shortFix: "B\u1ED5 sung hai c\xF4ng th\u1EE9c cho b\xB2, c\xB2 v\xE0 h\u1EC7 qu\u1EA3 t\xEDnh g\xF3c cos A = (b\xB2 + c\xB2 \u2212 a\xB2)/(2bc).",
-    chapter: "B\xE0i 6. H\u1EC7 th\u1EE9c l\u01B0\u1EE3ng trong tam gi\xE1c",
-    concept: "\u0110\u1ECBnh l\xED cosin v\xE0 h\u1EC7 qu\u1EA3",
-    importanceWeight: 2,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "\u0110\xFAng c\xF4ng th\u1EE9c cho c\u1EA1nh a, nh\u01B0ng thi\u1EBFu d\u1EA1ng t\u01B0\u01A1ng t\u1EF1 cho b\xB2, c\xB2 v\xE0 h\u1EC7 qu\u1EA3 t\xEDnh cos g\xF3c.",
-    correctKnowledge: "\u0110\u1ECBnh l\xED cosin: a\xB2 = b\xB2 + c\xB2 \u2212 2bc cos A; b\xB2 = a\xB2 + c\xB2 \u2212 2ac cos B; c\xB2 = a\xB2 + b\xB2 \u2212 2ab cos C. H\u1EC7 qu\u1EA3: cos A = (b\xB2 + c\xB2 \u2212 a\xB2)/(2bc)."
-  },
-  {
-    sourceText: "\u0110\u1ECBnh l\xED sin cho bi\u1EBFt a/sin A = b/sin B = c/sin C = R, v\u1EDBi R l\xE0 b\xE1n k\xEDnh \u0111\u01B0\u1EDDng tr\xF2n ngo\u1EA1i ti\u1EBFp.",
-    errorSpan: "a/sin A = b/sin B = c/sin C = R,",
-    shortFix: "S\u1EEDa thi\u1EBFu h\u1EC7 s\u1ED1 2 th\xE0nh: a/sin A = b/sin B = c/sin C = 2R.",
-    chapter: "B\xE0i 6. H\u1EC7 th\u1EE9c l\u01B0\u1EE3ng trong tam gi\xE1c",
-    concept: "\u0110\u1ECBnh l\xED sin trong tam gi\xE1c",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Thi\u1EBFu h\u1EC7 s\u1ED1 2 trong \u0111\u1ECBnh l\xED sin: t\u1EC9 s\u1ED1 c\u1EA1nh tr\xEAn sin g\xF3c \u0111\u1ED1i di\u1EC7n b\u1EB1ng 2R (\u0111\u01B0\u1EDDng k\xEDnh \u0111\u01B0\u1EDDng tr\xF2n ngo\u1EA1i ti\u1EBFp), kh\xF4ng ph\u1EA3i R.",
-    correctKnowledge: "\u0110\u1ECBnh l\xED sin: a/sin A = b/sin B = c/sin C = 2R (v\u1EDBi R l\xE0 b\xE1n k\xEDnh \u0111\u01B0\u1EDDng tr\xF2n ngo\u1EA1i ti\u1EBFp tam gi\xE1c ABC)."
-  },
-  {
-    sourceText: "Di\u1EC7n t\xEDch tam gi\xE1c \u0111\u01B0\u1EE3c t\xEDnh b\u1EDFi S = 1/2 ab sin C.",
-    errorSpan: "S = 1/2 ab sin C.",
-    shortFix: "B\u1ED5 sung c\xE1c c\xF4ng th\u1EE9c di\u1EC7n t\xEDch c\xF2n l\u1EA1i: S = 1/2 a\xB7ha, S = abc/(4R) v\xE0 S = pr (r l\xE0 b\xE1n k\xEDnh \u0111\u01B0\u1EDDng tr\xF2n n\u1ED9i ti\u1EBFp).",
-    chapter: "B\xE0i 6. H\u1EC7 th\u1EE9c l\u01B0\u1EE3ng trong tam gi\xE1c",
-    concept: "C\xE1c c\xF4ng th\u1EE9c t\xEDnh di\u1EC7n t\xEDch tam gi\xE1c",
-    importanceWeight: 2,
-    evaluationStatus: "PARTIALLY_CORRECT",
-    explanation: "\u0110\xFAng m\u1ED9t c\xF4ng th\u1EE9c S = 1/2 ab sin C nh\u01B0ng thi\u1EBFu c\xE1c c\xF4ng th\u1EE9c di\u1EC7n t\xEDch chu\u1EA9n c\xF2n l\u1EA1i (1/2 a\xB7ha, abc/(4R), pr).",
-    correctKnowledge: "Di\u1EC7n t\xEDch tam gi\xE1c: S = 1/2 ab sin C = 1/2 a\xB7ha = abc/(4R) = pr = \u221A[p(p\u2212a)(p\u2212b)(p\u2212c)]."
-  },
-  {
-    sourceText: "C\xF4ng th\u1EE9c Heron l\xE0 S = \u221A[p(p \u2212 a)(p \u2212 b)(p \u2212 c)], trong \u0111\xF3 p = a + b + c.",
-    errorSpan: "p = a + b + c.",
-    shortFix: "S\u1EEDa th\xE0nh: p l\xE0 n\u1EEDa chu vi tam gi\xE1c, p = (a + b + c)/2 (thi\u1EBFu chia 2).",
-    chapter: "B\xE0i 6. H\u1EC7 th\u1EE9c l\u01B0\u1EE3ng trong tam gi\xE1c",
-    concept: "C\xF4ng th\u1EE9c Heron t\xEDnh di\u1EC7n t\xEDch tam gi\xE1c",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai \u0111\u1ECBnh ngh\u0129a p trong c\xF4ng th\u1EE9c Heron: p ph\u1EA3i l\xE0 n\u1EEDa chu vi tam gi\xE1c p = (a + b + c)/2, kh\xF4ng ph\u1EA3i chu vi a + b + c.",
-    correctKnowledge: "C\xF4ng th\u1EE9c Heron: S = \u221A[p(p \u2212 a)(p \u2212 b)(p \u2212 c)] v\u1EDBi p = (a + b + c)/2 l\xE0 n\u1EEDa chu vi tam gi\xE1c."
-  },
-  {
-    sourceText: "\u0110\u1EC3 gi\u1EA3i tam gi\xE1c, ch\u1EC9 c\u1EA7n bi\u1EBFt m\u1ED9t c\u1EA1nh b\u1EA5t k\xEC l\xE0 c\xF3 th\u1EC3 x\xE1c \u0111\u1ECBnh duy nh\u1EA5t ba g\xF3c v\xE0 hai c\u1EA1nh c\xF2n l\u1EA1i.",
-    errorSpan: "ch\u1EC9 c\u1EA7n bi\u1EBFt m\u1ED9t c\u1EA1nh b\u1EA5t k\xEC l\xE0 c\xF3 th\u1EC3 x\xE1c \u0111\u1ECBnh duy nh\u1EA5t ba g\xF3c v\xE0 hai c\u1EA1nh c\xF2n l\u1EA1i.",
-    shortFix: "S\u1EEDa th\xE0nh: c\u1EA7n bi\u1EBFt 3 y\u1EBFu t\u1ED1 (c\xF3 \xEDt nh\u1EA5t 1 c\u1EA1nh): 1 c\u1EA1nh v\xE0 2 g\xF3c, 2 c\u1EA1nh v\xE0 g\xF3c xen gi\u1EEFa, ho\u1EB7c 3 c\u1EA1nh.",
-    chapter: "B\xE0i 6. H\u1EC7 th\u1EE9c l\u01B0\u1EE3ng trong tam gi\xE1c",
-    concept: "\u0110i\u1EC1u ki\u1EC7n gi\u1EA3i tam gi\xE1c",
-    importanceWeight: 3,
-    evaluationStatus: "INCORRECT",
-    explanation: "Sai \u0111i\u1EC1u ki\u1EC7n gi\u1EA3i tam gi\xE1c: ch\u1EC9 bi\u1EBFt 1 c\u1EA1nh th\xEC c\xF3 v\xF4 s\u1ED1 tam gi\xE1c th\u1ECFa m\xE3n; \u0111\u1EC3 gi\u1EA3i tam gi\xE1c c\u1EA7n bi\u1EBFt 3 y\u1EBFu t\u1ED1, trong \u0111\xF3 c\xF3 \xEDt nh\u1EA5t 1 c\u1EA1nh.",
-    correctKnowledge: "\u0110\u1EC3 gi\u1EA3i m\u1ED9t tam gi\xE1c, c\u1EA7n bi\u1EBFt 3 y\u1EBFu t\u1ED1 \u0111\u1ED9c l\u1EADp (c\xF3 \xEDt nh\u1EA5t 1 c\u1EA1nh): bi\u1EBFt 3 c\u1EA1nh (c-c-c), 2 c\u1EA1nh v\xE0 g\xF3c xen gi\u1EEFa (c-g-c), ho\u1EB7c 1 c\u1EA1nh v\xE0 2 g\xF3c (g-c-g)."
-  }
-];
-function evaluateFixedRubricAgainstPreset(fixedRubric, kind) {
-  if (kind === "math10") {
-    return fixedRubric.criteria.map((cr) => {
-      const label = normalizeMatchText(`${cr.concept} ${cr.chapter} ${cr.lesson || ""}`);
-      if (label.includes("m\u1EC7nh \u0111\u1EC1") || label.includes("t\u1EADp h\u1EE3p") || label.includes("b\u1EA5t ph\u01B0\u01A1ng tr\xECnh") || label.includes("h\xE0m s\u1ED1") || label.includes("tam th\u1EE9c") || label.includes("c\u0103n") || label.includes("h\u1EC7 th\u1EE9c l\u01B0\u1EE3ng") || label.includes("cosin") || label.includes("sin") || label.includes("heron") || label.includes("di\u1EC7n t\xEDch") || label.includes("gi\u1EA3i tam gi\xE1c")) {
-        return {
-          criterionId: cr.criterionId,
-          concept: cr.concept,
-          chapter: cr.chapter,
-          importanceWeight: cr.importanceWeight,
-          status: "PARTIALLY_COVERED",
-          suggestedAddition: `R\xE0 so\xE1t v\xE0 s\u1EEDa c\xE1c l\u1ED7i sai \u0111\u1ECBnh ngh\u0129a/c\xF4ng th\u1EE9c trong m\u1EE5c "${cr.concept}".`
-        };
-      }
-      return {
-        criterionId: cr.criterionId,
-        concept: cr.concept,
-        chapter: cr.chapter,
-        importanceWeight: cr.importanceWeight,
-        status: "MISSING",
-        suggestedAddition: `B\u1ED5 sung n\u1ED9i dung "${cr.concept}" theo SGK To\xE1n 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.`
-      };
-    });
-  }
-  return fixedRubric.criteria.map((cr) => {
-    const label = normalizeMatchText(`${cr.concept} ${cr.chapter} ${cr.lesson || ""}`);
-    if (label.includes("\u0111\u1ECBnh lu\u1EADt iii") || label.includes("\u0111\u1ECBnh lu\u1EADt 3") || label.includes("t\u1ED1c \u0111\u1ED9 trung b\xECnh") || label.includes("\u0111\u01A1n v\u1ECB") && label.includes("gia t\u1ED1c")) {
-      return {
-        criterionId: cr.criterionId,
-        concept: cr.concept,
-        chapter: cr.chapter,
-        importanceWeight: cr.importanceWeight,
-        status: "PARTIALLY_COVERED",
-        suggestedAddition: "C\u1EA7n s\u1EEDa l\u1EA1i l\u1ED7i sai ki\u1EBFn th\u1EE9c/\u0111\u01A1n v\u1ECB tr\u1EF1c ti\u1EBFp \u1EDF m\u1EE5c n\xE0y trong b\xE0i."
-      };
-    }
-    if (label.includes("n\xE9m xi\xEAn") || label.includes("t\u1ED5ng h\u1EE3p l\u1EF1c") || label.includes("ph\xE2n t\xEDch l\u1EF1c") || label.includes("c\xE2n b\u1EB1ng") || label.includes("moment") || label.includes("m\xF4 men") || label.includes("l\u1EF1c c\u0103ng") || label.includes("archimedes") || label.includes("l\u1EF1c \u0111\u1EA9y") || label.includes("\u0111\u1ED9ng l\u01B0\u1EE3ng") || label.includes("c\xF4ng") || label.includes("c\xF4ng su\u1EA5t") || label.includes("c\u01A1 n\u0103ng") || label.includes("chuy\u1EC3n \u0111\u1ED9ng tr\xF2n")) {
-      return {
-        criterionId: cr.criterionId,
-        concept: cr.concept,
-        chapter: cr.chapter,
-        importanceWeight: cr.importanceWeight,
-        status: "MISSING",
-        suggestedAddition: `B\u1ED5 sung n\u1ED9i dung "${cr.concept}" theo SGK V\u1EADt l\xED 10 K\u1EBFt n\u1ED1i tri th\u1EE9c.`
-      };
-    }
-    if (label.includes("\u0111\u1ED9 d\u1ECBch chuy\u1EC3n") || label.includes("qu\xE3ng \u0111\u01B0\u1EDDng") || label.includes("chuy\u1EC3n \u0111\u1ED9ng c\u01A1") || label.includes("h\u1EC7 quy chi\u1EBFu") || label.includes("\u0111\u1ED3 th\u1ECB") || label.includes("bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u") || label.includes("r\u01A1i t\u1EF1 do") || label.includes("n\xE9m ngang") || label.includes("newton") || label.includes("ma s\xE1t") || label.includes("tr\u1ECDng l\u1EF1c") || label.includes("gia t\u1ED1c") || label.includes("v\u1EADn t\u1ED1c")) {
-      const isPartialTopic = label.includes("c\xF4ng th\u1EE9c") || label.includes("ma s\xE1t") || label.includes("newton") || label.includes("tr\u1ECDng l\u1EF1c") || label.includes("n\xE9m");
-      return {
-        criterionId: cr.criterionId,
-        concept: cr.concept,
-        chapter: cr.chapter,
-        importanceWeight: cr.importanceWeight,
-        status: isPartialTopic ? "PARTIALLY_COVERED" : "COVERED",
-        ...isPartialTopic ? { suggestedAddition: `B\u1ED5 sung \u0111\u1EA7y \u0111\u1EE7 c\xF4ng th\u1EE9c, vect\u01A1 v\xE0 \u0111i\u1EC1u ki\u1EC7n \xE1p d\u1EE5ng cho "${cr.concept}".` } : {}
-      };
-    }
-    return {
-      criterionId: cr.criterionId,
-      concept: cr.concept,
-      chapter: cr.chapter,
-      importanceWeight: cr.importanceWeight,
-      status: "MISSING",
-      suggestedAddition: `B\u1ED5 sung ki\u1EBFn th\u1EE9c chu\u1EA9n SGK cho ti\xEAu ch\xED "${cr.concept}".`
-    };
-  });
-}
-var DEFAULT_PHYSICS_PRESET_COVERAGE = [
-  {
-    criterionId: "KT01",
-    concept: "Chuy\u1EC3n \u0111\u1ED9ng c\u01A1, t\xEDnh t\u01B0\u01A1ng \u0111\u1ED1i v\xE0 h\u1EC7 quy chi\u1EBFu",
-    chapter: "M\xF4 t\u1EA3 chuy\u1EC3n \u0111\u1ED9ng",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "B\u1ED5 sung th\xE0nh ph\u1EA7n \u0111\u1ED3ng h\u1ED3 v\xE0o h\u1EC7 quy chi\u1EBFu."
-  },
-  {
-    criterionId: "KT02",
-    concept: "\u0110\u1ED9 d\u1ECBch chuy\u1EC3n, qu\xE3ng \u0111\u01B0\u1EDDng, t\u1ED1c \u0111\u1ED9 trung b\xECnh v\xE0 v\u1EADn t\u1ED1c trung b\xECnh",
-    chapter: "M\xF4 t\u1EA3 chuy\u1EC3n \u0111\u1ED9ng",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "S\u1EEDa \u0111\u1ECBnh ngh\u0129a t\u1ED1c \u0111\u1ED9 trung b\xECnh = qu\xE3ng \u0111\u01B0\u1EDDng / th\u1EDDi gian (lu\xF4n \u2265 0)."
-  },
-  {
-    criterionId: "KT03",
-    concept: "Gia t\u1ED1c (\u0111\u01A1n v\u1ECB m/s\xB2), c\xF4ng th\u1EE9c v\xE0 \u0111\u1ED3 th\u1ECB v\u2013t c\u1EE7a chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u",
-    chapter: "Chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng bi\u1EBFn \u0111\u1ED5i \u0111\u1EC1u",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "S\u1EEDa \u0111\u01A1n v\u1ECB SI gia t\u1ED1c th\xE0nh m/s\xB2, b\u1ED5 sung t0 = 0 v\xE0 c\xF4ng th\u1EE9c v\xB2 - v0\xB2 = 2ad."
-  },
-  {
-    criterionId: "KT04",
-    concept: "S\u1EF1 r\u01A1i t\u1EF1 do (v = gt, s = 1/2 gt\xB2, v\xB2 = 2gs)",
-    chapter: "S\u1EF1 r\u01A1i t\u1EF1 do v\xE0 chuy\u1EC3n \u0111\u1ED9ng n\xE9m",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "B\u1ED5 sung c\xF4ng th\u1EE9c v\u1EADn t\u1ED1c v = gt v\xE0 v\xB2 = 2gs."
-  },
-  {
-    criterionId: "KT05",
-    concept: "Chuy\u1EC3n \u0111\u1ED9ng n\xE9m ngang v\xE0 n\xE9m xi\xEAn",
-    chapter: "S\u1EF1 r\u01A1i t\u1EF1 do v\xE0 chuy\u1EC3n \u0111\u1ED9ng n\xE9m",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "B\u1ED5 sung c\xF4ng th\u1EE9c t = \u221A(2h/g), L = v0\xB7\u221A(2h/g) v\xE0 ph\u1EA7n chuy\u1EC3n \u0111\u1ED9ng n\xE9m xi\xEAn."
-  },
-  {
-    criterionId: "KT06",
-    concept: "\u0110\u1ECBnh lu\u1EADt I v\xE0 \u0110\u1ECBnh lu\u1EADt II Newton (h\u1EC7 quy chi\u1EBFu qu\xE1n t\xEDnh, F\u20D7 = m\xB7a\u20D7)",
-    chapter: "Ba \u0111\u1ECBnh lu\u1EADt Newton v\xE0 l\u1EF1c",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "N\xEAu r\xF5 h\u1EC7 quy chi\u1EBFu qu\xE1n t\xEDnh (\u0110L I) v\xE0 d\u1EA1ng vect\u01A1 F\u20D7 = m\xB7a\u20D7 c\xF9ng h\u01B0\u1EDBng h\u1EE3p l\u1EF1c (\u0110L II)."
-  },
-  {
-    criterionId: "KT07",
-    concept: "\u0110\u1ECBnh lu\u1EADt III Newton (c\u1EB7p l\u1EF1c \u2013 ph\u1EA3n l\u1EF1c)",
-    chapter: "Ba \u0111\u1ECBnh lu\u1EADt Newton v\xE0 l\u1EF1c",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "S\u1EEDa \u0111\xFAng: hai l\u1EF1c ng\u01B0\u1EE3c chi\u1EC1u, c\xF9ng \u0111\u1ED9 l\u1EDBn v\xE0 \u0111\u1EB7t v\xE0o hai v\u1EADt kh\xE1c nhau."
-  },
-  {
-    criterionId: "KT08",
-    concept: "C\xE1c lo\u1EA1i l\u1EF1c c\u01A1 h\u1ECDc: Tr\u1ECDng l\u1EF1c (vect\u01A1, tr\u1ECDng t\xE2m) v\xE0 L\u1EF1c ma s\xE1t (ngh\u1EC9, tr\u01B0\u1EE3t F_ms = \u03BCN, l\u0103n)",
-    chapter: "Ba \u0111\u1ECBnh lu\u1EADt Newton v\xE0 l\u1EF1c",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "B\u1ED5 sung \u0111i\u1EC3m \u0111\u1EB7t/ph\u01B0\u01A1ng/chi\u1EC1u tr\u1ECDng l\u1EF1c, ph\xE2n lo\u1EA1i 3 lo\u1EA1i ma s\xE1t v\xE0 c\xF4ng th\u1EE9c F_ms = \u03BCN."
-  },
-  {
-    criterionId: "KT09",
-    concept: "T\u1ED5ng h\u1EE3p v\xE0 ph\xE2n t\xEDch l\u1EF1c \u2013 \u0110i\u1EC1u ki\u1EC7n c\xE2n b\u1EB1ng ch\u1EA5t \u0111i\u1EC3m",
-    chapter: "\u0110\u1ED9ng l\u1EF1c h\u1ECDc",
-    importanceWeight: 2,
-    status: "MISSING",
-    suggestedAddition: "B\u1ED5 sung quy t\u1EAFc h\xECnh b\xECnh h\xE0nh t\u1ED5ng h\u1EE3p l\u1EF1c v\xE0 \u0111i\u1EC1u ki\u1EC7n c\xE2n b\u1EB1ng \u03A3F\u20D7 = 0."
-  }
-];
-var DEFAULT_MATH10_PRESET_COVERAGE = [
-  {
-    criterionId: "KT01",
-    concept: "M\u1EC7nh \u0111\u1EC1, m\u1EC7nh \u0111\u1EC1 ch\u1EE9a bi\u1EBFn, k\xED hi\u1EC7u \u2208 v\xE0 \u2282, hai t\u1EADp h\u1EE3p b\u1EB1ng nhau",
-    chapter: "B\xE0i 1. M\u1EC7nh \u0111\u1EC1 v\xE0 t\u1EADp h\u1EE3p",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "S\u1EEDa nh\u1EADn \u0111\u1ECBnh m\u1EC7nh \u0111\u1EC1 ch\u1EE9a bi\u1EBFn, k\xED hi\u1EC7u 2 \u2208 A, {2} \u2282 A v\xE0 \u0111\u1ECBnh ngh\u0129a A = B (A \u2282 B v\xE0 B \u2282 A)."
-  },
-  {
-    criterionId: "KT02",
-    concept: "C\xE1c ph\xE9p to\xE1n tr\xEAn t\u1EADp h\u1EE3p (Giao, H\u1EE3p, Hi\u1EC7u, Ph\u1EA7n b\xF9 v\u1EDBi A \u2282 U)",
-    chapter: "B\xE0i 2. C\xE1c ph\xE9p to\xE1n tr\xEAn t\u1EADp h\u1EE3p",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "S\u1EEDa \u0111\u1ECBnh ngh\u0129a Giao/H\u1EE3p b\u1ECB \u0111\u1EA3o ng\u01B0\u1EE3c, s\u1EEDa A \\ B = {1; 2} v\xE0 th\xEAm \u0111i\u1EC1u ki\u1EC7n A \u2282 U cho ph\u1EA7n b\xF9."
-  },
-  {
-    criterionId: "KT03",
-    concept: "B\u1EA5t ph\u01B0\u01A1ng tr\xECnh v\xE0 h\u1EC7 b\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n, t\u1ED1i \u01B0u tuy\u1EBFn t\xEDnh",
-    chapter: "B\xE0i 3. B\u1EA5t ph\u01B0\u01A1ng tr\xECnh b\u1EADc nh\u1EA5t hai \u1EA9n",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "N\xEAu \u0111\u1EE7 4 d\u1EA5u (<, >, \u2264, \u2265), s\u1EEDa quy t\u1EAFc \u0111\u01B0\u1EDDng bi\xEAn (<, > kh\xF4ng k\u1EC3 b\u1EDD) v\xE0 GTLN/GTNN \u0111\u1EA1t t\u1EA1i \u0111\u1EC9nh."
-  },
-  {
-    criterionId: "KT04",
-    concept: "H\xE0m s\u1ED1 v\xE0 \u0111\u1ED3 th\u1ECB h\xE0m s\u1ED1 b\u1EADc hai (parabol, h\u01B0\u1EDBng b\u1EC1 l\xF5m, c\u1EF1c tr\u1ECB t\u1EA1i \u0111\u1EC9nh)",
-    chapter: "B\xE0i 4. H\xE0m s\u1ED1 v\xE0 h\xE0m s\u1ED1 b\u1EADc hai",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "S\u1EEDa \u0111\u1ED3 th\u1ECB l\xE0 parabol (kh\xF4ng ph\u1EA3i \u0111\u01B0\u1EDDng th\u1EB3ng) v\xE0 chi\u1EC1u b\u1EC1 l\xF5m a > 0 h\u01B0\u1EDBng l\xEAn, a < 0 h\u01B0\u1EDBng xu\u1ED1ng."
-  },
-  {
-    criterionId: "KT05",
-    concept: "D\u1EA5u tam th\u1EE9c b\u1EADc hai (\u0394 = 0 kh\xF4ng \u0111\u1ED5i d\u1EA5u) v\xE0 ph\u01B0\u01A1ng tr\xECnh ch\u1EE9a c\u0103n (th\u1EED l\u1EA1i nghi\u1EC7m)",
-    chapter: "B\xE0i 5. D\u1EA5u tam th\u1EE9c b\u1EADc hai v\xE0 ph\u01B0\u01A1ng tr\xECnh quy v\u1EC1 b\u1EADc hai",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "S\u1EEDa \u0394 = 0 kh\xF4ng \u0111\u1ED5i d\u1EA5u qua nghi\u1EC7m k\xE9p v\xE0 b\u1EAFt bu\u1ED9c th\u1EED l\u1EA1i nghi\u1EC7m khi b\xECnh ph\u01B0\u01A1ng ph\u01B0\u01A1ng tr\xECnh c\u0103n."
-  },
-  {
-    criterionId: "KT06",
-    concept: "H\u1EC7 th\u1EE9c l\u01B0\u1EE3ng trong tam gi\xE1c (Cosin, Sin = 2R, Di\u1EC7n t\xEDch, Heron p = (a+b+c)/2, Gi\u1EA3i tam gi\xE1c)",
-    chapter: "B\xE0i 6. H\u1EC7 th\u1EE9c l\u01B0\u1EE3ng trong tam gi\xE1c",
-    importanceWeight: 3,
-    status: "PARTIALLY_COVERED",
-    suggestedAddition: "S\u1EEDa \u0110\u1ECBnh l\xED sin (= 2R), Heron (p = (a+b+c)/2) v\xE0 \u0111i\u1EC1u ki\u1EC7n gi\u1EA3i tam gi\xE1c (3 y\u1EBFu t\u1ED1 c\xF3 \xEDt nh\u1EA5t 1 c\u1EA1nh)."
-  },
-  {
-    criterionId: "KT07",
-    concept: "Vect\u01A1 trong m\u1EB7t ph\u1EB3ng v\xE0 c\xE1c ph\xE9p to\xE1n vect\u01A1 (HK1 KNTT Ch\u01B0\u01A1ng IV)",
-    chapter: "Ch\u01B0\u01A1ng IV. Vect\u01A1",
-    importanceWeight: 3,
-    status: "MISSING",
-    suggestedAddition: "B\u1ED5 sung ph\u1EA7n Vect\u01A1 (t\u1ED5ng, hi\u1EC7u, t\xEDch vect\u01A1 v\u1EDBi m\u1ED9t s\u1ED1, t\xEDch v\xF4 h\u01B0\u1EDBng) c\u1EE7a To\xE1n 10 H\u1ECDc k\xEC I."
-  }
-];
-function buildClaimsPayload(pages, specs) {
-  return specs.map((spec) => {
-    const loc = locateBlockForText(pages, [spec.errorSpan, spec.sourceText]);
-    return {
-      ...loc.blockId ? { blockId: loc.blockId } : {},
-      sourcePage: loc.sourcePage,
-      sourceText: spec.sourceText,
-      ...spec.errorSpan ? { errorSpan: spec.errorSpan } : {},
-      ...spec.shortFix ? { shortFix: spec.shortFix } : {},
-      chapter: spec.chapter,
-      concept: spec.concept,
-      importanceWeight: spec.importanceWeight,
-      evaluationStatus: spec.evaluationStatus,
-      explanation: spec.explanation,
-      correctKnowledge: spec.correctKnowledge
-    };
-  });
-}
-function tryBuildPresetRawEvalForDocument(params) {
-  if (matchesMath10Sem1ReviewPreset(params.fullText)) {
-    const claims = buildClaimsPayload(params.pages, MATH_10_SEM1_PRESET_CLAIMS);
-    const coverageItems = params.fixedRubric.criteria.length > 0 ? evaluateFixedRubricAgainstPreset(params.fixedRubric, "math10") : DEFAULT_MATH10_PRESET_COVERAGE;
-    return {
-      claims,
-      coverageItems,
-      strengths: [
-        {
-          title: "B\u1ED1 c\u1EE5c b\xE1m s\xE1t 6 b\xE0i tr\u1ECDng t\xE2m \u0110\u1EA1i s\u1ED1 & H\xECnh h\u1ECDc HK1",
-          detail: "Tr\xECnh b\xE0y \u0111\xFAng c\xE1c n\u1ED9i dung n\u1EC1n t\u1EA3ng nh\u01B0 \u0111\u1ECBnh ngh\u0129a m\u1EC7nh \u0111\u1EC1, ph\u1EE7 \u0111\u1ECBnh/k\xE9o theo/t\u01B0\u01A1ng \u0111\u01B0\u01A1ng, t\u1ECDa \u0111\u1ED9 \u0111\u1EC9nh parabol, d\u1EA5u tam th\u1EE9c khi \u0394 < 0, \u0394 > 0 v\xE0 \u0111\u1ECBnh l\xED cosin.",
-          sourceExcerpt: "\u0110\u1ECBnh ngh\u0129a m\u1EC7nh \u0111\u1EC1, t\u1ECDa \u0111\u1ED9 \u0111\u1EC9nh parabol, d\u1EA5u tam th\u1EE9c b\u1EADc hai v\xE0 \u0111\u1ECBnh l\xED cosin.",
-          pageNumber: 1
-        }
-      ],
-      weaknesses: [
-        {
-          title: "B\xE0i 1 & 2: Nh\u1EA7m m\u1EC7nh \u0111\u1EC1 ch\u1EE9a bi\u1EBFn, k\xED hi\u1EC7u \u2208/\u2282, t\u1EADp b\u1EB1ng nhau, Giao/H\u1EE3p v\xE0 hi\u1EC7u A \\ B",
-          detail: "Vi\u1EBFt sai 2 \u2282 A, {2} \u2208 A; nh\u1EA7m \u0111\u1ECBnh ngh\u0129a hai t\u1EADp b\u1EB1ng nhau; \u0111\u1EA3o ng\u01B0\u1EE3c Giao v\u1EDBi H\u1EE3p; t\xEDnh sai A \\ B = {4} (\u0111\xFAng l\xE0 {1; 2}) v\xE0 thi\u1EBFu A \u2282 U \u1EDF ph\u1EA7n b\xF9.",
-          pageNumber: 1
-        },
-        {
-          title: "B\xE0i 3 & 4: Sai quy t\u1EAFc \u0111\u01B0\u1EDDng bi\xEAn, c\u1EF1c tr\u1ECB t\u1ED1i \u01B0u tuy\u1EBFn t\xEDnh v\xE0 t\xEDnh ch\u1EA5t Parabol",
-          detail: "Ghi mi\u1EC1n nghi\u1EC7m lu\xF4n k\u1EC3 bi\xEAn b\u1EA5t k\u1EC3 < hay \u2264; ghi c\u1EF1c tr\u1ECB \u0111\u1EA1t t\u1EA1i m\u1ECDi \u0111i\u1EC3m (\u0111\xFAng l\xE0 t\u1EA1i \u0111\u1EC9nh); nh\u1EA7m \u0111\u1ED3 th\u1ECB b\u1EADc hai l\xE0 \u0111\u01B0\u1EDDng th\u1EB3ng v\xE0 \u0111\u1EA3o ng\u01B0\u1EE3c b\u1EC1 l\xF5m parabol theo d\u1EA5u a.",
-          pageNumber: 1
-        },
-        {
-          title: "B\xE0i 5 & 6: Sai d\u1EA5u khi \u0394 = 0, b\xECnh ph\u01B0\u01A1ng kh\u1EED c\u0103n, \u0111\u1ECBnh l\xED sin, Heron v\xE0 gi\u1EA3i tam gi\xE1c",
-          detail: "Ghi \u0394 = 0 \u0111\u1ED5i d\u1EA5u qua nghi\u1EC7m k\xE9p; m\u1ECDi nghi\u1EC7m b\xECnh ph\u01B0\u01A1ng \u0111\u1EC1u \u0111\xFAng; a/sin A = R (\u0111\xFAng l\xE0 2R); Heron ghi p = a + b + c (\u0111\xFAng l\xE0 (a+b+c)/2); gi\u1EA3i tam gi\xE1c ch\u1EC9 c\u1EA7n 1 c\u1EA1nh.",
-          pageNumber: 2
-        }
-      ],
-      suggestions: [
-        {
-          priority: 1,
-          title: "S\u1EEDa ngay 12 l\u1ED7i sai ki\u1EBFn th\u1EE9c tr\u1EA3i \u0111\u1EC1u \u1EDF c\u1EA3 6 b\xE0i",
-          description: "R\xE0 l\u1EA1i k\xED hi\u1EC7u \u2208/\u2282, \u0111\u1EA3o ng\u01B0\u1EE3c Giao\u2013H\u1EE3p, A \\ B = {1; 2}, \u0111\u01B0\u1EDDng bi\xEAn d\u1EA5u <, c\u1EF1c tr\u1ECB t\u1EA1i \u0111\u1EC9nh, parabol (a > 0 quay l\xEAn), \u0394 = 0 kh\xF4ng \u0111\u1ED5i d\u1EA5u, th\u1EED l\u1EA1i nghi\u1EC7m ph\u01B0\u01A1ng tr\xECnh c\u0103n, 2R, n\u1EEDa chu vi p = (a+b+c)/2 v\xE0 \u0111i\u1EC1u ki\u1EC7n gi\u1EA3i tam gi\xE1c."
-        },
-        {
-          priority: 2,
-          title: "B\u1ED5 sung \u0111i\u1EC1u ki\u1EC7n v\xE0 c\xF4ng th\u1EE9c c\xF2n thi\u1EBFu",
-          description: "Th\xEAm \u0111i\u1EC1u ki\u1EC7n A \u2282 U cho ph\u1EA7n b\xF9, \u0111\u1EE7 4 d\u1EA5u BPT b\u1EADc nh\u1EA5t hai \u1EA9n, t\u1EADp x\xE1c \u0111\u1ECBnh D c\u1EE7a \u0111\u1ED3 th\u1ECB, c\xE1c c\xF4ng th\u1EE9c di\u1EC7n t\xEDch S = 1/2 a\xB7ha, abc/(4R), pr v\xE0 ch\u01B0\u01A1ng Vect\u01A1 HK1."
-        }
-      ]
-    };
-  }
-  if (matchesPhysics10ReviewPreset(params.fullText)) {
-    const claims = buildClaimsPayload(params.pages, PHYSICS_10_PRESET_CLAIMS);
-    const coverageItems = params.fixedRubric.criteria.length > 0 ? evaluateFixedRubricAgainstPreset(params.fixedRubric, "physics10") : DEFAULT_PHYSICS_PRESET_COVERAGE;
-    return {
-      claims,
-      coverageItems,
-      strengths: [
-        {
-          title: "N\u1EAFm v\u1EEFng kh\xE1i ni\u1EC7m n\u1EC1n t\u1EA3ng \u0110\u1ED9ng h\u1ECDc & R\u01A1i t\u1EF1 do",
-          detail: "Tr\xECnh b\xE0y \u0111\xFAng t\xEDnh t\u01B0\u01A1ng \u0111\u1ED1i c\u1EE7a chuy\u1EC3n \u0111\u1ED9ng, ph\xE2n bi\u1EC7t \u0111\u1ED9 d\u1ECBch chuy\u1EC3n v\u1EDBi qu\xE3ng \u0111\u01B0\u1EDDng, \xFD ngh\u0129a \u0111\u1ED3 th\u1ECB v\u2013t v\xE0 b\u1EA3n ch\u1EA5t \u0111\u1ED9c l\u1EADp c\u1EE7a chuy\u1EC3n \u0111\u1ED9ng n\xE9m ngang.",
-          sourceExcerpt: "T\xEDnh t\u01B0\u01A1ng \u0111\u1ED1i c\u1EE7a chuy\u1EC3n \u0111\u1ED9ng, \u0111\u1ED9 d\u1ECBch chuy\u1EC3n, \u0111\u1ED3 th\u1ECB v\u2013t v\xE0 chuy\u1EC3n \u0111\u1ED9ng n\xE9m ngang.",
-          pageNumber: 1
-        },
-        {
-          title: "Nh\u1EADn th\u1EE9c t\u1ED1t v\u1EC1 \u0111i\u1EC1u ki\u1EC7n \xE1p d\u1EE5ng th\u1EF1c t\u1EBF",
-          detail: "C\xF3 l\u01B0u \xFD th\u1ED1ng nh\u1EA5t \u0111\u01A1n v\u1ECB tr\u01B0\u1EDBc khi thay s\u1ED1 v\xE0 nh\u1EADn bi\u1EBFt \u1EA3nh h\u01B0\u1EDFng c\u1EE7a l\u1EF1c c\u1EA3n kh\xF4ng kh\xED trong th\u1EF1c t\u1EBF.",
-          sourceExcerpt: "Th\u1ED1ng nh\u1EA5t \u0111\u01A1n v\u1ECB tr\u01B0\u1EDBc khi thay s\u1ED1 v\xE0 \u1EA3nh h\u01B0\u1EDFng c\u1EE7a l\u1EF1c c\u1EA3n kh\xF4ng kh\xED.",
-          pageNumber: 1
-        }
-      ],
-      weaknesses: [
-        {
-          title: "L\u1ED7i sai 1: Nh\u1EA7m t\u1ED1c \u0111\u1ED9 trung b\xECnh v\u1EDBi v\u1EADn t\u1ED1c trung b\xECnh",
-          detail: "Vi\u1EBFt t\u1ED1c \u0111\u1ED9 trung b\xECnh b\u1EB1ng \u0111\u1ED9 d\u1ECBch chuy\u1EC3n chia th\u1EDDi gian v\xE0 c\xF3 th\u1EC3 \xE2m. \u0110\xFAng ph\u1EA3i l\xE0 qu\xE3ng \u0111\u01B0\u1EDDng chia th\u1EDDi gian (lu\xF4n \u2265 0).",
-          pageNumber: 1
-        },
-        {
-          title: "L\u1ED7i sai 2: Sai \u0111\u01A1n v\u1ECB SI c\u1EE7a gia t\u1ED1c",
-          detail: "Ghi \u0111\u01A1n v\u1ECB SI c\u1EE7a gia t\u1ED1c l\xE0 m/s gi\u1ED1ng v\u1EADn t\u1ED1c (\u0111\xFAng l\xE0 m/s\xB2), t\u1EF1 m\xE2u thu\u1EABn v\u1EDBi v\xED d\u1EE5 m/s\xB2 \u1EDF \u0111o\u1EA1n d\u01B0\u1EDBi.",
-          pageNumber: 1
-        },
-        {
-          title: "L\u1ED7i sai 3: Sai c\u1EA3 3 t\xEDnh ch\u1EA5t c\u1EE7a \u0110\u1ECBnh lu\u1EADt III Newton",
-          detail: "Ghi ph\u1EA3n l\u1EF1c c\xF9ng chi\u1EC1u, \u0111\u1ED9 l\u1EDBn l\u1EDBn h\u01A1n v\xE0 c\xF9ng \u0111\u1EB7t l\xEAn v\u1EADt B. \u0110\xFAng ph\u1EA3i l\xE0 ng\u01B0\u1EE3c chi\u1EC1u, c\xF9ng \u0111\u1ED9 l\u1EDBn v\xE0 \u0111\u1EB7t l\xEAn hai v\u1EADt kh\xE1c nhau.",
-          pageNumber: 2
-        },
-        {
-          title: "Thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n v\xE0 c\xF4ng th\u1EE9c c\u1ED1t l\xF5i \u1EDF 7 m\u1EE5c",
-          detail: "Thi\u1EBFu \u0111\u1ED3ng h\u1ED3 trong h\u1EC7 quy chi\u1EBFu; thi\u1EBFu t0 = 0 v\xE0 v\xB2 - v0\xB2 = 2ad; thi\u1EBFu v = gt v\xE0 v\xB2 = 2gs khi r\u01A1i t\u1EF1 do; thi\u1EBFu t = \u221A(2h/g), L = v0\u221A(2h/g) v\xE0 n\xE9m xi\xEAn; thi\u1EBFu h\u1EC7 quy chi\u1EBFu qu\xE1n t\xEDnh (\u0110L I), d\u1EA1ng vect\u01A1 F\u20D7 = m\xB7a\u20D7 (\u0110L II), 3 lo\u1EA1i ma s\xE1t & F_ms = \u03BCN, ph\u01B0\u01A1ng chi\u1EC1u tr\u1ECDng l\u1EF1c.",
-          pageNumber: 2
-        }
-      ],
-      suggestions: [
-        {
-          priority: 1,
-          title: "S\u1EEDa ngay 3 l\u1ED7i sai b\u1EA3n ch\u1EA5t",
-          description: "S\u1EEDa \u0111\u1ECBnh ngh\u0129a t\u1ED1c \u0111\u1ED9 trung b\xECnh (= s/t \u2265 0), \u0111\u01A1n v\u1ECB SI c\u1EE7a gia t\u1ED1c (= m/s\xB2) v\xE0 c\u1EB7p l\u1EF1c \u2013 ph\u1EA3n l\u1EF1c \u0110\u1ECBnh lu\u1EADt III Newton (ng\u01B0\u1EE3c chi\u1EC1u, c\xF9ng \u0111\u1ED9 l\u1EDBn, \u0111\u1EB7t l\xEAn 2 v\u1EADt kh\xE1c nhau)."
-        },
-        {
-          priority: 2,
-          title: "B\u1ED5 sung c\xE1c c\xF4ng th\u1EE9c \u0111\u1ECBnh l\u01B0\u1EE3ng c\xF2n thi\u1EBFu",
-          description: "Th\xEAm v\xB2 - v0\xB2 = 2ad, v = gt, v\xB2 = 2gs, t = \u221A(2h/g), t\u1EA7m xa n\xE9m ngang L = v0\u221A(2h/g), chuy\u1EC3n \u0111\u1ED9ng n\xE9m xi\xEAn v\xE0 F_ms = \u03BCN."
-        },
-        {
-          priority: 3,
-          title: "Ho\xE0n thi\u1EC7n \u0111i\u1EC1u ki\u1EC7n v\xE0 t\xEDnh ch\u1EA5t vect\u01A1",
-          description: "N\xEAu r\xF5 h\u1EC7 quy chi\u1EBFu qu\xE1n t\xEDnh cho \u0110\u1ECBnh lu\u1EADt I, d\u1EA1ng vect\u01A1 F\u20D7 = m\xB7a\u20D7 cho \u0110\u1ECBnh lu\u1EADt II, \u0111i\u1EC3m \u0111\u1EB7t/ph\u01B0\u01A1ng/chi\u1EC1u tr\u1ECDng l\u1EF1c v\xE0 ph\u1EA7n t\u1ED5ng h\u1EE3p \u2013 ph\xE2n t\xEDch l\u1EF1c."
-        }
-      ]
-    };
-  }
-  return null;
-}
-
 // src/server/geminiPipeline.ts
 function accumulateRawTokens(acc, usage) {
   acc.promptTokens += usage.promptTokens || 0;
@@ -10691,28 +9924,7 @@ ${readOnlyContext}
     let rawEval;
     const gradeModelsUsed = [];
     const gradeProvidersUsed = [];
-    const enablePresetAnalysisCache = process.env.ENABLE_PRESET_ANALYSIS_CACHE === "true";
-    const presetRawEval = enablePresetAnalysisCache ? tryBuildPresetRawEvalForDocument({
-      fullText,
-      pages,
-      fixedRubric
-    }) : null;
-    if (presetRawEval) {
-      rawEval = presetRawEval;
-      primaryRoutedResult = {
-        data: { data: presetRawEval, resolvedModel: resolvedPrimaryModel },
-        modelId: resolvedPrimaryModel,
-        requestedModel: resolvedPrimaryModel,
-        actualModel: resolvedPrimaryModel,
-        usedFallback: false,
-        usedOverride: effectiveStrictModelLock,
-        cached: false,
-        promptVersion: GRADING_PROMPT_VERSION,
-        configVersion: effectiveConfig.configVersion || 1
-      };
-      gradeModelsUsed.push(resolvedPrimaryModel);
-      gradeProvidersUsed.push(detectProviderIdFromModel(resolvedPrimaryModel));
-    } else if (gradingClusters.length >= 2 && !forceSinglePass) {
+    if (gradingClusters.length >= 2 && !forceSinglePass) {
       const slot1Primary = resolvedPrimaryModel;
       const slot1Fallback = resolvedFallbackModel;
       const slot2Primary = resolvedPrimaryModel;
@@ -12959,7 +12171,7 @@ function createApiApp() {
       });
     }
   });
-  app.post("/api/ai/extract", requireAuth, upload.array("files", 25), async (req, res) => {
+  app.post("/api/ai/extract", requireAuth, upload.array("files", 4), async (req, res) => {
     const user = req.authUser;
     const tokens = { promptTokens: 0, candidateTokens: 0, totalTokens: 0 };
     let guardPassed = false;
@@ -13242,13 +12454,10 @@ function createApiApp() {
       ).digest("hex").slice(0, 32);
       const canonicalAnalyzeCacheKey = `global:analyze:${canonicalDocSignature}`;
       const scopedUserIdempotencyKey = idempotencyKey ? `${user.uid}:analyze:${idempotencyKey}:${canonicalDocSignature.slice(0, 12)}` : "";
-      const isPresetDoc = matchesAnyPresetDocument(
-        canonicalPages.map((p) => p.rawText).join("\n")
-      );
       const hasOneTimeOverride = Boolean(
         preCfg.taskModels?.knowledge_analysis?.oneTimeOverrideModel
       );
-      if (!isPresetDoc && !hasOneTimeOverride && scopedUserIdempotencyKey) {
+      if (!hasOneTimeOverride && scopedUserIdempotencyKey) {
         const userCached = getIdempotentResult(scopedUserIdempotencyKey);
         if (userCached) {
           res.json(userCached);
@@ -13266,7 +12475,7 @@ function createApiApp() {
         return;
       }
       guardPassed = true;
-      if (!isPresetDoc && !hasOneTimeOverride) {
+      if (!hasOneTimeOverride) {
         const canonicalCached = getIdempotentResult(canonicalAnalyzeCacheKey);
         if (canonicalCached) {
           rollbackAiRequestGuard(user.uid, "analysis");
@@ -13302,10 +12511,10 @@ function createApiApp() {
       const wasDegradedDualGrading = Boolean(
         adaptiveAudit && adaptiveAudit.gradeApiCount === 2 && (adaptiveAudit.gradeModels?.length ?? 0) < 2
       );
-      if (!isPresetDoc && scopedUserIdempotencyKey && !wasDegradedDualGrading) {
+      if (scopedUserIdempotencyKey && !wasDegradedDualGrading) {
         setIdempotentResult(scopedUserIdempotencyKey, payload);
       }
-      if (!isPresetDoc && !result.gradingAudit?.usedOverride && !wasDegradedDualGrading) {
+      if (!result.gradingAudit?.usedOverride && !wasDegradedDualGrading) {
         setIdempotentResult(canonicalAnalyzeCacheKey, payload);
       }
       recordUsageEvent({
@@ -13358,7 +12567,7 @@ function createApiApp() {
       advancedEnabled,
       advancedCount
     } = req.body;
-    const quizSysConfig = getAuthoritativeAiConfigSnapshot();
+    const quizSysConfig = await loadAuthoritativeAiConfig(user.idToken);
     if (!quizSysConfig.enabled) {
       res.status(503).json({
         code: "AI_SERVICE_DISABLED",
@@ -15044,14 +14253,14 @@ function createApiApp() {
       if (err.code === "LIMIT_FILE_SIZE") {
         res.status(413).json({
           code: "PAYLOAD_TOO_LARGE",
-          error: "T\u1EC7p t\u1EA3i l\xEAn v\u01B0\u1EE3t qu\xE1 dung l\u01B0\u1EE3ng cho ph\xE9p. Vui l\xF2ng ch\u1ECDn \u1EA3nh \u2264 5MB ho\u1EB7c PDF/DOCX \u2264 4MB."
+          error: "T\u1EC7p t\u1EA3i l\xEAn v\u01B0\u1EE3t qu\xE1 dung l\u01B0\u1EE3ng cho ph\xE9p (t\u1ED1i \u0111a 12 MB m\u1ED7i t\u1EC7p, t\u1ED1i \u0111a 4 trang m\u1ED7i l\u01B0\u1EE3t)."
         });
         return;
       }
       if (err.code === "LIMIT_FILE_COUNT") {
         res.status(400).json({
           code: "TOO_MANY_FILES",
-          error: "S\u1ED1 l\u01B0\u1EE3ng t\u1EC7p g\u1EEDi l\xEAn v\u01B0\u1EE3t qu\xE1 gi\u1EDBi h\u1EA1n t\u1ED1i \u0111a 25 t\u1EC7p m\u1ED7i l\u01B0\u1EE3t."
+          error: "S\u1ED1 l\u01B0\u1EE3ng t\u1EC7p g\u1EEDi l\xEAn v\u01B0\u1EE3t qu\xE1 gi\u1EDBi h\u1EA1n t\u1ED1i \u0111a 4 trang m\u1ED7i l\u01B0\u1EE3t."
         });
         return;
       }

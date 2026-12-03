@@ -7,7 +7,7 @@ export const BRAND_CONFIG = {
   supportEmail: 'tuankhang2011pm@gmail.com',
   defaultLimits: {
     maxFileSizeMb: 20,
-    maxPagesPerAnalysis: 25,
+    maxPagesPerAnalysis: 4,
     supportedExtensions: ['.pdf', '.docx', '.jpg', '.jpeg', '.png', '.webp', '.heic'],
   },
 } as const;
