@@ -167,7 +167,7 @@ const upload = multer({
   defParamCharset: 'utf8',
   limits: {
     fileSize: 12 * 1024 * 1024,
-    files: 12,
+    files: 25,
   },
 });
 
@@ -733,6 +733,7 @@ export function createApiApp(): express.Express {
         (f) => f.mimetype !== 'application/pdf' && !f.mimetype.includes('wordprocessingml')
       ).length;
       if (uploadedImageCount + pageOffset > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
+        rollbackAiRequestGuard(user.uid, 'ocr');
         res.status(400).json({
           error: `Tài liệu có ${uploadedImageCount + pageOffset} trang ảnh, vượt quá giới hạn ${guard.config.rateLimitConfig.maximumPagesPerAnalysis} trang cho mỗi lần phân tích.`,
         });
@@ -790,6 +791,7 @@ export function createApiApp(): express.Express {
       await flushPendingImages();
 
       if (pages.length + pageOffset > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
+        rollbackAiRequestGuard(user.uid, 'ocr');
         res.status(400).json({
           error: `Tài liệu có ${pages.length + pageOffset} trang, vượt quá giới hạn ${guard.config.rateLimitConfig.maximumPagesPerAnalysis} trang cho mỗi lần phân tích.`,
         });
@@ -808,6 +810,7 @@ export function createApiApp(): express.Express {
         .join('').length;
 
       if (pages.length > 0 && totalReadableChars < 5) {
+        rollbackAiRequestGuard(user.uid, 'ocr');
         res.status(422).json({
           error:
             'Không thể nhìn rõ nội dung trong tệp/ảnh vừa tải lên (ảnh bị mờ, thiếu sáng, bị che khuất hoặc không có chữ). Hệ thống không tự đoán nội dung — vui lòng chụp ảnh rõ nét hơn và tải lại.',
@@ -3082,7 +3085,7 @@ export function createApiApp(): express.Express {
       if (err.code === 'LIMIT_FILE_COUNT') {
         res.status(400).json({
           code: 'TOO_MANY_FILES',
-          error: 'Số lượng tệp gửi lên vượt quá giới hạn cho phép mỗi lượt.',
+          error: 'Số lượng tệp gửi lên vượt quá giới hạn tối đa 25 tệp mỗi lượt.',
         });
         return;
       }

@@ -279,6 +279,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { authSdk, auth } = await loadFirebaseAuthModules();
     await authSdk.signOut(auth);
     writeHasSessionHint(false);
+    void import('../services/firestoreService').then((m) => m.invalidateExamListCache());
     setUser(null);
     setProfile(null);
     setIsSuperAdmin(false);

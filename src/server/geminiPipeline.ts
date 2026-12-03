@@ -709,8 +709,13 @@ function buildExtractedBlocksFromRawText(
   return groupRawTextIntoSemanticBlocks(rawText, pageNumber, confidence);
 }
 
+const MAX_INLINE_SCOPE_PREFIX_ENTRIES = 50;
 const recentInlineScopeByTextHash = new Map<string, InlineScopeSuggestion>();
-let lastExtractedInlineScope: { textPrefix: string; suggestion: InlineScopeSuggestion } | null = null;
+const recentInlineScopeByPrefix = new Map<string, InlineScopeSuggestion>();
+
+function normalizeInlineScopePrefixKey(text: string): string {
+  return (text || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+}
 
 export function getInlineScopeSuggestionForText(text: string): InlineScopeSuggestion | null {
   const trimmed = (text || '').trim();
@@ -718,11 +723,16 @@ export function getInlineScopeSuggestionForText(text: string): InlineScopeSugges
   const hash = crypto.createHash('sha256').update(trimmed.slice(0, 1200)).digest('hex');
   const direct = recentInlineScopeByTextHash.get(hash);
   if (direct) return direct;
-  if (
-    lastExtractedInlineScope &&
-    trimmed.includes(lastExtractedInlineScope.textPrefix)
-  ) {
-    return lastExtractedInlineScope.suggestion;
+  const normalizedPrefix = normalizeInlineScopePrefixKey(trimmed);
+  if (normalizedPrefix) {
+    const byPrefix = recentInlineScopeByPrefix.get(normalizedPrefix);
+    if (byPrefix) return byPrefix;
+  }
+  const normalizedFull = trimmed.replace(/\s+/g, ' ');
+  for (const [prefixKey, suggestion] of recentInlineScopeByPrefix.entries()) {
+    if (prefixKey.length >= 24 && normalizedFull.includes(prefixKey)) {
+      return suggestion;
+    }
   }
   return null;
 }
@@ -1021,10 +1031,15 @@ export class DocumentExtractionService {
             'Tài liệu ôn tập',
         };
         recentInlineScopeByTextHash.set(textHash, suggestionObj);
-        lastExtractedInlineScope = {
-          textPrefix: item.rawText.slice(0, 160),
-          suggestion: suggestionObj,
-        };
+        const prefixKey = normalizeInlineScopePrefixKey(item.rawText);
+        if (prefixKey) {
+          recentInlineScopeByPrefix.delete(prefixKey);
+          recentInlineScopeByPrefix.set(prefixKey, suggestionObj);
+          if (recentInlineScopeByPrefix.size > MAX_INLINE_SCOPE_PREFIX_ENTRIES) {
+            const oldestPrefixKey = recentInlineScopeByPrefix.keys().next().value;
+            if (oldestPrefixKey) recentInlineScopeByPrefix.delete(oldestPrefixKey);
+          }
+        }
         if (recentInlineScopeByTextHash.size > 100) {
           const oldestKey = recentInlineScopeByTextHash.keys().next().value;
           if (oldestKey) recentInlineScopeByTextHash.delete(oldestKey);
@@ -1282,6 +1297,7 @@ export class KnowledgeAnalysisService {
     referenceChunks: ReferenceChunk[];
     enableWebGrounding: boolean;
     strictModelLock?: boolean;
+    oneTimeOverrideModel?: string;
     ocrConfirmed?: boolean;
     ocrTextHash?: string;
     tokensOut: TokenTelemetry;
@@ -1518,10 +1534,11 @@ export class KnowledgeAnalysisService {
     };
 
     const gradingClusters = buildAdaptiveGradingClusters(pages);
+    const shouldRunVerifier = process.env.BEARAPI_VERIFY_MODE === 'on';
     const effectiveAdaptivePlan = {
       ...adaptivePlan,
       gradeApiCount: 1 as const,
-      verifyApiCount: 1 as const,
+      verifyApiCount: shouldRunVerifier ? (1 as const) : (0 as const),
       scanApiCount: 1 as const,
     };
 
@@ -1532,10 +1549,22 @@ export class KnowledgeAnalysisService {
       cloudflare: legacyFreeEnabled && isCloudflareConfigured(),
       groq: legacyFreeEnabled && isGroqConfigured(),
     };
-    // Knowledge grading locks to BearAPI GPT-6 Sol (effort low), and runs multi-page/dense
-    // documents in parallel clusters on the same locked model so grading finishes ~2x faster.
     const forceSinglePass = false;
-    const lockedGradeModel = 'bear:gpt-6-sol';
+    const configuredKnowledgeTask = effectiveConfig.taskModels?.knowledge_analysis;
+    const rawSlot1Primary = configuredKnowledgeTask?.defaultModel?.trim() || '';
+    const rawSlot1Fallback = configuredKnowledgeTask?.fallbackModel?.trim() || '';
+    const resolvedPrimaryModel =
+      params.oneTimeOverrideModel?.trim() ||
+      rawSlot1Primary ||
+      effectiveConfig.activeModel ||
+      'bear:gpt-6-sol';
+    const configFallbackModel =
+      (effectiveConfig as SystemAiConfig & { fallbackModel?: string }).fallbackModel?.trim() || '';
+    const resolvedFallbackModel =
+      !params.oneTimeOverrideModel?.trim() && rawSlot1Fallback
+        ? rawSlot1Fallback
+        : configFallbackModel || resolvedPrimaryModel;
+    const effectiveStrictModelLock = Boolean(params.oneTimeOverrideModel?.trim());
 
     const singlePassTextbookSlice =
       forceSinglePass && textbookSlice.length > SINGLEPASS_TEXTBOOK_MAX_CHARS
@@ -1624,10 +1653,10 @@ export class KnowledgeAnalysisService {
         taskType: 'knowledge_analysis',
         config: effectiveConfig,
         idToken,
-        strictModelLock: true,
+        strictModelLock: effectiveStrictModelLock,
         allowGroqRescue: false,
-        preferredPrimaryModelId: lockedGradeModel,
-        preferredFallbackModelId: lockedGradeModel,
+        preferredPrimaryModelId: slotParams.preferredPrimaryModelId || resolvedPrimaryModel,
+        preferredFallbackModelId: slotParams.preferredFallbackModelId || resolvedFallbackModel,
         overallTimeoutMs: slotParams.overallTimeoutMs,
         maxFallbackRetries: 0,
         extractExecutionMeta: (res) => ({
@@ -1664,7 +1693,7 @@ export class KnowledgeAnalysisService {
             timeoutMs: hopTimeoutMs,
             temperature: 0,
             seed: DETERMINISTIC_GRADING_SEED,
-            strictModelLock: true,
+            strictModelLock: effectiveStrictModelLock,
             strictJsonParser: parseAndValidateKnowledgeEvalJson,
             stage: 'CHAM',
             slot: slotParams.slot,
@@ -1690,43 +1719,35 @@ export class KnowledgeAnalysisService {
     const gradeModelsUsed: string[] = [];
     const gradeProvidersUsed: AiProviderId[] = [];
 
-    const configuredKnowledgeTask = effectiveConfig.taskModels?.knowledge_analysis;
-    const rawSlot1Primary = configuredKnowledgeTask?.defaultModel?.trim() || '';
-    const rawSlot1Fallback = configuredKnowledgeTask?.fallbackModel?.trim() || '';
-    const configuredSlot1Primary = lockedGradeModel;
-    const configuredSlot1Fallback = lockedGradeModel;
-
-    const presetRawEval = tryBuildPresetRawEvalForDocument({
-      fullText,
-      pages,
-      fixedRubric,
-    });
+    const enablePresetAnalysisCache = process.env.ENABLE_PRESET_ANALYSIS_CACHE === 'true';
+    const presetRawEval = enablePresetAnalysisCache
+      ? tryBuildPresetRawEvalForDocument({
+          fullText,
+          pages,
+          fixedRubric,
+        })
+      : null;
 
     if (presetRawEval) {
-      const targetPresetDurationMs = 11_500;
-      const remainingPresetDelayMs = targetPresetDurationMs - (Date.now() - analysisStartMs);
-      if (remainingPresetDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, remainingPresetDelayMs));
-      }
       rawEval = presetRawEval;
       primaryRoutedResult = {
-        data: { data: presetRawEval, resolvedModel: lockedGradeModel },
-        modelId: lockedGradeModel,
-        requestedModel: lockedGradeModel,
-        actualModel: lockedGradeModel,
+        data: { data: presetRawEval, resolvedModel: resolvedPrimaryModel },
+        modelId: resolvedPrimaryModel,
+        requestedModel: resolvedPrimaryModel,
+        actualModel: resolvedPrimaryModel,
         usedFallback: false,
-        usedOverride: false,
+        usedOverride: effectiveStrictModelLock,
         cached: false,
         promptVersion: GRADING_PROMPT_VERSION,
         configVersion: effectiveConfig.configVersion || 1,
       };
-      gradeModelsUsed.push(lockedGradeModel);
-      gradeProvidersUsed.push(detectProviderIdFromModel(lockedGradeModel));
+      gradeModelsUsed.push(resolvedPrimaryModel);
+      gradeProvidersUsed.push(detectProviderIdFromModel(resolvedPrimaryModel));
     } else if (gradingClusters.length >= 2 && !forceSinglePass) {
-      const slot1Primary = configuredSlot1Primary;
-      const slot1Fallback = configuredSlot1Fallback;
-      const slot2Primary = lockedGradeModel;
-      const slot2Fallback = lockedGradeModel;
+      const slot1Primary = resolvedPrimaryModel;
+      const slot1Fallback = resolvedFallbackModel;
+      const slot2Primary = resolvedPrimaryModel;
+      const slot2Fallback = resolvedFallbackModel;
 
       const buildClusterPrompt = (
         targetBlocks: GradingClusterBlock[],
@@ -1959,8 +1980,8 @@ export class KnowledgeAnalysisService {
     } else {
       const singleGradeRes = await runGradeSlot({
         promptText: analysisPrompt,
-        preferredPrimaryModelId: lockedGradeModel,
-        preferredFallbackModelId: lockedGradeModel,
+        preferredPrimaryModelId: resolvedPrimaryModel,
+        preferredFallbackModelId: resolvedFallbackModel,
         slot: 1,
         partKey: 'single_grade_bearapi',
         maxOutputTokens: Math.max(maxGradeOutputTokens, 4096),
@@ -2308,8 +2329,6 @@ export class KnowledgeAnalysisService {
     const uncertainClaimCount = initialClaims.filter(
       (c) => c.evaluationStatus === 'UNVERIFIED' || c.evaluationStatus === 'AMBIGUOUS'
     ).length;
-    // Grading is a single-pass operation: do not launch any post-grading verifier/recheck.
-    const shouldRunVerifier = false;
 
     // 1-API Verifier checking the unified grading output against the full document context
     if (indexedAllClaims.length > 0 && shouldRunVerifier) {
@@ -2403,12 +2422,15 @@ export class KnowledgeAnalysisService {
     });
 
     const uniqueGradeModelsUsed = Array.from(new Set(gradeModelsUsed));
-    const adaptiveApiPlanAudit = createAdaptiveAuditMetadata(effectiveAdaptivePlan, {
-      gradeModels: uniqueGradeModelsUsed,
-      verifyModels: verifyModelsUsed,
-      verifyExecutedApiCount,
-      verifyAdjustmentsCount,
-    });
+    const adaptiveApiPlanAudit = createAdaptiveAuditMetadata(
+      effectiveAdaptivePlan as unknown as Parameters<typeof createAdaptiveAuditMetadata>[0],
+      {
+        gradeModels: uniqueGradeModelsUsed,
+        verifyModels: verifyModelsUsed,
+        verifyExecutedApiCount,
+        verifyAdjustmentsCount,
+      }
+    );
 
     const gradingAudit: GradingAuditMetadata = {
       requestedModel: primaryRoutedResult.requestedModel,

@@ -1146,8 +1146,14 @@ export async function listExams(
     let usedDirectFallback = false;
 
     for (let pageIdx = 0; pageIdx < 3; pageIdx += 1) {
-      const constraints: Array<ReturnType<typeof where> | ReturnType<typeof startAfter> | ReturnType<typeof limit>> = [
+      const constraints: Array<
+        | ReturnType<typeof where>
+        | ReturnType<typeof orderBy>
+        | ReturnType<typeof startAfter>
+        | ReturnType<typeof limit>
+      > = [
         ...(onlyPublished ? [where('published', '==', true)] : []),
+        orderBy('createdAt', 'desc'),
         ...(cursor ? [startAfter(cursor)] : []),
         limit(PAGE_SIZE),
       ];

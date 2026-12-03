@@ -1116,15 +1116,17 @@ export async function testMistralApiKey(params: {
       lastTestAt: testedAt,
       lastTestMessage: cachedMistralKey.lastTestMessage,
     };
-    writeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE, updatedDoc);
-    try {
-      await firestoreRestSet(
-        FIRESTORE_MISTRAL_DOC,
-        updatedDoc as unknown as Record<string, unknown>,
-        idToken
-      );
-    } catch {
-      // Non-fatal
+    if (isPersistentEncryptionSecretConfigured()) {
+      writeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE, updatedDoc);
+      try {
+        await firestoreRestSet(
+          FIRESTORE_MISTRAL_DOC,
+          updatedDoc as unknown as Record<string, unknown>,
+          idToken
+        );
+      } catch {
+        // Non-fatal
+      }
     }
   }
 
@@ -1324,15 +1326,17 @@ export async function testGroqApiKey(params: {
       lastTestAt: testedAt,
       lastTestMessage: cachedGroqKey.lastTestMessage,
     };
-    writeEncryptedSecretFiles(GROQ_ENCRYPTED_KEY_FILE, TMP_GROQ_ENCRYPTED_KEY_FILE, updatedDoc);
-    try {
-      await firestoreRestSet(
-        FIRESTORE_GROQ_DOC,
-        updatedDoc as unknown as Record<string, unknown>,
-        idToken
-      );
-    } catch {
-      // Non-fatal
+    if (isPersistentEncryptionSecretConfigured()) {
+      writeEncryptedSecretFiles(GROQ_ENCRYPTED_KEY_FILE, TMP_GROQ_ENCRYPTED_KEY_FILE, updatedDoc);
+      try {
+        await firestoreRestSet(
+          FIRESTORE_GROQ_DOC,
+          updatedDoc as unknown as Record<string, unknown>,
+          idToken
+        );
+      } catch {
+        // Non-fatal
+      }
     }
   }
 
@@ -1510,15 +1514,17 @@ export async function testCloudflareCredentials(params: {
       lastTestAt: testedAt,
       lastTestMessage: cachedCloudflareCreds.lastTestMessage,
     };
-    writeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE, updatedDoc);
-    try {
-      await firestoreRestSet(
-        FIRESTORE_CF_DOC,
-        updatedDoc as unknown as Record<string, unknown>,
-        idToken
-      );
-    } catch {
-      // Non-fatal
+    if (isPersistentEncryptionSecretConfigured()) {
+      writeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE, updatedDoc);
+      try {
+        await firestoreRestSet(
+          FIRESTORE_CF_DOC,
+          updatedDoc as unknown as Record<string, unknown>,
+          idToken
+        );
+      } catch {
+        // Non-fatal
+      }
     }
   }
 

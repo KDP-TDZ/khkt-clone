@@ -113,7 +113,7 @@ function parseReasoningEffort(
  * Override via BEARAPI_GRADE_EFFORT=none|minimal|low.
  */
 export function getBearApiGradeEffort(): BearApiReasoningEffort {
-  return 'low';
+  return parseReasoningEffort(process.env.BEARAPI_GRADE_EFFORT, 'low');
 }
 
 /**

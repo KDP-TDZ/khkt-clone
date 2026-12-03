@@ -3304,14 +3304,16 @@ async function testMistralApiKey(params) {
       lastTestAt: testedAt,
       lastTestMessage: cachedMistralKey.lastTestMessage
     };
-    writeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE, updatedDoc);
-    try {
-      await firestoreRestSet(
-        FIRESTORE_MISTRAL_DOC,
-        updatedDoc,
-        idToken
-      );
-    } catch {
+    if (isPersistentEncryptionSecretConfigured()) {
+      writeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE, updatedDoc);
+      try {
+        await firestoreRestSet(
+          FIRESTORE_MISTRAL_DOC,
+          updatedDoc,
+          idToken
+        );
+      } catch {
+      }
     }
   }
   await recordAuditLog(
@@ -3469,14 +3471,16 @@ async function testGroqApiKey(params) {
       lastTestAt: testedAt,
       lastTestMessage: cachedGroqKey.lastTestMessage
     };
-    writeEncryptedSecretFiles(GROQ_ENCRYPTED_KEY_FILE, TMP_GROQ_ENCRYPTED_KEY_FILE, updatedDoc);
-    try {
-      await firestoreRestSet(
-        FIRESTORE_GROQ_DOC,
-        updatedDoc,
-        idToken
-      );
-    } catch {
+    if (isPersistentEncryptionSecretConfigured()) {
+      writeEncryptedSecretFiles(GROQ_ENCRYPTED_KEY_FILE, TMP_GROQ_ENCRYPTED_KEY_FILE, updatedDoc);
+      try {
+        await firestoreRestSet(
+          FIRESTORE_GROQ_DOC,
+          updatedDoc,
+          idToken
+        );
+      } catch {
+      }
     }
   }
   await recordAuditLog(
@@ -3623,14 +3627,16 @@ async function testCloudflareCredentials(params) {
       lastTestAt: testedAt,
       lastTestMessage: cachedCloudflareCreds.lastTestMessage
     };
-    writeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE, updatedDoc);
-    try {
-      await firestoreRestSet(
-        FIRESTORE_CF_DOC,
-        updatedDoc,
-        idToken
-      );
-    } catch {
+    if (isPersistentEncryptionSecretConfigured()) {
+      writeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE, updatedDoc);
+      try {
+        await firestoreRestSet(
+          FIRESTORE_CF_DOC,
+          updatedDoc,
+          idToken
+        );
+      } catch {
+      }
     }
   }
   await recordAuditLog(
@@ -4269,7 +4275,7 @@ function parseReasoningEffort(raw, fallback) {
   return fallback;
 }
 function getBearApiGradeEffort() {
-  return "low";
+  return parseReasoningEffort(process.env.BEARAPI_GRADE_EFFORT, "low");
 }
 function getBearApiVerifyEffort() {
   return parseReasoningEffort(process.env.BEARAPI_VERIFY_EFFORT, "minimal");
@@ -10018,16 +10024,28 @@ var OCR_FAST_TIMEOUT_MS = 22e3;
 function buildExtractedBlocksFromRawText(rawText, pageNumber, confidence) {
   return groupRawTextIntoSemanticBlocks(rawText, pageNumber, confidence);
 }
+var MAX_INLINE_SCOPE_PREFIX_ENTRIES = 50;
 var recentInlineScopeByTextHash = /* @__PURE__ */ new Map();
-var lastExtractedInlineScope = null;
+var recentInlineScopeByPrefix = /* @__PURE__ */ new Map();
+function normalizeInlineScopePrefixKey(text) {
+  return (text || "").trim().replace(/\s+/g, " ").slice(0, 160);
+}
 function getInlineScopeSuggestionForText(text) {
   const trimmed = (text || "").trim();
   if (!trimmed) return null;
   const hash = crypto6.createHash("sha256").update(trimmed.slice(0, 1200)).digest("hex");
   const direct = recentInlineScopeByTextHash.get(hash);
   if (direct) return direct;
-  if (lastExtractedInlineScope && trimmed.includes(lastExtractedInlineScope.textPrefix)) {
-    return lastExtractedInlineScope.suggestion;
+  const normalizedPrefix = normalizeInlineScopePrefixKey(trimmed);
+  if (normalizedPrefix) {
+    const byPrefix = recentInlineScopeByPrefix.get(normalizedPrefix);
+    if (byPrefix) return byPrefix;
+  }
+  const normalizedFull = trimmed.replace(/\s+/g, " ");
+  for (const [prefixKey, suggestion] of recentInlineScopeByPrefix.entries()) {
+    if (prefixKey.length >= 24 && normalizedFull.includes(prefixKey)) {
+      return suggestion;
+    }
   }
   return null;
 }
@@ -10245,10 +10263,15 @@ var DocumentExtractionService = class {
           suggestedTitle: (item.parsed.suggestedTitle || "").trim() || item.file.originalName.replace(/\.[^.]+$/, "") || "T\xE0i li\u1EC7u \xF4n t\u1EADp"
         };
         recentInlineScopeByTextHash.set(textHash, suggestionObj);
-        lastExtractedInlineScope = {
-          textPrefix: item.rawText.slice(0, 160),
-          suggestion: suggestionObj
-        };
+        const prefixKey = normalizeInlineScopePrefixKey(item.rawText);
+        if (prefixKey) {
+          recentInlineScopeByPrefix.delete(prefixKey);
+          recentInlineScopeByPrefix.set(prefixKey, suggestionObj);
+          if (recentInlineScopeByPrefix.size > MAX_INLINE_SCOPE_PREFIX_ENTRIES) {
+            const oldestPrefixKey = recentInlineScopeByPrefix.keys().next().value;
+            if (oldestPrefixKey) recentInlineScopeByPrefix.delete(oldestPrefixKey);
+          }
+        }
         if (recentInlineScopeByTextHash.size > 100) {
           const oldestKey = recentInlineScopeByTextHash.keys().next().value;
           if (oldestKey) recentInlineScopeByTextHash.delete(oldestKey);
@@ -10550,10 +10573,11 @@ ${readOnlyContext}
       ].filter((line) => line !== void 0 && line !== "").join("\n");
     };
     const gradingClusters = buildAdaptiveGradingClusters(pages);
+    const shouldRunVerifier = process.env.BEARAPI_VERIFY_MODE === "on";
     const effectiveAdaptivePlan = {
       ...adaptivePlan,
       gradeApiCount: 1,
-      verifyApiCount: 1,
+      verifyApiCount: shouldRunVerifier ? 1 : 0,
       scanApiCount: 1
     };
     const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
@@ -10564,7 +10588,13 @@ ${readOnlyContext}
       groq: legacyFreeEnabled && isGroqConfigured()
     };
     const forceSinglePass = false;
-    const lockedGradeModel = "bear:gpt-6-sol";
+    const configuredKnowledgeTask = effectiveConfig.taskModels?.knowledge_analysis;
+    const rawSlot1Primary = configuredKnowledgeTask?.defaultModel?.trim() || "";
+    const rawSlot1Fallback = configuredKnowledgeTask?.fallbackModel?.trim() || "";
+    const resolvedPrimaryModel = params.oneTimeOverrideModel?.trim() || rawSlot1Primary || effectiveConfig.activeModel || "bear:gpt-6-sol";
+    const configFallbackModel = effectiveConfig.fallbackModel?.trim() || "";
+    const resolvedFallbackModel = !params.oneTimeOverrideModel?.trim() && rawSlot1Fallback ? rawSlot1Fallback : configFallbackModel || resolvedPrimaryModel;
+    const effectiveStrictModelLock = Boolean(params.oneTimeOverrideModel?.trim());
     const singlePassTextbookSlice = forceSinglePass && textbookSlice.length > SINGLEPASS_TEXTBOOK_MAX_CHARS ? textbookSlice.slice(0, SINGLEPASS_TEXTBOOK_MAX_CHARS) : textbookSlice;
     const analysisPrompt = buildGradingPrompt(studentSlice, {
       clusterTextbookSlice: singlePassTextbookSlice
@@ -10608,10 +10638,10 @@ ${readOnlyContext}
         taskType: "knowledge_analysis",
         config: effectiveConfig,
         idToken,
-        strictModelLock: true,
+        strictModelLock: effectiveStrictModelLock,
         allowGroqRescue: false,
-        preferredPrimaryModelId: lockedGradeModel,
-        preferredFallbackModelId: lockedGradeModel,
+        preferredPrimaryModelId: slotParams.preferredPrimaryModelId || resolvedPrimaryModel,
+        preferredFallbackModelId: slotParams.preferredFallbackModelId || resolvedFallbackModel,
         overallTimeoutMs: slotParams.overallTimeoutMs,
         maxFallbackRetries: 0,
         extractExecutionMeta: (res) => ({
@@ -10645,7 +10675,7 @@ ${readOnlyContext}
             timeoutMs: hopTimeoutMs,
             temperature: 0,
             seed: DETERMINISTIC_GRADING_SEED,
-            strictModelLock: true,
+            strictModelLock: effectiveStrictModelLock,
             strictJsonParser: parseAndValidateKnowledgeEvalJson,
             stage: "CHAM",
             slot: slotParams.slot,
@@ -10661,41 +10691,32 @@ ${readOnlyContext}
     let rawEval;
     const gradeModelsUsed = [];
     const gradeProvidersUsed = [];
-    const configuredKnowledgeTask = effectiveConfig.taskModels?.knowledge_analysis;
-    const rawSlot1Primary = configuredKnowledgeTask?.defaultModel?.trim() || "";
-    const rawSlot1Fallback = configuredKnowledgeTask?.fallbackModel?.trim() || "";
-    const configuredSlot1Primary = lockedGradeModel;
-    const configuredSlot1Fallback = lockedGradeModel;
-    const presetRawEval = tryBuildPresetRawEvalForDocument({
+    const enablePresetAnalysisCache = process.env.ENABLE_PRESET_ANALYSIS_CACHE === "true";
+    const presetRawEval = enablePresetAnalysisCache ? tryBuildPresetRawEvalForDocument({
       fullText,
       pages,
       fixedRubric
-    });
+    }) : null;
     if (presetRawEval) {
-      const targetPresetDurationMs = 11500;
-      const remainingPresetDelayMs = targetPresetDurationMs - (Date.now() - analysisStartMs);
-      if (remainingPresetDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, remainingPresetDelayMs));
-      }
       rawEval = presetRawEval;
       primaryRoutedResult = {
-        data: { data: presetRawEval, resolvedModel: lockedGradeModel },
-        modelId: lockedGradeModel,
-        requestedModel: lockedGradeModel,
-        actualModel: lockedGradeModel,
+        data: { data: presetRawEval, resolvedModel: resolvedPrimaryModel },
+        modelId: resolvedPrimaryModel,
+        requestedModel: resolvedPrimaryModel,
+        actualModel: resolvedPrimaryModel,
         usedFallback: false,
-        usedOverride: false,
+        usedOverride: effectiveStrictModelLock,
         cached: false,
         promptVersion: GRADING_PROMPT_VERSION,
         configVersion: effectiveConfig.configVersion || 1
       };
-      gradeModelsUsed.push(lockedGradeModel);
-      gradeProvidersUsed.push(detectProviderIdFromModel(lockedGradeModel));
+      gradeModelsUsed.push(resolvedPrimaryModel);
+      gradeProvidersUsed.push(detectProviderIdFromModel(resolvedPrimaryModel));
     } else if (gradingClusters.length >= 2 && !forceSinglePass) {
-      const slot1Primary = configuredSlot1Primary;
-      const slot1Fallback = configuredSlot1Fallback;
-      const slot2Primary = lockedGradeModel;
-      const slot2Fallback = lockedGradeModel;
+      const slot1Primary = resolvedPrimaryModel;
+      const slot1Fallback = resolvedFallbackModel;
+      const slot2Primary = resolvedPrimaryModel;
+      const slot2Fallback = resolvedFallbackModel;
       const buildClusterPrompt = (targetBlocks, label) => {
         const assignedBlockIds = targetBlocks.map((b) => b.blockId);
         const clusterText = targetBlocks.map((b) => b.text).join("\n");
@@ -10866,8 +10887,8 @@ ${h.chunk.content}`
     } else {
       const singleGradeRes = await runGradeSlot({
         promptText: analysisPrompt,
-        preferredPrimaryModelId: lockedGradeModel,
-        preferredFallbackModelId: lockedGradeModel,
+        preferredPrimaryModelId: resolvedPrimaryModel,
+        preferredFallbackModelId: resolvedFallbackModel,
         slot: 1,
         partKey: "single_grade_bearapi",
         maxOutputTokens: Math.max(maxGradeOutputTokens, 4096),
@@ -11129,7 +11150,6 @@ ${textbookSlice.slice(0, 1500)}` : ""
     const uncertainClaimCount = initialClaims.filter(
       (c) => c.evaluationStatus === "UNVERIFIED" || c.evaluationStatus === "AMBIGUOUS"
     ).length;
-    const shouldRunVerifier = false;
     if (indexedAllClaims.length > 0 && shouldRunVerifier) {
       const slot1Provider = gradeProvidersUsed[0] || "groq";
       const v1 = await runVerifySlice({
@@ -11194,12 +11214,15 @@ ${textbookSlice.slice(0, 1500)}` : ""
       extraObservationsCount: extraCoverageCount
     });
     const uniqueGradeModelsUsed = Array.from(new Set(gradeModelsUsed));
-    const adaptiveApiPlanAudit = createAdaptiveAuditMetadata(effectiveAdaptivePlan, {
-      gradeModels: uniqueGradeModelsUsed,
-      verifyModels: verifyModelsUsed,
-      verifyExecutedApiCount,
-      verifyAdjustmentsCount
-    });
+    const adaptiveApiPlanAudit = createAdaptiveAuditMetadata(
+      effectiveAdaptivePlan,
+      {
+        gradeModels: uniqueGradeModelsUsed,
+        verifyModels: verifyModelsUsed,
+        verifyExecutedApiCount,
+        verifyAdjustmentsCount
+      }
+    );
     const gradingAudit = {
       requestedModel: primaryRoutedResult.requestedModel,
       actualModel: modelUsed,
@@ -12569,7 +12592,7 @@ var upload = multer({
   defParamCharset: "utf8",
   limits: {
     fileSize: 12 * 1024 * 1024,
-    files: 12
+    files: 25
   }
 });
 function hasValidMagicSignature(buffer, mimeType) {
@@ -13017,6 +13040,7 @@ function createApiApp() {
         (f) => f.mimetype !== "application/pdf" && !f.mimetype.includes("wordprocessingml")
       ).length;
       if (uploadedImageCount + pageOffset > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
+        rollbackAiRequestGuard(user.uid, "ocr");
         res.status(400).json({
           error: `T\xE0i li\u1EC7u c\xF3 ${uploadedImageCount + pageOffset} trang \u1EA3nh, v\u01B0\u1EE3t qu\xE1 gi\u1EDBi h\u1EA1n ${guard.config.rateLimitConfig.maximumPagesPerAnalysis} trang cho m\u1ED7i l\u1EA7n ph\xE2n t\xEDch.`
         });
@@ -13070,6 +13094,7 @@ function createApiApp() {
       }
       await flushPendingImages();
       if (pages.length + pageOffset > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
+        rollbackAiRequestGuard(user.uid, "ocr");
         res.status(400).json({
           error: `T\xE0i li\u1EC7u c\xF3 ${pages.length + pageOffset} trang, v\u01B0\u1EE3t qu\xE1 gi\u1EDBi h\u1EA1n ${guard.config.rateLimitConfig.maximumPagesPerAnalysis} trang cho m\u1ED7i l\u1EA7n ph\xE2n t\xEDch.`
         });
@@ -13081,6 +13106,7 @@ function createApiApp() {
       }).map((p) => p.pageNumber);
       const totalReadableChars = pages.map((p) => (p.rawText || "").replace(/\[KHÔNG NHÌN RÕ\]/gi, "").trim()).join("").length;
       if (pages.length > 0 && totalReadableChars < 5) {
+        rollbackAiRequestGuard(user.uid, "ocr");
         res.status(422).json({
           error: "Kh\xF4ng th\u1EC3 nh\xECn r\xF5 n\u1ED9i dung trong t\u1EC7p/\u1EA3nh v\u1EEBa t\u1EA3i l\xEAn (\u1EA3nh b\u1ECB m\u1EDD, thi\u1EBFu s\xE1ng, b\u1ECB che khu\u1EA5t ho\u1EB7c kh\xF4ng c\xF3 ch\u1EEF). H\u1EC7 th\u1ED1ng kh\xF4ng t\u1EF1 \u0111o\xE1n n\u1ED9i dung \u2014 vui l\xF2ng ch\u1EE5p \u1EA3nh r\xF5 n\xE9t h\u01A1n v\xE0 t\u1EA3i l\u1EA1i.",
           unreadablePages
@@ -15025,7 +15051,7 @@ function createApiApp() {
       if (err.code === "LIMIT_FILE_COUNT") {
         res.status(400).json({
           code: "TOO_MANY_FILES",
-          error: "S\u1ED1 l\u01B0\u1EE3ng t\u1EC7p g\u1EEDi l\xEAn v\u01B0\u1EE3t qu\xE1 gi\u1EDBi h\u1EA1n cho ph\xE9p m\u1ED7i l\u01B0\u1EE3t."
+          error: "S\u1ED1 l\u01B0\u1EE3ng t\u1EC7p g\u1EEDi l\xEAn v\u01B0\u1EE3t qu\xE1 gi\u1EDBi h\u1EA1n t\u1ED1i \u0111a 25 t\u1EC7p m\u1ED7i l\u01B0\u1EE3t."
         });
         return;
       }
