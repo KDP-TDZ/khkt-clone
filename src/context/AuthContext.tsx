@@ -188,6 +188,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const { authSdk, auth } = await loadFirebaseAuthModules();
         if (cancelled) return;
+        try {
+          const redirectResult = await authSdk.getRedirectResult(auth);
+          if (!cancelled && redirectResult?.user) {
+            setUser(redirectResult.user);
+            await runDeduplicatedSync(redirectResult.user);
+          }
+        } catch (err) {
+          console.warn('Redirect sign-in result check failed:', err);
+        }
+        if (cancelled) return;
         unsubscribe = authSdk.onAuthStateChanged(auth, async (u) => {
           if (cancelled) return;
           setUser(u);
@@ -238,10 +248,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { authSdk, auth } = await loadFirebaseAuthModules();
     const provider = new authSdk.GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
-    const cred = await authSdk.signInWithPopup(auth, provider);
-    if (cred.user) {
-      setUser(cred.user);
-      await runDeduplicatedSync(cred.user);
+    try {
+      const cred = await authSdk.signInWithPopup(auth, provider);
+      if (cred.user) {
+        setUser(cred.user);
+        await runDeduplicatedSync(cred.user);
+      }
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        await authSdk.signInWithRedirect(auth, provider);
+        return;
+      }
+      throw err;
     }
   };
 

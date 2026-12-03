@@ -253,6 +253,7 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
 
       const res = await authorizedFetch('/api/ai/quiz', {
         method: 'POST',
+        timeoutMs: 120_000,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           idempotencyKey: `${sourceAnalysis.analysisId}_${count}_${difficulty}_${scope}_${advancedEnabled ? advancedCount : 0}_${Date.now()}`,
