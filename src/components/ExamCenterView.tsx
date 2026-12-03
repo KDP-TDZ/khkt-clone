@@ -569,19 +569,6 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
               </p>
               <p>Tác giả & Quản trị chuyên môn: {BRAND_CONFIG.authorName}</p>
             </div>
-            <div className="flex flex-col items-center">
-              <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Xác nhận đề thi
-              </span>
-              <div className="h-11 w-32 overflow-hidden flex items-center justify-center">
-                <img
-                  src={BRAND_CONFIG.signatureImageUrl}
-                  alt={`Chữ ký ${BRAND_CONFIG.authorName}`}
-                  data-no-privacy-blur="true"
-                  className="w-full h-full object-contain scale-[2.3] mix-blend-multiply dark:invert dark:mix-blend-screen select-none"
-                />
-              </div>
-            </div>
           </div>
         </div>
       </div>
@@ -805,7 +792,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
                       text: q[`option${opt}`] || '',
                     }))}
                     selectedOption={ans?.selectedOption}
-                    correctOption={q.correctAnswer}
+                    correctOption={latestResult ? q.correctAnswer : undefined}
                     isGraded={Boolean(latestResult)}
                     showShortcutHints={isFocused}
                     onSelect={(choice) => {
@@ -820,7 +807,11 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
 
                 {q.questionType === 'true_false' && q.trueFalseStatements && (
                   <TrueFalseOptionList
-                    statements={q.trueFalseStatements}
+                    statements={
+                      latestResult
+                        ? q.trueFalseStatements
+                        : q.trueFalseStatements.map((s) => ({ ...s, isTrue: false }))
+                    }
                     choices={ans?.trueFalseChoices}
                     isGraded={Boolean(latestResult)}
                     onChoose={(stmtLabel, val) => {

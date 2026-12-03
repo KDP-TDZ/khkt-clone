@@ -143,7 +143,7 @@ export function isDecodedSuperAdmin(decoded: DecodedIdToken): boolean {
   if (decoded.superAdmin === true || decoded.role === 'super_admin') {
     return true;
   }
-  if (SUPER_ADMIN_UID && decoded.uid === SUPER_ADMIN_UID) {
+  if (decoded.email_verified === true && SUPER_ADMIN_UID && decoded.uid === SUPER_ADMIN_UID) {
     return true;
   }
   if (decoded.email_verified === true && decoded.email && SUPER_ADMIN_EMAILS.has(decoded.email.toLowerCase())) {
@@ -205,12 +205,17 @@ interface CachedVerifiedToken {
 
 const TOKEN_CACHE_TTL_MS = 90_000;
 const verifiedTokenCache = new Map<string, CachedVerifiedToken>();
+const ADMIN_ROLE_CACHE_TTL_MS = 5 * 60_000;
+const ADMIN_ROLE_CACHE_MAX_ENTRIES = 500;
+const adminRoleCache = new Map<string, { isSuperAdmin: boolean; expiresAt: number }>();
 
 export function invalidateVerifiedTokenCacheForUid(uid?: string): void {
   if (!uid) {
     verifiedTokenCache.clear();
+    adminRoleCache.clear();
     return;
   }
+  adminRoleCache.delete(uid);
   for (const [k, v] of verifiedTokenCache.entries()) {
     if (v.uid === uid) {
       verifiedTokenCache.delete(k);
@@ -278,19 +283,37 @@ export async function verifyFirebaseRequest(req: Request): Promise<Authenticated
     email = verified.email;
     emailVerified = verified.emailVerified;
     isSuperAdmin =
-      (SUPER_ADMIN_UID && uid === SUPER_ADMIN_UID) ||
+      (emailVerified && SUPER_ADMIN_UID && uid === SUPER_ADMIN_UID) ||
       (emailVerified && email && SUPER_ADMIN_EMAILS.has(email.toLowerCase())) ||
       false;
   }
 
   if (!isSuperAdmin && emailVerified) {
-    try {
-      const adminDoc = await firestoreRestGet<{ role?: string }>(`admins/${uid}`, idToken);
-      if (adminDoc?.role === 'super_admin') {
-        isSuperAdmin = true;
+    const cachedRole = adminRoleCache.get(uid);
+    if (cachedRole && now < cachedRole.expiresAt) {
+      isSuperAdmin = cachedRole.isSuperAdmin;
+    } else {
+      if (cachedRole) {
+        adminRoleCache.delete(uid);
       }
-    } catch {
-      // User is not in /admins/{uid}
+      let fetchedSuperAdmin = false;
+      try {
+        const adminDoc = await firestoreRestGet<{ role?: string }>(`admins/${uid}`, idToken);
+        if (adminDoc?.role === 'super_admin') {
+          fetchedSuperAdmin = true;
+        }
+      } catch {
+        // User is not in /admins/{uid}
+      }
+      isSuperAdmin = fetchedSuperAdmin;
+      if (adminRoleCache.size >= ADMIN_ROLE_CACHE_MAX_ENTRIES) {
+        const oldestUid = adminRoleCache.keys().next().value;
+        if (oldestUid) adminRoleCache.delete(oldestUid);
+      }
+      adminRoleCache.set(uid, {
+        isSuperAdmin: fetchedSuperAdmin,
+        expiresAt: now + ADMIN_ROLE_CACHE_TTL_MS,
+      });
     }
   }
 

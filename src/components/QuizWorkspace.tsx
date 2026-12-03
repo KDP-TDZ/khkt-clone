@@ -44,6 +44,7 @@ import { AbcdOptionGrid } from './AnswerOptionCards';
 import { GlassSurface } from './LiquidGlass/GlassSurface';
 import { WaterRippleButton } from './LiquidGlass/WaterRippleButton';
 import { MathText } from './MathText';
+import { QuizGameShell } from './QuizGameShell';
 
 interface QuizWorkspaceProps {
   sourceAnalysis?: AnalysisRecord | null;
@@ -65,6 +66,112 @@ const QUIZ_FEEDBACK_CATEGORIES: FeedbackEntry['category'][] = [
   'Khó hiểu',
 ];
 
+const DEMO_MINI_QUIZ_SET: QuizSet = {
+  quizSetId: 'demo_mini_quiz_gdpt2018_v1',
+  ownerUid: 'demo_local',
+  analysisId: 'demo_analysis_local',
+  title: 'Bộ đề mẫu GDPT 2018 (Toán – Lý – Hóa 10)',
+  subject: 'toan',
+  grade: '10',
+  difficulty: 'mixed',
+  scope: 'all',
+  questionCount: 5,
+  requestedCount: 5,
+  questions: [
+    {
+      questionId: 'demo_q1_toan10',
+      questionText: 'Cho mệnh đề $P$: "$\\forall x \\in \\mathbb{R},\\; x^2 + 1 > 0$". Mệnh đề phủ định $\\overline{P}$ là:',
+      optionA: '$\\exists x \\in \\mathbb{R},\\; x^2 + 1 \\le 0$',
+      optionB: '$\\forall x \\in \\mathbb{R},\\; x^2 + 1 \\le 0$',
+      optionC: '$\\exists x \\in \\mathbb{R},\\; x^2 + 1 < 0$',
+      optionD: '$\\exists x \\in \\mathbb{R},\\; x^2 + 1 \\neq 0$',
+      correctAnswer: 'A',
+      explanation: 'Phủ định của lượng từ $\\forall$ là $\\exists$, và phủ định của bất đẳng thức $>$ là $\\le$. Do đó $\\overline{P}: \\exists x \\in \\mathbb{R},\\; x^2 + 1 \\le 0$.',
+      difficulty: 'basic',
+      cognitiveLevel: 'nhan_biet',
+      subject: 'toan',
+      grade: '10',
+      chapter: 'Chương 1: Mệnh đề và Tập hợp',
+      concept: 'Phủ định mệnh đề chứa lượng từ',
+      sourceReference: 'SGK Toán 10 Tập 1 (GDPT 2018) – Bài 1: Mệnh đề',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      questionId: 'demo_q2_toan10',
+      questionText: 'Trong mặt phẳng tọa độ $Oxy$, cho hàm số bậc hai $y = x^2 - 4x + 3$. Tọa độ đỉnh $I$ của parabol là:',
+      optionA: '$I(2; 1)$',
+      optionB: '$I(-2; 15)$',
+      optionC: '$I(2; -1)$',
+      optionD: '$I(4; 3)$',
+      correctAnswer: 'C',
+      explanation: 'Hoành độ đỉnh $x_I = -\\frac{b}{2a} = -\\frac{-4}{2 \\cdot 1} = 2$. Tung độ đỉnh $y_I = 2^2 - 4(2) + 3 = -1$. Vậy $I(2; -1)$.',
+      difficulty: 'basic',
+      cognitiveLevel: 'thong_hieu',
+      subject: 'toan',
+      grade: '10',
+      chapter: 'Chương 3: Hàm số bậc hai và đồ thị',
+      concept: 'Đỉnh của Parabol',
+      sourceReference: 'SGK Toán 10 Tập 1 (GDPT 2018) – Bài 16: Hàm số bậc hai',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      questionId: 'demo_q3_ly10',
+      questionText: 'Một vật chuyển động thẳng biến đổi đều với gia tốc không đổi $a$. Công thức liên hệ giữa vận tốc $v$, vận tốc đầu $v_0$, gia tốc $a$ và độ dịch chuyển $d$ là:',
+      optionA: '$v^2 - v_0^2 = ad$',
+      optionB: '$v^2 - v_0^2 = 2ad$',
+      optionC: '$v - v_0 = 2ad$',
+      optionD: '$v^2 + v_0^2 = 2ad$',
+      correctAnswer: 'B',
+      explanation: 'Công thức độc lập thời gian trong chuyển động thẳng biến đổi đều là $v^2 - v_0^2 = 2ad$.',
+      difficulty: 'basic',
+      cognitiveLevel: 'nhan_biet',
+      subject: 'vat_ly',
+      grade: '10',
+      chapter: 'Chương 2: Động học',
+      concept: 'Chuyển động thẳng biến đổi đều',
+      sourceReference: 'SGK Vật lí 10 (GDPT 2018) – Bài 9: Chuyển động thẳng biến đổi đều',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      questionId: 'demo_q4_ly10',
+      questionText: 'Một hợp lực có độ lớn $F = 12\\text{ N}$ tác dụng vào một vật có khối lượng $m = 3\\text{ kg}$ đang đứng yên. Độ lớn gia tốc của vật thu được là:',
+      optionA: '$4\\text{ m/s}^2$',
+      optionB: '$36\\text{ m/s}^2$',
+      optionC: '$0{,}25\\text{ m/s}^2$',
+      optionD: '$9\\text{ m/s}^2$',
+      correctAnswer: 'A',
+      explanation: 'Theo định luật II Newton: $a = \\frac{F}{m} = \\frac{12}{3} = 4\\text{ m/s}^2$.',
+      difficulty: 'medium',
+      cognitiveLevel: 'van_dung',
+      subject: 'vat_ly',
+      grade: '10',
+      chapter: 'Chương 3: Động lực học',
+      concept: 'Định luật II Newton',
+      sourceReference: 'SGK Vật lí 10 (GDPT 2018) – Bài 15: Định luật 2 Newton',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      questionId: 'demo_q5_hoa10',
+      questionText: 'Nguyên tử nguyên tố Sodium ($\\text{Na}$) có số hiệu nguyên tử $Z = 11$. Cấu hình electron ở trạng thái cơ bản của nguyên tử $\\text{Na}$ là:',
+      optionA: '$1s^2 2s^2 2p^6 3s^2$',
+      optionB: '$1s^2 2s^2 2p^5 3s^2$',
+      optionC: '$1s^2 2s^2 2p^6 3s^1$',
+      optionD: '$1s^2 2s^2 2p^6 3p^1$',
+      correctAnswer: 'C',
+      explanation: 'Với $Z = 11$, các electron phân bố theo thứ tự mức năng lượng: $1s^2 2s^2 2p^6 3s^1$ (có 1 electron lớp ngoài cùng thuộc phân lớp $3s$).',
+      difficulty: 'basic',
+      cognitiveLevel: 'thong_hieu',
+      subject: 'hoa_hoc',
+      grade: '10',
+      chapter: 'Chương 1: Cấu tạo nguyên tử',
+      concept: 'Cấu hình electron nguyên tử',
+      sourceReference: 'SGK Hóa học 10 (GDPT 2018) – Bài 4: Cấu trúc lớp vỏ electron nguyên tử',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+  ],
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+
 export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
   sourceAnalysis,
   onOpenPracticeBank,
@@ -73,6 +180,7 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
   const { user, systemStatus } = useAuth();
   const [savedQuizSets, setSavedQuizSets] = useState<QuizSet[]>([]);
   const [activeQuiz, setActiveQuiz] = useState<QuizSet | null>(null);
+  const [playMode, setPlayMode] = useState<'standard' | 'arcade'>('standard');
 
   // Generation config
   const [count, setCount] = useState<5 | 10 | 15 | 20>(10);
@@ -187,6 +295,7 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
       await saveQuizSet(newSet);
       setSavedQuizSets((prev) => [newSet, ...prev]);
       setActiveQuiz(newSet);
+      setPlayMode('standard');
       setSessionId(createQuizSessionId());
       setAnswers({});
       setSavedWrongCount(0);
@@ -204,7 +313,10 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
       choice: 'A' | 'B' | 'C' | 'D',
       btnEl?: HTMLButtonElement | null
     ) => {
-      if (!user || !activeQuiz || answers[question.questionId]) return;
+      if (!activeQuiz || answers[question.questionId]) return;
+      const isDemoQuiz = activeQuiz.quizSetId === DEMO_MINI_QUIZ_SET.quizSetId;
+      if (!isDemoQuiz && !user) return;
+
       if (btnEl && typeof window !== 'undefined' && window.matchMedia(MOTION_ALLOWED_MEDIA).matches) {
         gsap.fromTo(
           btnEl,
@@ -212,10 +324,14 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
           { scale: 1, duration: 0.22, ease: 'power2.out', clearProps: 'transform' }
         );
       }
-      setSubmittingQuestionId(question.questionId);
       setLastAnsweredId(question.questionId);
       setAnswers((prev) => ({ ...prev, [question.questionId]: choice }));
 
+      if (isDemoQuiz || !user) {
+        return;
+      }
+
+      setSubmittingQuestionId(question.questionId);
       const isCorrect = choice === question.correctAnswer;
       try {
         await recordQuizAttemptAndProgress({
@@ -241,7 +357,7 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
 
   // Desktop keyboard shortcuts (1-4 / A-D to answer focused question, ↑/↓ to switch question)
   useEffect(() => {
-    if (!activeQuiz) return;
+    if (!activeQuiz || playMode !== 'standard') return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableKeyboardTarget(document.activeElement as HTMLElement | null)) return;
@@ -276,7 +392,7 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeQuiz, focusedQuestionIdx, answers, submittingQuestionId, handleSelectOption]);
+  }, [activeQuiz, playMode, focusedQuestionIdx, answers, submittingQuestionId, handleSelectOption]);
 
   const handleToggleFlag = async (question: QuizQuestion) => {
     if (!user) return;
@@ -510,23 +626,39 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
             </span>
           </div>
 
-          <WaterRippleButton
-            size="lg"
-            disabled={generating || !aiEnabled}
-            onClick={handleGenerateQuiz}
-          >
-            {generating ? (
-              <>
-                <CalmDots />
-                Đang sinh bộ câu hỏi ABCD...
-              </>
-            ) : (
-              <>
-                <HelpCircle className="w-4 h-4" />
-                Tạo {count} câu{advancedEnabled ? ` + ${advancedCount} câu nâng cao` : ''} trắc nghiệm
-              </>
-            )}
-          </WaterRippleButton>
+          <div className="flex flex-wrap items-center gap-3">
+            <WaterRippleButton
+              size="lg"
+              disabled={generating || !aiEnabled}
+              onClick={handleGenerateQuiz}
+            >
+              {generating ? (
+                <>
+                  <CalmDots />
+                  Đang sinh bộ câu hỏi ABCD...
+                </>
+              ) : (
+                <>
+                  <HelpCircle className="w-4 h-4" />
+                  Tạo {count} câu{advancedEnabled ? ` + ${advancedCount} câu nâng cao` : ''} trắc nghiệm
+                </>
+              )}
+            </WaterRippleButton>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveQuiz(DEMO_MINI_QUIZ_SET);
+                setPlayMode('arcade');
+                setAnswers({});
+                setSavedWrongCount(0);
+                setFlaggedMap({});
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl border border-[#E2ECF4] dark:border-slate-700 bg-[#FCFDFE] dark:bg-slate-900 hover:border-[#0284C7] text-xs sm:text-sm font-semibold text-[#16243E] dark:text-[#E6EFFC] transition-colors cursor-pointer"
+            >
+              🎮 Chơi thử bộ đề mẫu (5 câu · 0 token)
+            </button>
+          </div>
         </GlassSurface>
       )}
 
@@ -550,6 +682,50 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
             </div>
           )}
 
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              role="tablist"
+              aria-label="Chế độ làm bài trắc nghiệm"
+              className="inline-flex items-center gap-1.5 p-1 rounded-2xl border border-[#E2ECF4] dark:border-slate-800 bg-[#FCFDFE] dark:bg-slate-900/90"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={playMode === 'standard'}
+                onClick={() => setPlayMode('standard')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                  playMode === 'standard'
+                    ? 'bg-[#0284C7] text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-[#16243E] dark:hover:text-white'
+                }`}
+              >
+                Tiêu chuẩn
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={playMode === 'arcade'}
+                onClick={() => setPlayMode('arcade')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                  playMode === 'arcade'
+                    ? 'bg-[#0284C7] text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-[#16243E] dark:hover:text-white'
+                }`}
+              >
+                🎮 Mini-Game (4 trò)
+              </button>
+            </div>
+          </div>
+
+          {playMode === 'arcade' ? (
+            <QuizGameShell
+              questions={activeQuiz.questions}
+              answers={answers}
+              onAnswer={handleSelectOption}
+              onExitArcade={() => setPlayMode('standard')}
+            />
+          ) : (
+            <>
           <GlassSurface className="rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="font-display text-lg font-bold text-[#16243E] dark:text-[#E6EFFC]">
@@ -753,15 +929,34 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
               );
             })}
           </div>
+            </>
+          )}
         </div>
       )}
 
       {/* Saved Quiz Sets */}
       {!activeQuiz && (
         <div className="glass-surface rounded-3xl p-6 space-y-4">
-          <h2 className="font-display text-base font-bold text-[#16243E] dark:text-[#E6EFFC]">
-            Bộ câu hỏi trắc nghiệm đã lưu ({savedQuizSets.length})
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-base font-bold text-[#16243E] dark:text-[#E6EFFC]">
+              Bộ câu hỏi trắc nghiệm đã lưu ({savedQuizSets.length})
+            </h2>
+            {!sourceAnalysis && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveQuiz(DEMO_MINI_QUIZ_SET);
+                  setPlayMode('arcade');
+                  setAnswers({});
+                  setSavedWrongCount(0);
+                  setFlaggedMap({});
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#E2ECF4] dark:border-slate-700 bg-[#FCFDFE] dark:bg-slate-900 hover:border-[#0284C7] text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] transition-colors cursor-pointer"
+              >
+                🎮 Chơi thử bộ đề mẫu (5 câu · 0 token)
+              </button>
+            )}
+          </div>
           {savedQuizSets.length === 0 ? (
             <p className="text-xs text-slate-600 dark:text-slate-300">
               Chưa có bộ trắc nghiệm nào. Hãy mở một bài phân tích bất kỳ và chọn “Tạo bài tập trắc
@@ -775,6 +970,7 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
                   type="button"
                   onClick={() => {
                     setActiveQuiz(set);
+                    setPlayMode('standard');
                     setSessionId(createQuizSessionId());
                     setAnswers({});
                     setSavedWrongCount(0);

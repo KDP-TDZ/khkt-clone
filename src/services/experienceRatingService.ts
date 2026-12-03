@@ -87,40 +87,47 @@ interface SharedSseListener {
 }
 
 const sharedSseListeners = new Set<SharedSseListener>();
-let sharedEventSource: EventSource | null = null;
-let sharedPollTimer: number | null = null;
 let latestServerRatings: ExperienceRatingRecord[] | null = null;
 let latestServerEnabled: boolean | null = null;
+let inflightSnapshotPromise: Promise<void> | null = null;
 
 async function fetchServerExperienceSnapshot(notifyError = false): Promise<void> {
-  try {
-    const res = await fetch(resolveApiUrl('/api/experience-ratings'), {
-      cache: 'no-store',
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as {
-      ratings?: ExperienceRatingRecord[];
-      enabled?: boolean;
-    };
-    if (typeof data.enabled === 'boolean') {
-      latestServerEnabled = data.enabled;
-      for (const listener of sharedSseListeners) {
-        listener.onConfig?.(data.enabled);
-      }
-    }
-    if (Array.isArray(data.ratings)) {
-      latestServerRatings = data.ratings;
-      for (const listener of sharedSseListeners) {
-        listener.onRatings?.(data.ratings);
-      }
-    }
-  } catch {
-    if (notifyError) {
-      for (const listener of sharedSseListeners) {
-        listener.onError?.('Không thể tải thống kê trải nghiệm trực tiếp. Vui lòng thử lại.');
-      }
-    }
+  if (inflightSnapshotPromise) {
+    return inflightSnapshotPromise;
   }
+  inflightSnapshotPromise = (async () => {
+    try {
+      const res = await fetch(resolveApiUrl('/api/experience-ratings'), {
+        cache: 'no-store',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        ratings?: ExperienceRatingRecord[];
+        enabled?: boolean;
+      };
+      if (typeof data.enabled === 'boolean') {
+        latestServerEnabled = data.enabled;
+        for (const listener of sharedSseListeners) {
+          listener.onConfig?.(data.enabled);
+        }
+      }
+      if (Array.isArray(data.ratings)) {
+        latestServerRatings = data.ratings;
+        for (const listener of sharedSseListeners) {
+          listener.onRatings?.(data.ratings);
+        }
+      }
+    } catch {
+      if (notifyError) {
+        for (const listener of sharedSseListeners) {
+          listener.onError?.('Không thể tải thống kê trải nghiệm trực tiếp. Vui lòng thử lại.');
+        }
+      }
+    } finally {
+      inflightSnapshotPromise = null;
+    }
+  })();
+  return inflightSnapshotPromise;
 }
 
 function attachSharedExperienceSse(listener: SharedSseListener): () => void {
@@ -133,81 +140,12 @@ function attachSharedExperienceSse(listener: SharedSseListener): () => void {
     listener.onRatings?.(latestServerRatings);
   }
 
-  if (sharedSseListeners.size === 1) {
+  if (sharedSseListeners.size === 1 || latestServerRatings === null) {
     void fetchServerExperienceSnapshot(false);
-
-    if (typeof window !== 'undefined' && typeof window.EventSource === 'function') {
-      try {
-        const streamUrl = resolveApiUrl('/api/experience-ratings/stream');
-        sharedEventSource = new EventSource(
-          typeof streamUrl === 'string' ? streamUrl : String(streamUrl)
-        );
-        sharedEventSource.onopen = () => {
-          if (sharedPollTimer !== null) {
-            window.clearInterval(sharedPollTimer);
-            sharedPollTimer = null;
-          }
-        };
-        sharedEventSource.addEventListener('config', (event: MessageEvent) => {
-          try {
-            const parsed = JSON.parse(String(event.data || '{}')) as { enabled?: boolean };
-            if (typeof parsed.enabled === 'boolean') {
-              latestServerEnabled = parsed.enabled;
-              for (const l of sharedSseListeners) {
-                l.onConfig?.(parsed.enabled);
-              }
-            }
-          } catch {
-            // Ignore malformed SSE config frame
-          }
-        });
-        sharedEventSource.addEventListener('ratings', (event: MessageEvent) => {
-          try {
-            const parsed = JSON.parse(String(event.data || '{}')) as {
-              ratings?: ExperienceRatingRecord[];
-              enabled?: boolean;
-            };
-            if (typeof parsed.enabled === 'boolean') {
-              latestServerEnabled = parsed.enabled;
-              for (const l of sharedSseListeners) {
-                l.onConfig?.(parsed.enabled);
-              }
-            }
-            if (Array.isArray(parsed.ratings)) {
-              latestServerRatings = parsed.ratings;
-              for (const l of sharedSseListeners) {
-                l.onRatings?.(parsed.ratings);
-              }
-            }
-          } catch {
-            // Ignore malformed SSE frame
-          }
-        });
-        sharedEventSource.onerror = () => {
-          if (sharedSseListeners.size > 0 && sharedPollTimer === null) {
-            sharedPollTimer = window.setInterval(() => {
-              void fetchServerExperienceSnapshot(false);
-            }, 20_000);
-          }
-        };
-      } catch {
-        sharedPollTimer = window.setInterval(() => {
-          void fetchServerExperienceSnapshot(false);
-        }, 20_000);
-      }
-    }
   }
 
   return () => {
     sharedSseListeners.delete(listener);
-    if (sharedSseListeners.size === 0) {
-      sharedEventSource?.close();
-      sharedEventSource = null;
-      if (sharedPollTimer !== null) {
-        window.clearInterval(sharedPollTimer);
-        sharedPollTimer = null;
-      }
-    }
   };
 }
 
@@ -284,8 +222,8 @@ export function subscribeExperienceRatings(
 }
 
 /**
- * Subscribes in real time to the Admin ON/OFF toggle for the Experience Rating feature.
- * Shares the single SSE stream with subscribeExperienceRatings so only 1 EventSource opens per tab.
+ * Subscribes to the Admin ON/OFF toggle for the Experience Rating feature.
+ * Shares the single snapshot fetch with subscribeExperienceRatings.
  */
 export function subscribeExperienceRatingConfig(
   onChange: (enabled: boolean) => void
@@ -322,6 +260,14 @@ export async function getUserExperienceRating(
     }
     return null;
   }
+}
+
+function notifySubmittedRating(record: ExperienceRatingRecord): void {
+  latestServerRatings = mergeUniqueRatings([record], latestServerRatings || []);
+  for (const listener of sharedSseListeners) {
+    listener.onRatings?.(latestServerRatings);
+  }
+  void fetchServerExperienceSnapshot(false);
 }
 
 export async function submitExperienceRating(params: {
@@ -384,6 +330,7 @@ export async function submitExperienceRating(params: {
     } else {
       await setDoc(ref, record);
     }
+    notifySubmittedRating(record);
     return record;
   } catch (error) {
     logStructuredFirestoreIssue(
@@ -417,6 +364,7 @@ export async function submitExperienceRating(params: {
       if (!res.ok || !json.rating) {
         throw new Error(json.error || 'Không thể lưu đánh giá lúc này. Vui lòng thử lại.');
       }
+      notifySubmittedRating(json.rating);
       return json.rating;
     }
 

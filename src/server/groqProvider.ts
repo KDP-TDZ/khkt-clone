@@ -252,6 +252,13 @@ async function executeGroqRequest(params: {
     const msg = data.choices?.[0]?.message;
     const rawText = (msg?.content || msg?.reasoning || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
     const text = params.jsonMode ? extractJsonStringFromModelOutput(rawText) : rawText.trim();
+    if (!text) {
+      return {
+        ok: false as const,
+        status: 503,
+        errText: `Groq model ${params.groqModel} returned empty response content.`,
+      };
+    }
 
     return {
       ok: true as const,

@@ -124,6 +124,13 @@ async function executeCloudflareRequest(params: {
 
     const rawText = data.choices?.[0]?.message?.content || data.result?.response || '';
     const text = params.jsonMode ? extractJsonStringFromModelOutput(rawText) : rawText.trim();
+    if (!text) {
+      return {
+        ok: false as const,
+        status: 503,
+        errText: `Cloudflare model ${params.cfModel} returned empty response content.`,
+      };
+    }
 
     return {
       ok: true as const,

@@ -70,7 +70,7 @@ export default defineConfig(() => {
       },
     ],
     build: {
-      sourcemap: true,
+      sourcemap: false,
     },
     resolve: {
       alias: {

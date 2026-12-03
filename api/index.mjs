@@ -734,7 +734,7 @@ function isDecodedSuperAdmin(decoded) {
   if (decoded.superAdmin === true || decoded.role === "super_admin") {
     return true;
   }
-  if (SUPER_ADMIN_UID && decoded.uid === SUPER_ADMIN_UID) {
+  if (decoded.email_verified === true && SUPER_ADMIN_UID && decoded.uid === SUPER_ADMIN_UID) {
     return true;
   }
   if (decoded.email_verified === true && decoded.email && SUPER_ADMIN_EMAILS.has(decoded.email.toLowerCase())) {
@@ -773,11 +773,16 @@ async function verifyTokenViaIdentityToolkit(idToken) {
 }
 var TOKEN_CACHE_TTL_MS = 9e4;
 var verifiedTokenCache = /* @__PURE__ */ new Map();
+var ADMIN_ROLE_CACHE_TTL_MS = 5 * 6e4;
+var ADMIN_ROLE_CACHE_MAX_ENTRIES = 500;
+var adminRoleCache = /* @__PURE__ */ new Map();
 function invalidateVerifiedTokenCacheForUid(uid) {
   if (!uid) {
     verifiedTokenCache.clear();
+    adminRoleCache.clear();
     return;
   }
+  adminRoleCache.delete(uid);
   for (const [k, v] of verifiedTokenCache.entries()) {
     if (v.uid === uid) {
       verifiedTokenCache.delete(k);
@@ -839,15 +844,33 @@ async function verifyFirebaseRequest(req) {
     uid = verified.uid;
     email = verified.email;
     emailVerified = verified.emailVerified;
-    isSuperAdmin = SUPER_ADMIN_UID && uid === SUPER_ADMIN_UID || emailVerified && email && SUPER_ADMIN_EMAILS.has(email.toLowerCase()) || false;
+    isSuperAdmin = emailVerified && SUPER_ADMIN_UID && uid === SUPER_ADMIN_UID || emailVerified && email && SUPER_ADMIN_EMAILS.has(email.toLowerCase()) || false;
   }
   if (!isSuperAdmin && emailVerified) {
-    try {
-      const adminDoc = await firestoreRestGet(`admins/${uid}`, idToken);
-      if (adminDoc?.role === "super_admin") {
-        isSuperAdmin = true;
+    const cachedRole = adminRoleCache.get(uid);
+    if (cachedRole && now < cachedRole.expiresAt) {
+      isSuperAdmin = cachedRole.isSuperAdmin;
+    } else {
+      if (cachedRole) {
+        adminRoleCache.delete(uid);
       }
-    } catch {
+      let fetchedSuperAdmin = false;
+      try {
+        const adminDoc = await firestoreRestGet(`admins/${uid}`, idToken);
+        if (adminDoc?.role === "super_admin") {
+          fetchedSuperAdmin = true;
+        }
+      } catch {
+      }
+      isSuperAdmin = fetchedSuperAdmin;
+      if (adminRoleCache.size >= ADMIN_ROLE_CACHE_MAX_ENTRIES) {
+        const oldestUid = adminRoleCache.keys().next().value;
+        if (oldestUid) adminRoleCache.delete(oldestUid);
+      }
+      adminRoleCache.set(uid, {
+        isSuperAdmin: fetchedSuperAdmin,
+        expiresAt: now + ADMIN_ROLE_CACHE_TTL_MS
+      });
     }
   }
   const finalDecoded = decoded || { uid, email, email_verified: emailVerified };
@@ -2207,6 +2230,13 @@ async function executeGroqRequest(params) {
     const msg = data.choices?.[0]?.message;
     const rawText = (msg?.content || msg?.reasoning || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
     const text = params.jsonMode ? extractJsonStringFromModelOutput(rawText) : rawText.trim();
+    if (!text) {
+      return {
+        ok: false,
+        status: 503,
+        errText: `Groq model ${params.groqModel} returned empty response content.`
+      };
+    }
     return {
       ok: true,
       result: {
@@ -2649,13 +2679,27 @@ function getEnvFallbackCloudflareCredentials() {
   if (!accountId || !apiToken) return null;
   return { accountId, apiToken };
 }
+var MISSING_KEY_CACHE_TTL_MS = 5 * 60 * 1e3;
+var lastMissingCheckAt = {
+  mistral: 0,
+  groq: 0,
+  cloudflare: 0
+};
 async function hydrateMistralSecretFromFirestore(idToken) {
   if (cachedMistralKey) return;
+  if (Date.now() - lastMissingCheckAt.mistral < MISSING_KEY_CACHE_TTL_MS) return;
   try {
     const doc = await firestoreRestGet(FIRESTORE_MISTRAL_DOC, idToken);
-    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) return;
+    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) {
+      lastMissingCheckAt.mistral = Date.now();
+      return;
+    }
     const rawKey = decryptSecretPayload(doc);
-    if (!rawKey) return;
+    if (!rawKey) {
+      lastMissingCheckAt.mistral = Date.now();
+      return;
+    }
+    lastMissingCheckAt.mistral = 0;
     cachedMistralKey = {
       rawKey,
       maskedKey: doc.maskedIdentifier || maskApiKey(rawKey),
@@ -2668,15 +2712,24 @@ async function hydrateMistralSecretFromFirestore(idToken) {
     };
     writeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE, doc);
   } catch {
+    lastMissingCheckAt.mistral = Date.now();
   }
 }
 async function hydrateGroqSecretFromFirestore(idToken) {
   if (cachedGroqKey) return;
+  if (Date.now() - lastMissingCheckAt.groq < MISSING_KEY_CACHE_TTL_MS) return;
   try {
     const doc = await firestoreRestGet(FIRESTORE_GROQ_DOC, idToken);
-    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) return;
+    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) {
+      lastMissingCheckAt.groq = Date.now();
+      return;
+    }
     const rawKey = decryptSecretPayload(doc);
-    if (!rawKey) return;
+    if (!rawKey) {
+      lastMissingCheckAt.groq = Date.now();
+      return;
+    }
+    lastMissingCheckAt.groq = 0;
     cachedGroqKey = {
       rawKey,
       maskedKey: doc.maskedIdentifier || maskApiKey(rawKey),
@@ -2689,18 +2742,28 @@ async function hydrateGroqSecretFromFirestore(idToken) {
     };
     writeEncryptedSecretFiles(GROQ_ENCRYPTED_KEY_FILE, TMP_GROQ_ENCRYPTED_KEY_FILE, doc);
   } catch {
+    lastMissingCheckAt.groq = Date.now();
   }
 }
 async function hydrateCloudflareSecretFromFirestore(idToken) {
   if (cachedCloudflareCreds) return;
+  if (Date.now() - lastMissingCheckAt.cloudflare < MISSING_KEY_CACHE_TTL_MS) return;
   try {
     const doc = await firestoreRestGet(FIRESTORE_CF_DOC, idToken);
-    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) return;
+    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) {
+      lastMissingCheckAt.cloudflare = Date.now();
+      return;
+    }
     const parsed = parseStoredCloudflareDoc(doc);
-    if (!parsed) return;
+    if (!parsed) {
+      lastMissingCheckAt.cloudflare = Date.now();
+      return;
+    }
+    lastMissingCheckAt.cloudflare = 0;
     cachedCloudflareCreds = parsed;
     writeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE, doc);
   } catch {
+    lastMissingCheckAt.cloudflare = Date.now();
   }
 }
 async function hydrateAllProviderKeysFromFirestore(idToken) {
@@ -2866,6 +2929,7 @@ async function setMistralApiKey(params) {
     lastTestAt: "",
     lastTestMessage: ""
   };
+  lastMissingCheckAt.mistral = 0;
   cachedMistralKey = {
     rawKey: trimmed,
     maskedKey: maskedIdentifier,
@@ -2916,6 +2980,7 @@ async function setMistralApiKey(params) {
 async function clearMistralApiKey(params) {
   const { actorUid, actorEmail, idToken } = params;
   cachedMistralKey = null;
+  lastMissingCheckAt.mistral = 0;
   removeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE);
   try {
     await firestoreRestDelete(FIRESTORE_MISTRAL_DOC, idToken);
@@ -2959,6 +3024,7 @@ async function setGroqApiKey(params) {
     lastTestAt: "",
     lastTestMessage: ""
   };
+  lastMissingCheckAt.groq = 0;
   cachedGroqKey = {
     rawKey: trimmed,
     maskedKey: maskedIdentifier,
@@ -3009,6 +3075,7 @@ async function setGroqApiKey(params) {
 async function clearGroqApiKey(params) {
   const { actorUid, actorEmail, idToken } = params;
   cachedGroqKey = null;
+  lastMissingCheckAt.groq = 0;
   removeEncryptedSecretFiles(GROQ_ENCRYPTED_KEY_FILE, TMP_GROQ_ENCRYPTED_KEY_FILE);
   try {
     await firestoreRestDelete(FIRESTORE_GROQ_DOC, idToken);
@@ -3061,6 +3128,7 @@ async function setCloudflareCredentials(params) {
     lastTestAt: "",
     lastTestMessage: ""
   };
+  lastMissingCheckAt.cloudflare = 0;
   cachedCloudflareCreds = {
     accountId: cleanAccountId,
     apiToken: cleanToken,
@@ -3114,6 +3182,7 @@ async function setCloudflareCredentials(params) {
 async function clearCloudflareCredentials(params) {
   const { actorUid, actorEmail, idToken } = params;
   cachedCloudflareCreds = null;
+  lastMissingCheckAt.cloudflare = 0;
   removeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE);
   try {
     await firestoreRestDelete(FIRESTORE_CF_DOC, idToken);
@@ -3975,6 +4044,13 @@ async function executeCloudflareRequest(params) {
     const data = await res.json();
     const rawText = data.choices?.[0]?.message?.content || data.result?.response || "";
     const text = params.jsonMode ? extractJsonStringFromModelOutput(rawText) : rawText.trim();
+    if (!text) {
+      return {
+        ok: false,
+        status: 503,
+        errText: `Cloudflare model ${params.cfModel} returned empty response content.`
+      };
+    }
     return {
       ok: true,
       result: {
@@ -5684,8 +5760,6 @@ function buildExperienceRatingRecord(params) {
 
 // src/server/experienceRatingStore.ts
 var MAX_STORED_RATINGS = 500;
-var MAX_SSE_CLIENTS = 200;
-var SSE_SERVERLESS_MAX_LIFE_MS = 23e4;
 var RATING_RATE_LIMIT_WINDOW_MS = 15 * 6e4;
 var RATING_RATE_LIMIT_MAX_GUEST = 3;
 var RATING_RATE_LIMIT_MAX_AUTH = 10;
@@ -5705,7 +5779,6 @@ function resolveConfigFilePath() {
 var storePath = resolveStoreFilePath();
 var configPath = resolveConfigFilePath();
 var ratingsMap = /* @__PURE__ */ new Map();
-var sseClients = /* @__PURE__ */ new Set();
 var ratingRateLimitWindows = /* @__PURE__ */ new Map();
 var loadedFromDisk = false;
 var configLoadedFromDisk = false;
@@ -5761,17 +5834,16 @@ function ensureConfigLoaded() {
   }
 }
 function persistConfigToDisk() {
-  try {
-    const dir = path3.dirname(configPath);
-    if (!fs3.existsSync(dir)) {
-      fs3.mkdirSync(dir, { recursive: true });
-    }
-    const tmpPath = `${configPath}.tmp`;
-    fs3.writeFileSync(tmpPath, JSON.stringify(featureConfig, null, 2), "utf8");
-    fs3.renameSync(tmpPath, configPath);
-  } catch (err) {
+  const dir = path3.dirname(configPath);
+  const tmpPath = `${configPath}.tmp`;
+  const payload = JSON.stringify(featureConfig, null, 2);
+  void (async () => {
+    await fs3.promises.mkdir(dir, { recursive: true });
+    await fs3.promises.writeFile(tmpPath, payload, "utf8");
+    await fs3.promises.rename(tmpPath, configPath);
+  })().catch((err) => {
     console.warn("Experience rating config disk write skipped:", err);
-  }
+  });
 }
 function ensureLoaded() {
   ensureConfigLoaded();
@@ -5793,18 +5865,16 @@ function ensureLoaded() {
   }
 }
 function persistToDisk() {
-  try {
-    const dir = path3.dirname(storePath);
-    if (!fs3.existsSync(dir)) {
-      fs3.mkdirSync(dir, { recursive: true });
-    }
-    const list = listStoredExperienceRatings();
-    const tmpPath = `${storePath}.tmp`;
-    fs3.writeFileSync(tmpPath, JSON.stringify(list, null, 2), "utf8");
-    fs3.renameSync(tmpPath, storePath);
-  } catch (err) {
+  const dir = path3.dirname(storePath);
+  const tmpPath = `${storePath}.tmp`;
+  const payload = JSON.stringify(listStoredExperienceRatings(), null, 2);
+  void (async () => {
+    await fs3.promises.mkdir(dir, { recursive: true });
+    await fs3.promises.writeFile(tmpPath, payload, "utf8");
+    await fs3.promises.rename(tmpPath, storePath);
+  })().catch((err) => {
     console.warn("Experience rating store disk write skipped:", err);
-  }
+  });
 }
 function getExperienceRatingConfig() {
   ensureConfigLoaded();
@@ -5814,21 +5884,6 @@ function isExperienceRatingEnabled() {
   ensureConfigLoaded();
   return featureConfig.enabled;
 }
-function broadcastExperienceRatingConfig() {
-  if (sseClients.size === 0) return;
-  const payload = JSON.stringify(getExperienceRatingConfig());
-  const frame = `event: config
-data: ${payload}
-
-`;
-  for (const client of Array.from(sseClients)) {
-    try {
-      client.write(frame);
-    } catch {
-      sseClients.delete(client);
-    }
-  }
-}
 function setExperienceRatingEnabled(enabled, updatedBy = "") {
   ensureConfigLoaded();
   featureConfig = {
@@ -5837,8 +5892,6 @@ function setExperienceRatingEnabled(enabled, updatedBy = "") {
     updatedBy: String(updatedBy || "").slice(0, 128)
   };
   persistConfigToDisk();
-  broadcastExperienceRatingConfig();
-  broadcastExperienceRatingsSnapshot();
   return { ...featureConfig };
 }
 function listStoredExperienceRatings() {
@@ -5851,93 +5904,6 @@ function getStoredExperienceRating(ratingId) {
   ensureLoaded();
   if (!isValidExperienceRatingId(ratingId)) return null;
   return ratingsMap.get(ratingId) ?? null;
-}
-function broadcastExperienceRatingsSnapshot() {
-  if (sseClients.size === 0) return;
-  const payload = JSON.stringify({
-    ratings: listStoredExperienceRatings(),
-    enabled: isExperienceRatingEnabled()
-  });
-  const frame = `event: ratings
-data: ${payload}
-
-`;
-  for (const client of Array.from(sseClients)) {
-    try {
-      client.write(frame);
-    } catch {
-      sseClients.delete(client);
-    }
-  }
-}
-function attachExperienceRatingsSseClient(res) {
-  ensureLoaded();
-  for (const client of Array.from(sseClients)) {
-    if (client.writableEnded || client.destroyed) {
-      sseClients.delete(client);
-    }
-  }
-  if (sseClients.size >= MAX_SSE_CLIENTS) {
-    return null;
-  }
-  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
-  res.setHeader("Connection", "keep-alive");
-  res.setHeader("X-Accel-Buffering", "no");
-  res.flushHeaders?.();
-  sseClients.add(res);
-  res.write("retry: 15000\n\n");
-  const cfg = getExperienceRatingConfig();
-  res.write(`event: config
-data: ${JSON.stringify(cfg)}
-
-`);
-  const initialPayload = JSON.stringify({
-    ratings: listStoredExperienceRatings(),
-    enabled: cfg.enabled
-  });
-  res.write(`event: ratings
-data: ${initialPayload}
-
-`);
-  let cleanedUp = false;
-  let serverlessRecycleTimer = null;
-  let heartbeat;
-  const cleanup = () => {
-    if (cleanedUp) return;
-    cleanedUp = true;
-    clearInterval(heartbeat);
-    if (serverlessRecycleTimer) {
-      clearTimeout(serverlessRecycleTimer);
-      serverlessRecycleTimer = null;
-    }
-    sseClients.delete(res);
-  };
-  heartbeat = setInterval(() => {
-    if (res.writableEnded || res.destroyed) {
-      cleanup();
-      return;
-    }
-    try {
-      res.write(": ping\n\n");
-    } catch {
-      cleanup();
-    }
-  }, 25e3);
-  heartbeat.unref?.();
-  if (process.env.VERCEL === "1") {
-    serverlessRecycleTimer = setTimeout(() => {
-      cleanup();
-      if (!res.writableEnded && !res.destroyed) {
-        try {
-          res.end();
-        } catch {
-        }
-      }
-    }, SSE_SERVERLESS_MAX_LIFE_MS);
-    serverlessRecycleTimer.unref?.();
-  }
-  return cleanup;
 }
 function saveStoredExperienceRating(params) {
   ensureLoaded();
@@ -6009,7 +5975,6 @@ function saveStoredExperienceRating(params) {
   }
   ratingsMap.set(resolvedId, record);
   persistToDisk();
-  broadcastExperienceRatingsSnapshot();
   return { ok: true, record };
 }
 
@@ -12357,6 +12322,164 @@ ${lessonListStr}`,
 // src/server/app.ts
 init_referenceIngestService();
 
+// src/core/examScoring.ts
+function normalizeShortAnswer(raw) {
+  return raw.trim().toLowerCase().replace(/,/g, ".").replace(/\s+/g, "");
+}
+function parseFlexibleNumericAnswer(raw) {
+  const cleaned = normalizeShortAnswer(raw);
+  if (!cleaned) return null;
+  const fractionMatch = cleaned.match(/^([+-]?\d+(?:\.\d+)?)\/([+-]?\d+(?:\.\d+)?)$/);
+  if (fractionMatch) {
+    const numerator = Number(fractionMatch[1]);
+    const denominator = Number(fractionMatch[2]);
+    if (Number.isFinite(numerator) && Number.isFinite(denominator) && denominator !== 0) {
+      return numerator / denominator;
+    }
+    return null;
+  }
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned)) {
+    return null;
+  }
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+function gradeExamSubmission(exam, answers) {
+  const answerMap = /* @__PURE__ */ new Map();
+  for (const ans of answers) {
+    answerMap.set(ans.questionId, ans);
+  }
+  let earnedScore = 0;
+  let maxScore = 0;
+  const breakdown = [];
+  for (const q of exam.questions) {
+    const qMax = q.scoreWeight || 0.25;
+    maxScore += qMax;
+    const ans = answerMap.get(q.questionId);
+    let qEarned = 0;
+    let isFullCorrect = false;
+    let correctDisplay = "";
+    let studentDisplay = "Ch\u01B0a tr\u1EA3 l\u1EDDi";
+    if (q.questionType === "abcd") {
+      correctDisplay = q.correctAnswer || "A";
+      studentDisplay = ans?.selectedOption || "Ch\u01B0a ch\u1ECDn";
+      if (ans?.selectedOption && ans.selectedOption === q.correctAnswer) {
+        qEarned = qMax;
+        isFullCorrect = true;
+      }
+    } else if (q.questionType === "true_false") {
+      const statements = q.trueFalseStatements || [];
+      correctDisplay = statements.map((s) => `${s.label}:${s.isTrue ? "\u0110" : "S"}`).join(" \xB7 ");
+      const chosen = ans?.trueFalseChoices || {};
+      const normalizeBool = (val) => {
+        if (typeof val === "boolean") return val;
+        if (typeof val === "string") {
+          const v = val.trim().toLowerCase();
+          if (v === "true" || v === "\u0111\xFAng" || v === "dung" || v === "\u0111" || v === "d" || v === "1") return true;
+          if (v === "false" || v === "sai" || v === "s" || v === "0") return false;
+        }
+        return void 0;
+      };
+      studentDisplay = statements.map((s) => {
+        const val = normalizeBool(chosen[s.label]);
+        return `${s.label}:${val === void 0 ? "-" : val ? "\u0110" : "S"}`;
+      }).join(" \xB7 ");
+      let matchCount = 0;
+      for (const s of statements) {
+        const chosenBool = normalizeBool(chosen[s.label]);
+        const expectedBool = normalizeBool(s.isTrue);
+        if (chosenBool !== void 0 && expectedBool !== void 0 && chosenBool === expectedBool) {
+          matchCount += 1;
+        }
+      }
+      let ratio = 0;
+      if (statements.length === 4) {
+        ratio = matchCount === 4 ? 1 : matchCount === 3 ? 0.5 : matchCount === 2 ? 0.25 : matchCount === 1 ? 0.1 : 0;
+      } else if (statements.length > 0) {
+        ratio = Math.min(1, matchCount / statements.length);
+      }
+      qEarned = Math.round(qMax * ratio * 1e3) / 1e3;
+      isFullCorrect = statements.length > 0 && matchCount === statements.length;
+    } else {
+      const accepted = (q.shortAnswerAccepted || []).map(normalizeShortAnswer).filter(Boolean);
+      correctDisplay = (q.shortAnswerAccepted || [])[0] || "";
+      const rawInput = (ans?.shortAnswerText || "").trim();
+      studentDisplay = rawInput || "Ch\u01B0a tr\u1EA3 l\u1EDDi";
+      const normalizedInput = normalizeShortAnswer(rawInput);
+      if (normalizedInput && accepted.includes(normalizedInput)) {
+        qEarned = qMax;
+        isFullCorrect = true;
+      } else if (normalizedInput) {
+        const numInput = parseFlexibleNumericAnswer(normalizedInput);
+        if (numInput !== null) {
+          const numericMatch = accepted.some((acc) => {
+            const accNum = parseFlexibleNumericAnswer(acc);
+            if (accNum === null) return false;
+            if (accNum === 0 || numInput === 0) {
+              return accNum === numInput;
+            }
+            const tolerance = Math.abs(accNum) < 0.1 ? Math.abs(accNum) * 0.01 : 0.01;
+            return Math.abs(accNum - numInput) <= tolerance + 1e-12;
+          });
+          if (numericMatch) {
+            qEarned = qMax;
+            isFullCorrect = true;
+          }
+        }
+      }
+    }
+    earnedScore += qEarned;
+    breakdown.push({
+      questionId: q.questionId,
+      questionType: q.questionType,
+      earnedScore: Math.round(qEarned * 100) / 100,
+      maxScore: qMax,
+      isFullCorrect,
+      correctDisplay,
+      studentDisplay
+    });
+  }
+  earnedScore = Math.round(earnedScore * 100) / 100;
+  maxScore = Math.round(maxScore * 100) / 100;
+  const percentScore = maxScore > 0 ? Math.round(earnedScore / maxScore * 1e3) / 10 : 0;
+  return {
+    earnedScore,
+    maxScore,
+    percentScore,
+    breakdown
+  };
+}
+function computeLeaderboardUpdate(params) {
+  const { existing, uid, displayName, grade, examId, earnedScore, maxScore, nowIso } = params;
+  const examPoints = maxScore > 0 ? Math.round(earnedScore / maxScore * 100) : 0;
+  const sameGrade = !existing || existing.grade === grade;
+  const prevScores = sameGrade ? { ...existing?.awardedExamScores || {} } : {};
+  const prevBestForExam = typeof prevScores[examId] === "number" ? prevScores[examId] : 0;
+  const nextBestForExam = Math.max(prevBestForExam, examPoints);
+  const pointsDelta = Math.max(0, nextBestForExam - prevBestForExam);
+  prevScores[examId] = nextBestForExam;
+  const allExamScores = Object.values(prevScores).filter((v) => typeof v === "number");
+  const totalScore = allExamScores.reduce((acc, v) => acc + v, 0);
+  const examCount = allExamScores.length;
+  const bestExamScore = allExamScores.length > 0 ? Math.max(...allExamScores) : 0;
+  const averagePercent = examCount > 0 ? Math.round(totalScore / examCount * 10) / 10 : 0;
+  return {
+    pointsDelta,
+    examPoints,
+    nextEntry: {
+      uid,
+      displayName: displayName || existing?.displayName || "H\u1ECDc sinh",
+      grade,
+      totalScore,
+      examCount,
+      bestExamScore,
+      averagePercent,
+      awardedExamScores: prevScores,
+      updatedAt: nowIso
+    }
+  };
+}
+
 // src/core/textEncoding.ts
 var WIN1252_REVERSE_MAP = {
   8364: 128,
@@ -12445,8 +12568,8 @@ var upload = multer({
   storage: multer.memoryStorage(),
   defParamCharset: "utf8",
   limits: {
-    fileSize: 25 * 1024 * 1024,
-    files: 25
+    fileSize: 12 * 1024 * 1024,
+    files: 12
   }
 });
 function hasValidMagicSignature(buffer, mimeType) {
@@ -12655,8 +12778,8 @@ function createApiApp() {
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=()");
     res.setHeader(
-      "Content-Security-Policy-Report-Only",
-      "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'self' https://*.firebaseapp.com https://apis.google.com https://accounts.google.com; script-src 'self' 'unsafe-inline' https://apis.google.com https://*.firebaseapp.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com"
+      "Content-Security-Policy",
+      "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src 'self' https://*.firebaseapp.com https://apis.google.com https://accounts.google.com; script-src 'self' 'unsafe-inline' https://apis.google.com https://*.firebaseapp.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com"
     );
     const forwardedProto = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
     if (req.secure || forwardedProto === "https" || process.env.NODE_ENV === "production") {
@@ -12890,6 +13013,15 @@ function createApiApp() {
         );
         pages.push(...extractedImgs);
       };
+      const uploadedImageCount = uploadedFiles.filter(
+        (f) => f.mimetype !== "application/pdf" && !f.mimetype.includes("wordprocessingml")
+      ).length;
+      if (uploadedImageCount + pageOffset > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
+        res.status(400).json({
+          error: `T\xE0i li\u1EC7u c\xF3 ${uploadedImageCount + pageOffset} trang \u1EA3nh, v\u01B0\u1EE3t qu\xE1 gi\u1EDBi h\u1EA1n ${guard.config.rateLimitConfig.maximumPagesPerAnalysis} trang cho m\u1ED7i l\u1EA7n ph\xE2n t\xEDch.`
+        });
+        return;
+      }
       for (const file of uploadedFiles) {
         if (file.mimetype === "application/pdf") {
           await flushPendingImages();
@@ -13283,6 +13415,16 @@ function createApiApp() {
   app.post("/api/ai/flashcards", requireAuth, async (req, res) => {
     const user = req.authUser;
     const { subject, grade, textbookTitle, claims, coverageItems, count } = req.body || {};
+    const safeClaims = Array.isArray(claims) ? claims : [];
+    const safeCoverageItems = Array.isArray(coverageItems) ? coverageItems : [];
+    if (safeClaims.length > 40 || safeCoverageItems.length > 40) {
+      res.status(400).json({
+        error: "S\u1ED1 l\u01B0\u1EE3ng nh\u1EADn \u0111\u1ECBnh ho\u1EB7c m\u1EE5c bao ph\u1EE7 v\u01B0\u1EE3t qu\xE1 gi\u1EDBi h\u1EA1n cho ph\xE9p (t\u1ED1i \u0111a 40)."
+      });
+      return;
+    }
+    const rawCount = typeof count === "number" && Number.isFinite(count) ? Math.floor(count) : 6;
+    const safeCount = Math.min(12, Math.max(1, rawCount));
     const tokens = { promptTokens: 0, candidateTokens: 0, totalTokens: 0 };
     let guardPassed = false;
     try {
@@ -13302,9 +13444,9 @@ function createApiApp() {
         subject: subject || "khac",
         grade: grade || "10",
         textbookTitle: textbookTitle || "SGK chu\u1EA9n",
-        claims: claims || [],
-        coverageItems: coverageItems || [],
-        count: count || 6,
+        claims: safeClaims,
+        coverageItems: safeCoverageItems,
+        count: safeCount,
         tokensOut: tokens,
         config: guard.config,
         idToken: user.idToken
@@ -14684,17 +14826,6 @@ function createApiApp() {
       enabled: getExperienceRatingConfig().enabled
     });
   });
-  app.get("/api/experience-ratings/stream", (req, res) => {
-    const cleanup = attachExperienceRatingsSseClient(res);
-    if (!cleanup) {
-      res.status(503).json({
-        code: "SSE_CAPACITY_REACHED",
-        error: "Lu\u1ED3ng c\u1EADp nh\u1EADt tr\u1EF1c ti\u1EBFp \u0111ang \u0111\u1EA7y. Vui l\xF2ng th\u1EED l\u1EA1i sau \xEDt gi\xE2y."
-      });
-      return;
-    }
-    req.on("close", cleanup);
-  });
   app.get("/api/experience-ratings/:ratingId", (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     const ratingId = String(req.params.ratingId || "").trim();
@@ -14726,6 +14857,154 @@ function createApiApp() {
       return;
     }
     res.status(201).json({ rating: result.record });
+  });
+  app.post("/api/exams/:examId/submit", requireAuth, async (req, res) => {
+    try {
+      const user = req.authUser;
+      const examId = String(req.params.examId || "").trim();
+      if (!/^[a-zA-Z0-9_-]{3,120}$/.test(examId)) {
+        res.status(400).json({
+          code: "INVALID_EXAM_ID",
+          error: "M\xE3 \u0111\u1EC1 thi kh\xF4ng h\u1EE3p l\u1EC7."
+        });
+        return;
+      }
+      const body = req.body || {};
+      if (!Array.isArray(body.answers) || body.answers.length > 120) {
+        res.status(400).json({
+          code: "INVALID_ANSWERS",
+          error: "Danh s\xE1ch c\xE2u tr\u1EA3 l\u1EDDi kh\xF4ng h\u1EE3p l\u1EC7 (t\u1ED1i \u0111a 120 c\xE2u)."
+        });
+        return;
+      }
+      const rawDuration = Number(body.durationSpentSeconds);
+      if (!Number.isFinite(rawDuration) || rawDuration < 1) {
+        res.status(400).json({
+          code: "INVALID_DURATION",
+          error: "Th\u1EDDi gian l\xE0m b\xE0i kh\xF4ng h\u1EE3p l\u1EC7."
+        });
+        return;
+      }
+      const durationSpentSeconds = Math.min(24 * 60 * 60, Math.round(rawDuration));
+      const answers = body.answers.filter((item) => Boolean(item && typeof item === "object")).map((item) => {
+        const questionId = typeof item.questionId === "string" ? item.questionId.trim().slice(0, 120) : "";
+        const clean = { questionId };
+        if (item.selectedOption === "A" || item.selectedOption === "B" || item.selectedOption === "C" || item.selectedOption === "D") {
+          clean.selectedOption = item.selectedOption;
+        }
+        if (item.trueFalseChoices && typeof item.trueFalseChoices === "object" && !Array.isArray(item.trueFalseChoices)) {
+          const tf = {};
+          for (const [k, v] of Object.entries(item.trueFalseChoices)) {
+            if (typeof v === "boolean" && k.length <= 16) {
+              tf[k] = v;
+            }
+          }
+          if (Object.keys(tf).length > 0) {
+            clean.trueFalseChoices = tf;
+          }
+        }
+        if (typeof item.shortAnswerText === "string") {
+          clean.shortAnswerText = item.shortAnswerText.slice(0, 500);
+        }
+        return clean;
+      }).filter((a) => a.questionId.length > 0);
+      let exam = null;
+      try {
+        exam = await firestoreRestGet(`exams/${examId}`, user.idToken);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.includes("(403)")) {
+          res.status(403).json({
+            code: "EXAM_FORBIDDEN",
+            error: "B\u1EA1n kh\xF4ng c\xF3 quy\u1EC1n truy c\u1EADp \u0111\u1EC1 thi n\xE0y."
+          });
+          return;
+        }
+        throw err;
+      }
+      if (!exam || !Array.isArray(exam.questions) || exam.questions.length === 0) {
+        res.status(404).json({
+          code: "EXAM_NOT_FOUND",
+          error: "Kh\xF4ng t\xECm th\u1EA5y \u0111\u1EC1 thi."
+        });
+        return;
+      }
+      if (!exam.published && !user.isSuperAdmin) {
+        res.status(403).json({
+          code: "EXAM_NOT_PUBLISHED",
+          error: "\u0110\u1EC1 thi ch\u01B0a \u0111\u01B0\u1EE3c ph\xE1t h\xE0nh."
+        });
+        return;
+      }
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const graded = gradeExamSubmission(exam, answers);
+      let existingLb = null;
+      try {
+        existingLb = await firestoreRestGet(`leaderboard/${user.uid}`, user.idToken);
+      } catch {
+        existingLb = null;
+      }
+      const requestedGrade = body.grade === "10" || body.grade === "11" || body.grade === "12" ? body.grade : exam.grade;
+      const rawDisplayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+      const displayName = (rawDisplayName || existingLb?.displayName || (typeof user.decoded?.name === "string" ? user.decoded.name.trim() : "") || user.email.split("@")[0] || "H\u1ECDc sinh").slice(0, 100);
+      const resolvedExamId = exam.examId || examId;
+      const lbUpdate = computeLeaderboardUpdate({
+        existing: existingLb,
+        uid: user.uid,
+        displayName,
+        grade: requestedGrade,
+        examId: resolvedExamId,
+        earnedScore: graded.earnedScore,
+        maxScore: graded.maxScore,
+        nowIso
+      });
+      const safeUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 36);
+      const safeExam = resolvedExamId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40);
+      const randSuffix = crypto7.randomBytes(4).toString("hex");
+      const attemptId = `ea_${safeUid}_${safeExam}_${Date.now()}_${randSuffix}`.slice(0, 120);
+      const attempt = {
+        attemptId,
+        examId: resolvedExamId,
+        examTitle: exam.title,
+        uid: user.uid,
+        displayName,
+        grade: requestedGrade,
+        subject: exam.subject,
+        examType: exam.examType,
+        answers,
+        earnedScore: graded.earnedScore,
+        maxScore: graded.maxScore,
+        percentScore: graded.percentScore,
+        leaderboardPointsAwarded: lbUpdate.pointsDelta,
+        durationSpentSeconds,
+        breakdown: graded.breakdown,
+        submittedAt: nowIso
+      };
+      await Promise.all([
+        firestoreRestSet(
+          `examAttempts/${attemptId}`,
+          attempt,
+          user.idToken
+        ),
+        firestoreRestSet(
+          `leaderboard/${user.uid}`,
+          lbUpdate.nextEntry,
+          user.idToken
+        )
+      ]);
+      res.json({
+        attempt,
+        pointsDelta: lbUpdate.pointsDelta,
+        examPoints: lbUpdate.examPoints,
+        leaderboardEntry: lbUpdate.nextEntry
+      });
+    } catch (err) {
+      console.error("Exam submit error:", err);
+      res.status(500).json({
+        code: "EXAM_SUBMIT_FAILED",
+        error: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 ch\u1EA5m b\xE0i v\xE0 l\u01B0u k\u1EBFt qu\u1EA3 thi."
+      });
+    }
   });
   app.all("/api/*", (_req, res) => {
     res.status(404).json({

@@ -87,19 +87,35 @@ export async function authorizedFetch(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
+  const effectiveTimeoutMs = typeof timeoutMs === 'number' ? timeoutMs : 45_000;
   const url = resolveApiUrl(input);
   const maxAttempts = shouldRetry ? 2 : 1;
+  let retried401 = false;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  for (let attempt = 1; ; attempt += 1) {
     try {
-      const res = await fetchWithOptionalTimeout(
+      let res = await fetchWithOptionalTimeout(
         url,
         {
           ...fetchInit,
           headers,
         },
-        timeoutMs
+        effectiveTimeoutMs
       );
+
+      if (res.status === 401 && user && !retried401) {
+        retried401 = true;
+        const refreshedToken = await user.getIdToken(true);
+        headers.set('Authorization', `Bearer ${refreshedToken}`);
+        res = await fetchWithOptionalTimeout(
+          url,
+          {
+            ...fetchInit,
+            headers,
+          },
+          effectiveTimeoutMs
+        );
+      }
 
       if ((res.status === 502 || res.status === 503) && attempt < maxAttempts) {
         await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -114,15 +130,6 @@ export async function authorizedFetch(
       await new Promise((resolve) => setTimeout(resolve, 1200));
     }
   }
-
-  return fetchWithOptionalTimeout(
-    url,
-    {
-      ...fetchInit,
-      headers,
-    },
-    timeoutMs
-  );
 }
 
 export async function parseApiResponse<T = Record<string, any>>(

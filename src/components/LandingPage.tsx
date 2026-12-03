@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ChevronDown,
+  Menu,
   XCircle,
 } from 'lucide-react';
 import { BRAND_CONFIG } from '../config/brand';
@@ -12,6 +13,8 @@ import { LandingWorkspacePreview } from './LandingWorkspacePreview';
 import { LandingExperienceStats } from './LandingExperienceStats';
 import { SmoothAccordion } from './LiquidGlass/SmoothAccordion';
 import { ThemeToggle } from './LiquidGlass/ThemeToggle';
+import { NavigationDrawer } from './LiquidGlass/NavigationDrawer';
+import { UiModeSwitcher } from './LiquidGlass/UiModeSwitcher';
 import type { ExperienceRatingRecord } from '../core/experienceRatings';
 
 interface LandingPageProps {
@@ -107,12 +110,12 @@ const FAQS = [
     a: 'Không. Hệ thống tách biệt hoàn toàn nhận định Sai kiến thức với nhận định Cần bổ sung điều kiện và bảng kiểm mục tiêu chương còn thiếu, giúp bạn biết chính xác chỗ nào cần sửa và chỗ nào cần viết thêm.',
   },
   {
-    q: 'Ảnh chụp vở viết tay hoặc ảnh bảng có được sửa lỗi OCR trước khi chấm không?',
+    q: 'Ảnh chụp bài tự làm viết tay hoặc đề cương chép tay có được sửa lỗi OCR trước khi chấm không?',
     a: 'Có. Bước Duyệt OCR hiển thị văn bản nhận diện cùng độ tin cậy từng đoạn và tự động bật khi ảnh mờ để bạn rà soát lại trước khi chấm, tuyệt đối không chấm oan lỗi nhận diện chữ.',
   },
   {
     q: 'Sau khi đăng nhập, khu vực nội dung chính có những tính năng nào?',
-    a: 'Bạn sẽ vào thẳng Workspace gồm: Kiểm định vở & Duyệt OCR, Trắc nghiệm thích ứng, Ngân hàng luyện tập ngắt quãng & Flashcard 3D, Trung tâm Đề thi chuẩn 2025, Bảng xếp hạng Đua Top, Phân tích tiến độ và Lịch sử bài làm.',
+    a: 'Bạn sẽ vào thẳng Workspace gồm: Đối chiếu tài liệu & Duyệt OCR, Trắc nghiệm thích ứng, Ngân hàng luyện tập ngắt quãng & Flashcard 3D, Trung tâm Đề thi chuẩn 2025, Bảng xếp hạng Đua Top, Phân tích tiến độ và Lịch sử bài làm.',
   },
   {
     q: 'Hệ thống lấy nguồn kiến thức từ đâu để kiểm chứng?',
@@ -172,6 +175,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   // Collapsed by default so specimen cards stay clean & concise (anti-cramming rule)
   const [specimenDetailsExpanded, setSpecimenDetailsExpanded] = useState<boolean>(false);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const hamburgerBtnRef = useRef<HTMLButtonElement>(null);
+  const navItems = [
+    { id: 'top', label: 'Trang chủ' },
+    { id: 'specimen', label: 'Kiểm chứng' },
+    { id: 'workspace-preview', label: 'Đề thi 2025' },
+    { id: 'faq', label: 'Hỏi đáp' },
+  ] as const;
 
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined') return;
@@ -229,13 +240,124 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const ActiveStatusIcon = activeMeta.icon;
 
   return (
-    <div className="flex flex-col min-h-dvh bg-[#F8FAFC] dark:bg-[#09111E] text-[#172033] dark:text-[#E6EFFC] selection:bg-[#F5A623]/25 selection:text-[#172033] dark:selection:text-white">
+    <div className="flex flex-col min-h-dvh bg-[#FCFDFE] dark:bg-[#141413] text-[#0F172A] dark:text-[#E6EFFC] selection:bg-[#F5A623]/25 selection:text-[#0F172A] dark:selection:text-white">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-[#F5A623] focus:text-[#0A0F1A] focus:font-bold focus:text-xs focus:shadow-lg"
       >
         Chuyển tới nội dung chính
       </a>
+      <header className="sticky top-0 z-40 w-full bg-[#FCFDFE]/95 dark:bg-[#141413]/95 backdrop-blur border-b border-[#E2ECF4] dark:border-slate-800">
+        <div className="mx-auto max-w-6xl px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToSection('top');
+            }}
+            className="inline-flex items-center gap-2.5 shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7]"
+          >
+            <span aria-hidden="true" className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#0284C7] to-[#0D9488] text-white font-bold text-base flex items-center justify-center">
+              S
+            </span>
+            <span className="font-sans text-[15px] font-bold text-[#0F172A] dark:text-white whitespace-nowrap">
+              {BRAND_CONFIG.name}
+            </span>
+          </a>
+
+          <nav aria-label="Điều hướng chính trang chủ" className="hidden lg:flex items-center gap-7 ml-auto text-sm font-medium text-[#475569] dark:text-slate-300">
+            {navItems.map((item) => (
+              <a
+                key={item.id}
+                href={`#${item.id}`}
+                aria-current={activeSection === item.id ? 'page' : undefined}
+                onClick={(e) => {
+                  e.preventDefault();
+                  scrollToSection(item.id);
+                }}
+                className={`py-1.5 whitespace-nowrap transition-colors hover:text-[#0284C7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] rounded-sm ${
+                  activeSection === item.id ? 'text-[#0284C7] font-semibold' : ''
+                }`}
+              >
+                {item.label}
+              </a>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenAuth('register')}
+              className="h-10 px-5 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white text-sm font-bold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] focus-visible:ring-offset-2"
+            >
+              Bắt đầu
+            </button>
+            <button
+              ref={hamburgerBtnRef}
+              type="button"
+              aria-label="Mở menu điều hướng"
+              aria-expanded={mobileNavOpen}
+              aria-controls="landing-drawer"
+              onClick={() => setMobileNavOpen((v) => !v)}
+              className="lg:hidden w-10 h-10 rounded-full border border-[#E2ECF4] dark:border-slate-700 flex items-center justify-center text-[#0F172A] dark:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7]"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <NavigationDrawer
+        id="landing-drawer"
+        open={mobileNavOpen}
+        onClose={() => setMobileNavOpen(false)}
+        triggerRef={hamburgerBtnRef}
+        ariaLabel="Điều hướng StudyCheck AI"
+        footer={
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Giao diện Workspace</span>
+              <UiModeSwitcher />
+            </div>
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Chế độ Sáng / Tối</span>
+              <ThemeToggle />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileNavOpen(false);
+                onOpenAuth('login');
+              }}
+              className="w-full min-h-[44px] rounded-full bg-[#0284C7] text-white text-sm font-bold cursor-pointer"
+            >
+              Đăng nhập vào Workspace
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-1">
+          {navItems.map((item) => (
+            <a
+              key={item.id}
+              href={`#${item.id}`}
+              onClick={(e) => {
+                e.preventDefault();
+                setMobileNavOpen(false);
+                scrollToSection(item.id);
+              }}
+              className={`w-full min-h-[44px] flex items-center px-3.5 py-2 rounded-xl text-sm font-medium transition-colors ${
+                activeSection === item.id
+                  ? 'bg-sky-500/10 text-[#0284C7] font-semibold'
+                  : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+              }`}
+            >
+              {item.label}
+            </a>
+          ))}
+        </div>
+      </NavigationDrawer>
+
       <main id="main-content" className="flex-1">
         {/* =====================================================================
             A. CINEMATIC FULLSCREEN EXPANDING CARDS HERO + OVERLAY TOP BAR
@@ -251,34 +373,34 @@ export const LandingPage: React.FC<LandingPageProps> = ({
            ===================================================================== */}
         <section
           id="specimen"
-          className="scroll-mt-8 mx-auto max-w-[1380px] px-4 sm:px-8 py-14 sm:py-20"
+          className="scroll-mt-20 mx-auto max-w-6xl bg-[#FCFDFE] dark:bg-[#141413] px-4 sm:px-8 py-14 sm:py-20"
         >
           <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-8 sm:mb-10">
             <div className="max-w-2xl">
-              <p className="text-xs font-semibold tracking-wide text-amber-700 dark:text-amber-400">
+              <p className="text-xs font-semibold tracking-wide text-[#0284C7] dark:text-sky-300">
                 Mẫu kiểm chứng tương tác · Đối chiếu từng mệnh đề
               </p>
-              <h2
-                style={{ fontFamily: 'var(--font-condensed)' }}
-                className="text-[clamp(2rem,3.8vw,3rem)] font-bold uppercase tracking-tight text-[#172033] dark:text-white mt-1 leading-[1.04] text-balance"
-              >
-                Nhấp vào từng câu ghi chép để xem cách chấm theo SGK
+              <h2 className="font-sans text-[clamp(1.85rem,3.6vw,2.85rem)] font-bold tracking-tight text-[#0F172A] dark:text-white mt-1 leading-[1.24] text-balance">
+                Bấm từng ý trong{' '}
+                <span style={{ fontFamily: "'Cormorant Garamond', 'Plus Jakarta Sans', serif" }} className="italic font-semibold text-[#0284C7] dark:text-sky-300">đề cương tự ôn</span>{' '}
+                để xem{' '}
+                <span style={{ fontFamily: "'Dancing Script', 'Plus Jakarta Sans', cursive" }} className="font-bold text-[#0D9488] dark:text-teal-300">kết quả đối chiếu</span>
               </h2>
             </div>
-            <p className="text-sm text-[#5A677D] dark:text-slate-300 max-w-md leading-[1.6]">
-              Mỗi nhận định trong vở được đối chiếu riêng biệt và trích dẫn chính xác số trang sách giáo khoa GDPT 2018.
+            <p className="text-sm text-[#475569] dark:text-slate-300 max-w-md leading-[1.6]">
+              Mỗi nhận định trong đề cương tự soạn được đối chiếu riêng biệt và trích dẫn chính xác số trang sách giáo khoa GDPT 2018.
             </p>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
             {/* Left Zone: Annotated Student Notebook Page */}
-            <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#111B30] border border-[#E6ECF5] dark:border-slate-800 p-5 sm:p-7 flex flex-col justify-between">
+            <div style={{ backgroundImage: 'repeating-linear-gradient(to bottom, transparent 0, transparent 31px, rgba(2,132,199,0.10) 31px, rgba(2,132,199,0.10) 32px)' }} className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#1C1B19] border border-[#E2ECF4] dark:border-slate-800 p-5 sm:p-7 flex flex-col justify-between">
               <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#E6ECF5] dark:border-slate-800 text-xs">
-                  <span className="font-bold text-[#172033] dark:text-white">
-                    Trang vở mẫu · Hóa học 10 · Chương 3
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#E2ECF4] dark:border-slate-800 text-xs">
+                  <span className="font-bold text-[#0F172A] dark:text-white">
+                    Đề cương tự soạn · Lớp 10
                   </span>
-                  <span className="text-[#5A677D] dark:text-slate-400 tabular-nums">
+                  <span className="text-[#475569] dark:text-slate-400 tabular-nums">
                     3 nhận định đã tách
                   </span>
                 </div>
@@ -308,11 +430,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             <Icon className={`w-4 h-4 shrink-0 ${meta.iconClass}`} />
                             {item.statusTag}
                           </span>
-                          <span className="text-[11px] text-[#5A677D] dark:text-slate-400 tabular-nums">
+                          <span className="text-[11px] text-[#475569] dark:text-slate-400 tabular-nums">
                             {item.orderLabel}
                           </span>
                         </div>
-                        <p className="text-sm text-[#172033] dark:text-white leading-[1.6]">
+                        <p className="text-sm text-[#0F172A] dark:text-white leading-[1.6]">
                           “{item.studentExcerpt}”
                         </p>
                       </button>
@@ -321,20 +443,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
               </div>
 
-              <div className="mt-5 pt-4 border-t border-[#E6ECF5] dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-[#5A677D] dark:text-slate-400">
+              <div className="mt-5 pt-4 border-t border-[#E2ECF4] dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-[#475569] dark:text-slate-400">
                 <span>Tài liệu của bạn được phân tích tương tự trong Workspace.</span>
                 <button
                   type="button"
                   onClick={() => onOpenAuth('login')}
-                  className="font-bold text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                  className="font-bold text-[#0284C7] dark:text-sky-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Thử với vở của bạn →
+                  Thử với tài liệu của bạn →
                 </button>
               </div>
             </div>
 
             {/* Right Zone: Concise Verification Card + "Xem thêm trích dẫn SGK" Toggle */}
-            <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#111B30] border border-[#E6ECF5] dark:border-slate-800 p-5 sm:p-7 flex flex-col justify-between">
+            <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#1C1B19] border border-[#E2ECF4] dark:border-slate-800 p-5 sm:p-7 flex flex-col justify-between">
               <div key={activeSpecimen.id} className="landing-fade-up space-y-4">
                   <div className={`rounded-2xl border p-4 ${activeMeta.resultHeaderBg}`}>
                     <div className="flex items-center gap-2">
@@ -343,26 +465,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         {activeSpecimen.label}
                       </span>
                     </div>
-                    <p className="mt-1.5 text-xs text-[#5A677D] dark:text-slate-300">
+                    <p className="mt-1.5 text-xs text-[#475569] dark:text-slate-300">
                       {activeSpecimen.source}
                     </p>
                   </div>
 
                   <div className="space-y-3.5 text-sm">
                     <div>
-                      <p className="text-xs font-semibold text-[#5A677D] dark:text-slate-400 mb-1">
+                      <p className="text-xs font-semibold text-[#475569] dark:text-slate-400 mb-1">
                         Kiến thức chuẩn cần nắm
                       </p>
-                      <p className="text-[#172033] dark:text-white leading-[1.6]">
+                      <p className="text-[#0F172A] dark:text-white leading-[1.6]">
                         {activeSpecimen.correctKnowledge}
                       </p>
                     </div>
 
-                    <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-900/70 border border-[#E6ECF5] dark:border-slate-800 p-4">
-                      <p className="text-xs font-bold text-[#172033] dark:text-white mb-1">
-                        Gợi ý chỉnh sửa trực tiếp vào vở
+                    <div className="rounded-2xl bg-[#F2F7FB] dark:bg-slate-900/70 border border-[#E2ECF4] dark:border-slate-800 p-4">
+                      <p className="text-xs font-bold text-[#0F172A] dark:text-white mb-1">
+                        Gợi ý chỉnh sửa trực tiếp vào đề cương
                       </p>
-                      <p className="text-xs sm:text-[13px] text-[#5A677D] dark:text-slate-300 leading-[1.6]">
+                      <p className="text-xs sm:text-[13px] text-[#475569] dark:text-slate-300 leading-[1.6]">
                         {activeSpecimen.actionTip}
                       </p>
                     </div>
@@ -374,7 +496,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       type="button"
                       aria-expanded={specimenDetailsExpanded}
                       onClick={() => setSpecimenDetailsExpanded((v) => !v)}
-                      className="inline-flex items-center gap-2 text-xs font-bold text-amber-700 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300 transition-colors cursor-pointer py-1.5"
+                      className="inline-flex items-center gap-2 text-xs font-bold text-[#0284C7] dark:text-sky-300 hover:text-[#0D9488] dark:hover:text-teal-300 transition-colors cursor-pointer py-1.5"
                     >
                       <span>
                         {specimenDetailsExpanded
@@ -390,18 +512,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                     {specimenDetailsExpanded && (
                       <div className="landing-fade-up">
-                        <div className="mt-2.5 rounded-2xl border border-[#E6ECF5] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60 p-4 space-y-2.5 text-xs text-[#5A677D] dark:text-slate-300 leading-[1.65]">
+                        <div className="mt-2.5 rounded-2xl border border-[#E2ECF4] dark:border-slate-800 bg-[#F2F7FB] dark:bg-slate-900/60 p-4 space-y-2.5 text-xs text-[#475569] dark:text-slate-300 leading-[1.65]">
                           <div>
-                            <span className="font-semibold text-[#172033] dark:text-white">
+                            <span className="font-semibold text-[#0F172A] dark:text-white">
                               Lý giải học thuật:{' '}
                             </span>
                             <span>{activeSpecimen.reason}</span>
                           </div>
-                          <div className="pt-2 border-t border-[#E6ECF5] dark:border-slate-800">
-                            <p className="font-semibold text-[#172033] dark:text-white mb-1">
+                          <div className="pt-2 border-t border-[#E2ECF4] dark:border-slate-800">
+                            <p className="font-semibold text-[#0F172A] dark:text-white mb-1">
                               {activeSpecimen.sourceBook}
                             </p>
-                            <p className="italic text-[#172033] dark:text-slate-100">
+                            <p className="italic text-[#0F172A] dark:text-slate-100">
                               {activeSpecimen.sourceExcerpt}
                             </p>
                             <p className="mt-1.5">{activeSpecimen.verificationRule}</p>
@@ -436,15 +558,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
            ===================================================================== */}
         <section
           id="faq"
-          className="scroll-mt-8 mx-auto max-w-4xl px-4 sm:px-8 py-14 sm:py-16 border-t border-[#E6ECF5] dark:border-slate-800/80"
+          className="scroll-mt-8 mx-auto max-w-4xl px-4 sm:px-8 py-14 sm:py-16 border-t border-[#E2ECF4] dark:border-slate-800/80"
         >
           <div className="text-center mb-8">
-            <p className="text-xs font-semibold tracking-wide text-amber-700 dark:text-amber-400">
+            <p className="text-xs font-semibold tracking-wide text-[#0284C7] dark:text-sky-300">
               Giải đáp nhanh
             </p>
             <h2
               style={{ fontFamily: 'var(--font-condensed)' }}
-              className="text-[clamp(1.9rem,3.6vw,2.75rem)] font-bold uppercase tracking-tight text-[#172033] dark:text-white mt-1"
+              className="text-[clamp(1.9rem,3.6vw,2.75rem)] font-bold uppercase tracking-tight text-[#0F172A] dark:text-white mt-1"
             >
               Câu hỏi thường gặp
             </h2>
@@ -459,9 +581,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   open={isOpen}
                   onToggle={(next) => setOpenFaqIndex(next ? idx : null)}
                   title={<span className="text-sm sm:text-base font-semibold">{item.q}</span>}
-                  className="rounded-2xl bg-white dark:bg-[#111B30] border border-[#E6ECF5] dark:border-slate-800"
-                  triggerClassName="min-h-[54px] px-5 sm:px-6 py-3.5 sm:py-4 hover:bg-[#F8FAFC] dark:hover:bg-white/5"
-                  contentClassName="px-5 sm:px-6 pb-4 sm:pb-5 text-sm text-[#5A677D] dark:text-slate-300 leading-[1.65] prose-measure border-t border-[#E6ECF5] dark:border-slate-800 pt-3"
+                  className="rounded-2xl bg-white dark:bg-[#1C1B19] border border-[#E2ECF4] dark:border-slate-800"
+                  triggerClassName="min-h-[54px] px-5 sm:px-6 py-3.5 sm:py-4 hover:bg-[#F2F7FB] dark:hover:bg-white/5"
+                  contentClassName="px-5 sm:px-6 pb-4 sm:pb-5 text-sm text-[#475569] dark:text-slate-300 leading-[1.65] prose-measure border-t border-[#E2ECF4] dark:border-slate-800 pt-3"
                 >
                   {item.a}
                 </SmoothAccordion>
@@ -479,7 +601,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Sẵn sàng kiểm chứng tài liệu của riêng bạn?
               </h3>
               <p className="mt-1.5 text-sm text-slate-300 leading-[1.6]">
-                Đăng nhập để dùng đầy đủ công cụ kiểm định chuẩn SGK, duyệt OCR vở viết tay, luyện đề 2025 và ôn tập ngắt quãng.
+                Đăng nhập để dùng đầy đủ công cụ đối chiếu nội dung với SGK, duyệt OCR bài tự làm viết tay, luyện đề 2025 và ôn tập ngắt quãng.
               </p>
             </div>
             <button
@@ -499,10 +621,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       {/* =====================================================================
           E. QUIET FOOTER WITH AUTHOR SIGNATURE
          ===================================================================== */}
-      <footer className="border-t border-[#E6ECF5] dark:border-slate-800 bg-white dark:bg-[#0C1424]">
-        <div className="mx-auto max-w-[1380px] px-4 sm:px-8 py-6 sm:py-8 flex flex-col md:flex-row items-center justify-between gap-5 text-xs text-[#5A677D] dark:text-slate-400">
+      <footer className="border-t border-[#E2ECF4] dark:border-slate-800 bg-white dark:bg-[#1C1B19]">
+        <div className="mx-auto max-w-[1380px] px-4 sm:px-8 py-6 sm:py-8 flex flex-col md:flex-row items-center justify-between gap-5 text-xs text-[#475569] dark:text-slate-400">
           <div className="space-y-1.5 text-center md:text-left">
-            <p className="font-semibold text-[#172033] dark:text-white">
+            <p className="font-semibold text-[#0F172A] dark:text-white">
               © {new Date().getFullYear()} {BRAND_CONFIG.name}. Nền tảng kiểm chứng học tập THPT.
             </p>
             <div className="flex items-center justify-center md:justify-start gap-3">
@@ -512,7 +634,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   e.preventDefault();
                   scrollToSection('top');
                 }}
-                className="hover:text-amber-700 dark:hover:text-white transition-colors"
+                className="hover:text-[#0284C7] dark:hover:text-white transition-colors"
               >
                 Trang chủ
               </a>
@@ -523,7 +645,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   e.preventDefault();
                   scrollToSection('specimen');
                 }}
-                className="hover:text-amber-700 dark:hover:text-white transition-colors"
+                className="hover:text-[#0284C7] dark:hover:text-white transition-colors"
               >
                 Kiểm chứng
               </a>
@@ -534,7 +656,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   e.preventDefault();
                   scrollToSection('workspace-preview');
                 }}
-                className="hover:text-amber-700 dark:hover:text-white transition-colors"
+                className="hover:text-[#0284C7] dark:hover:text-white transition-colors"
               >
                 Đề thi 2025
               </a>
@@ -547,7 +669,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       e.preventDefault();
                       scrollToSection('experience-stats');
                     }}
-                    className="hover:text-amber-700 dark:hover:text-white transition-colors"
+                    className="hover:text-[#0284C7] dark:hover:text-white transition-colors"
                   >
                     Trải nghiệm
                   </a>
@@ -560,7 +682,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   e.preventDefault();
                   scrollToSection('faq');
                 }}
-                className="hover:text-amber-700 dark:hover:text-white transition-colors"
+                className="hover:text-[#0284C7] dark:hover:text-white transition-colors"
               >
                 Hỏi đáp
               </a>
@@ -569,27 +691,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
           <div className="flex flex-wrap items-center gap-3">
             <ThemeToggle />
-            <div className="flex items-center gap-3.5 px-4 py-2 rounded-2xl bg-[#F8FAFC] dark:bg-slate-900/70 border border-[#E6ECF5] dark:border-slate-800">
+            <div className="flex items-center gap-3.5 px-4 py-2 rounded-2xl bg-[#F2F7FB] dark:bg-slate-900/70 border border-[#E2ECF4] dark:border-slate-800">
               <div className="text-right">
-                <p className="text-[11px] font-medium text-[#5A677D] dark:text-slate-400">
-                  Thiết kế &amp; Phát triển
+                <p className="text-[11px] font-medium text-[#475569] dark:text-slate-400">
+                  Tác giả hệ thống
                 </p>
-                <p className="text-xs font-bold text-[#172033] dark:text-white">
+                <p className="text-xs font-bold text-[#0F172A] dark:text-white">
                   {BRAND_CONFIG.authorName}
                 </p>
-              </div>
-              <div className="h-11 w-32 sm:w-36 overflow-hidden flex items-center justify-center rounded-xl bg-white dark:bg-slate-900/50">
-                <img
-                  src={BRAND_CONFIG.signatureImageUrl}
-                  alt={`Chữ ký ${BRAND_CONFIG.authorName}`}
-                  width={144}
-                  height={44}
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  data-no-privacy-blur="true"
-                  className="w-full h-full object-contain scale-[2.3] select-none pointer-events-none mix-blend-multiply dark:invert dark:mix-blend-screen"
-                />
               </div>
             </div>
           </div>

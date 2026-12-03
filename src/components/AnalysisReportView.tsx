@@ -22,9 +22,14 @@ import {
   buildVerificationSummaryReport,
   type VerificationSummaryReport,
 } from '../core/summaryReportBuilder';
-import { SUBJECT_LABELS, type AnalysisRecord, type FeedbackEntry } from '../core/types';
+import {
+  SUBJECT_LABELS,
+  type AnalysisRecord,
+  type FeedbackEntry,
+  type FlashcardItem,
+} from '../core/types';
 import { sanitizeExternalHttpUrl } from '../core/urlSecurity';
-import { authorizedFetch, parseApiResponse } from '../services/apiClient';
+import { authorizedFetch } from '../services/apiClient';
 import { saveFlashcard, submitFeedback } from '../services/firestoreService';
 import {
   exportSummaryAsDocx,
@@ -77,7 +82,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
   onStartNewUpload,
 }) => {
   const reportRef = useRef<HTMLDivElement>(null);
-  const { user, profile, systemStatus } = useAuth();
+  const { user, profile } = useAuth();
 
   // Confirmed Summary Report Export State (strictly null until user explicitly confirms)
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
@@ -290,8 +295,6 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
       ? 100
       : Math.min(96, 80 + Math.round((resolvedItemsCount / actionableQueue.length) * 16));
 
-  const aiEnabled = systemStatus ? systemStatus.enabled : true;
-
   const incorrectClaims = useMemo(
     () =>
       analysis.claims.filter(
@@ -321,37 +324,153 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
     return Math.max(partialClaims, missingCoverage);
   }, [analysis.claims, analysis.coverageItems]);
 
+  const accuracyPct = analysis.claims.length > 0 ? Math.round((correctClaimsCount / analysis.claims.length) * 100) : 0;
+  const coveragePct =
+    analysis.coverageItems.length > 0
+      ? Math.round((analysis.coverageItems.filter((i) => i.status === 'COVERED').length / analysis.coverageItems.length) * 100)
+      : null;
+
   const handleCreateFlashcards = async () => {
     if (!user || generatingCards) return;
     setGeneratingCards(true);
     setFlashcardNotice(null);
     try {
-      const res = await authorizedFetch('/api/ai/flashcards', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          subject: analysis.subject,
-          grade: analysis.grade,
-          textbookTitle: analysis.textbookTitle,
-          claims: analysis.claims,
-          coverageItems: analysis.coverageItems,
-          count: 6,
-        }),
+      const toSafeKey = (raw: string, fallbackIdx: number) =>
+        (raw || `item_${fallbackIdx}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+
+      const safeAnalysisKey = toSafeKey(analysis.analysisId, 0);
+      const now = new Date().toISOString();
+      const nextReviewAt = new Date(Date.now() + 86400000).toISOString();
+      const cards: FlashcardItem[] = [];
+
+      const prioritizedClaims = [...incorrectClaims].sort((a, b) => {
+        const rank = (status: typeof a.evaluationStatus) =>
+          status === 'INCORRECT' ? 0 : status === 'PARTIALLY_CORRECT' ? 1 : 2;
+        return rank(a.evaluationStatus) - rank(b.evaluationStatus);
       });
-      const data = await parseApiResponse<{ cards: any[] }>(res, 'Không tạo được Flashcard từ báo cáo.');
-      const cards = data.cards || [];
-      for (const card of cards) {
-        await saveFlashcard({
-          ...card,
+
+      for (let idx = 0; idx < prioritizedClaims.length && cards.length < 10; idx += 1) {
+        const claim = prioritizedClaims[idx];
+        const errorLabel =
+          claim.evaluationStatus === 'INCORRECT' ? 'Sai kiến thức' : 'Cần bổ sung';
+        const studentExcerpt = (
+          claim.sourceText ||
+          claim.normalizedMeaning ||
+          claim.concept ||
+          ''
+        ).trim();
+        const conceptHeading = claim.concept?.trim() ? `${claim.concept.trim()}\n` : '';
+        const front = `[${errorLabel}] ${conceptHeading}Câu/ý cần sửa: “${studentExcerpt}”`;
+
+        const primaryEv =
+          claim.evidences.find((ev) => ev.sourceType === 'textbook') || claim.evidences[0];
+        const standardKnowledge = (claim.correctKnowledge || claim.explanation || '').trim();
+        const fixHint = (claim.suggestedFix || claim.shortFix || '').trim();
+        const citationParts = [
+          primaryEv?.title || analysis.textbookTitle || SUBJECT_LABELS[analysis.subject],
+          primaryEv?.chapter || claim.chapter,
+          primaryEv?.lesson,
+          primaryEv?.pageNumber ? `Trang ${primaryEv.pageNumber}` : '',
+        ].filter(Boolean);
+        const sourceReference = citationParts.join(' · ');
+
+        const backLines = [
+          `Kiến thức chuẩn SGK: ${
+            standardKnowledge || fixHint || 'Đối chiếu lại khái niệm và điều kiện chuẩn trong SGK.'
+          }`,
+        ];
+        if (fixHint && fixHint !== standardKnowledge) {
+          backLines.push(`Gợi ý sửa: ${fixHint}`);
+        }
+        if (sourceReference) {
+          backLines.push(`Nguồn đối chiếu: ${sourceReference}`);
+        }
+
+        cards.push({
+          flashcardId: `err_${safeAnalysisKey}_${toSafeKey(claim.claimId, idx)}`,
           ownerUid: user.uid,
+          front,
+          back: backLines.join('\n\n'),
+          sourceReference: sourceReference || analysis.textbookTitle || 'SGK đối chiếu',
+          ...(typeof primaryEv?.pageNumber === 'number'
+            ? { sourcePage: primaryEv.pageNumber }
+            : {}),
+          subject: claim.subject || analysis.subject,
+          grade: analysis.grade,
+          chapter: claim.chapter || analysis.scope || 'Tổng hợp',
+          concept: claim.concept || 'Kiến thức cần khắc phục',
+          cardType: claim.evaluationStatus === 'INCORRECT' ? 'mistake_fix' : 'condition',
+          masteryStatus: 'Mới tạo',
+          reviewStage: 0,
+          nextReviewAt,
+          createdAt: now,
+          updatedAt: now,
         });
       }
+
+      if (cards.length < 10) {
+        const uncoveredItems = analysis.coverageItems.filter((item) => item.status !== 'COVERED');
+        for (let idx = 0; idx < uncoveredItems.length && cards.length < 10; idx += 1) {
+          const cov = uncoveredItems[idx];
+          const front = `[Cần bổ sung] ${cov.concept}\nÝ kiến thức còn thiếu trong bài làm (${
+            cov.chapter || analysis.scope || 'Chương trình SGK'
+          })`;
+
+          const citationParts = [
+            analysis.textbookTitle || SUBJECT_LABELS[analysis.subject],
+            cov.chapter,
+            cov.lesson,
+            cov.referencePage ? `Trang ${cov.referencePage}` : '',
+          ].filter(Boolean);
+          const sourceReference = citationParts.join(' · ');
+
+          const standardExcerpt = (cov.referenceExcerpt || '').trim();
+          const additionHint = (cov.suggestedAddition || '').trim();
+          const backLines = [
+            `Kiến thức chuẩn SGK: ${
+              standardExcerpt || additionHint || `Bổ sung đầy đủ nội dung về ${cov.concept}.`
+            }`,
+          ];
+          if (additionHint && additionHint !== standardExcerpt) {
+            backLines.push(`Gợi ý sửa / bổ sung: ${additionHint}`);
+          }
+          if (sourceReference) {
+            backLines.push(`Nguồn đối chiếu: ${sourceReference}`);
+          }
+
+          cards.push({
+            flashcardId: `err_${safeAnalysisKey}_cov_${toSafeKey(cov.itemId, idx)}`,
+            ownerUid: user.uid,
+            front,
+            back: backLines.join('\n\n'),
+            sourceReference: sourceReference || analysis.textbookTitle || 'SGK đối chiếu',
+            ...(typeof cov.referencePage === 'number' ? { sourcePage: cov.referencePage } : {}),
+            subject: analysis.subject,
+            grade: analysis.grade,
+            chapter: cov.chapter || analysis.scope || 'Tổng hợp',
+            concept: cov.concept || 'Kiến thức cần bổ sung',
+            cardType: 'concept',
+            masteryStatus: 'Mới tạo',
+            reviewStage: 0,
+            nextReviewAt,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
+      if (cards.length === 0) {
+        setFlashcardNotice('Bài làm này không có lỗi sai nào cần lưu vào Sổ tay Lỗi sai.');
+        return;
+      }
+
+      await Promise.all(cards.map((card) => saveFlashcard(card)));
       setFlashcardNotice(
-        `Đã tạo và lưu ${cards.length} thẻ Flashcard vào Ngân hàng luyện tập → Thẻ ghi nhớ.`
+        `Đã lưu ${cards.length} mục vào Sổ tay Lỗi sai (tức thì, không tốn AI).`
       );
     } catch (err) {
       setFlashcardNotice(
-        err instanceof Error ? err.message : 'Lỗi khi tạo Flashcard từ điểm yếu.'
+        err instanceof Error ? err.message : 'Lỗi khi lưu vào Sổ tay Lỗi sai.'
       );
     } finally {
       setGeneratingCards(false);
@@ -437,8 +556,8 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
       />
 
       {/* Header, Concrete Verification Breakdown & Workspace Switcher */}
-      <GlassSurface className="report-hero-block rounded-3xl p-4 sm:p-6 space-y-4 no-print">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="report-hero-block rounded-2xl border border-[#E2ECF4] dark:border-[#2A2926] bg-[#FCFDFE] dark:bg-[#141413] p-4 sm:p-5 space-y-4 no-print">
+        <div>
           <div>
             {onBack && (
               <button
@@ -459,96 +578,99 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
               {analysis.scope ? ` · Phạm vi: ${analysis.scope}` : ''}
             </p>
           </div>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => triggerPrintWithMode('fix_sheet')}
-              className="glass-control min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-              Phiếu sửa lỗi (In / PDF)
-            </button>
+        {/* Executive summary strip: score + coverage | verdict counters | primary actions */}
+        <div className="grid grid-cols-1 xl:grid-cols-[auto_1fr_auto] items-stretch gap-3 rounded-xl border border-[#E2ECF4] dark:border-[#2A2926] bg-white dark:bg-[#1C1B19] p-3">
+          <div className="flex items-center gap-5 px-2 xl:pr-5 xl:border-r border-[#E2ECF4] dark:border-[#2A2926]">
+            <div>
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Độ chính xác</p>
+              <p className="text-3xl font-bold font-mono tabular-nums leading-none mt-1 text-[#0284C7] dark:text-[#38BDF8]">
+                {accuracyPct}
+                <span className="text-base font-semibold">%</span>
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Bao phủ chương trình</p>
+              <p className="text-3xl font-bold font-mono tabular-nums leading-none mt-1 text-[#0D9488] dark:text-[#2DD4BF]">
+                {coveragePct === null ? '—' : coveragePct}
+                {coveragePct !== null && <span className="text-base font-semibold">%</span>}
+              </p>
+            </div>
+          </div>
 
+          <div className="grid grid-cols-3 gap-2" role="group" aria-label="Số nhận định theo nhóm">
+            <div className="rounded-lg border border-[#0D9488]/25 bg-[#0D9488]/[0.07] px-3 py-2 flex items-center gap-2.5 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-[#0D9488] dark:text-[#2DD4BF] shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-xl font-bold font-mono tabular-nums leading-none text-[#0D9488] dark:text-[#2DD4BF]">{correctClaimsCount}</p>
+                <p className="text-[11px] font-medium text-slate-700 dark:text-slate-300 mt-1 truncate">Đúng chuẩn</p>
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#D97706]/30 bg-[#D97706]/[0.07] px-3 py-2 flex items-center gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-[#D97706] dark:text-[#FBBF24] shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-xl font-bold font-mono tabular-nums leading-none text-[#B45309] dark:text-[#FBBF24]">{missingInfoCount}</p>
+                <p className="text-[11px] font-medium text-slate-700 dark:text-slate-300 mt-1 truncate">Cần bổ sung</p>
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#B91C1C]/25 bg-[#B91C1C]/[0.06] px-3 py-2 flex items-center gap-2.5 min-w-0">
+              <XCircle className="w-4 h-4 text-[#B91C1C] dark:text-[#F87171] shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-xl font-bold font-mono tabular-nums leading-none text-[#B91C1C] dark:text-[#F87171]">{errorClaimsCount}</p>
+                <p className="text-[11px] font-medium text-slate-700 dark:text-slate-300 mt-1 truncate">Sai kiến thức</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 xl:pl-5 xl:border-l border-[#E2ECF4] dark:border-[#2A2926]">
+            <WaterRippleButton size="md" onClick={() => onStartQuiz(analysis)}>
+              <HelpCircle className="w-3.5 h-3.5" />
+              Làm trắc nghiệm từ bài này
+            </WaterRippleButton>
             <button
               type="button"
               onClick={() => setSummaryModalOpen(true)}
-              className="glass-control min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#1746A2] dark:text-[#93C5FD] cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#0284C7]/40 bg-white dark:bg-[#1C1B19] text-xs font-semibold text-[#0284C7] dark:text-[#38BDF8] hover:bg-[#0284C7]/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7]"
             >
-              <FileCheck2 className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
-              {confirmedSummary ? 'Tải bản tổng kết' : 'Xuất bản tổng kết'}
+              <FileCheck2 className="w-3.5 h-3.5" aria-hidden="true" />
+              {confirmedSummary ? 'Tải báo cáo' : 'Xuất báo cáo'}
             </button>
-
-            <button
-              type="button"
-              disabled={generatingCards || !aiEnabled}
-              onClick={handleCreateFlashcards}
-              className="glass-control min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] disabled:opacity-50 cursor-pointer"
-            >
-              {generatingCards ? (
-                <CalmDots className="text-[#2563EB] dark:text-[#60A5FA]" />
-              ) : (
-                <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-              )}
-              Tạo Flashcard
-            </button>
-
-            <WaterRippleButton size="md" onClick={() => onStartQuiz(analysis)}>
-              <HelpCircle className="w-3.5 h-3.5" />
-              Luyện trắc nghiệm
-            </WaterRippleButton>
+            {onStartNewUpload && (
+              <button
+                type="button"
+                onClick={onStartNewUpload}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E2ECF4] dark:border-[#2A2926] bg-white dark:bg-[#1C1B19] text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] hover:bg-slate-50 dark:hover:bg-[#232220] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7]"
+              >
+                <BookCheck className="w-3.5 h-3.5 text-[#0D9488]" aria-hidden="true" />
+                Kiểm định tài liệu mới
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Concrete Verification Summary Strip (No Percentage Score) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-slate-200/80 dark:border-slate-700/80">
-          <div className="rounded-xl bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Tổng mệnh đề đối chiếu
-              </p>
-              <p className="text-base font-bold font-mono tabular-nums text-[#16243E] dark:text-[#E6EFFC]">
-                {analysis.claims.length}
-              </p>
-            </div>
-            <BookCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-          </div>
-
-          <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 px-3 py-2.5 flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
-                Đúng chuẩn SGK
-              </p>
-              <p className="text-base font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
-                {correctClaimsCount}
-              </p>
-            </div>
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          </div>
-
-          <div className="rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 px-3 py-2.5 flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
-                Cần bổ sung ĐK / Ý
-              </p>
-              <p className="text-base font-bold font-mono tabular-nums text-amber-700 dark:text-amber-300">
-                {missingInfoCount}
-              </p>
-            </div>
-            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-          </div>
-
-          <div className="rounded-xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/60 px-3 py-2.5 flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-medium text-rose-800 dark:text-rose-300">
-                Sai kiến thức / CT
-              </p>
-              <p className="text-base font-bold font-mono tabular-nums text-rose-700 dark:text-rose-300">
-                {errorClaimsCount}
-              </p>
-            </div>
-            <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => triggerPrintWithMode('fix_sheet')}
+            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-[#F0F9FF] hover:bg-[#E0F2FE] dark:bg-sky-950/40 dark:hover:bg-sky-900/50 border border-[#BAE6FD] dark:border-sky-800 text-[#0369A1] dark:text-sky-300 shadow-xs transition-colors cursor-pointer"
+          >
+            <Printer className="w-4 h-4 text-[#0369A1] dark:text-sky-300" aria-hidden="true" />
+            Phiếu sửa lỗi (In / PDF)
+          </button>
+          <button
+            type="button"
+            disabled={generatingCards}
+            onClick={handleCreateFlashcards}
+            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-[#0D9488] hover:bg-[#0F766E] text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {generatingCards ? (
+              <CalmDots className="text-white" />
+            ) : (
+              <Layers className="w-4 h-4 text-white" aria-hidden="true" />
+            )}
+            Lưu vào Sổ tay Lỗi sai
+          </button>
         </div>
 
         {/* Workspace Section Switcher for Focused Verification */}
@@ -598,7 +720,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
                 onClick={onOpenFlashcards}
                 className="font-semibold underline cursor-pointer"
               >
-                Mở Ngân hàng Flashcard →
+                Mở Sổ tay Lỗi sai →
               </button>
             )}
           </div>
@@ -609,7 +731,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
             {feedbackResult}
           </div>
         )}
-      </GlassSurface>
+      </div>
 
       {/* Printable Sheet (Error Fix Sheet OR Confirmed Full Summary Report) */}
       {printSheetMode === 'full_summary' && confirmedSummary ? (
@@ -727,17 +849,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
             <span>
               Người xuất: {confirmedSummary.generatedByName} · Xác thực bởi StudyCheck AI
             </span>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold">Tác giả hệ thống: Tuấn Khang</span>
-              <div className="h-10 w-28 overflow-hidden flex items-center justify-center">
-                <img
-                  src="/assets/aistudio/taoanhdep_chu_ky_35965_c16c11c6.png"
-                  alt="Chữ ký Tuấn Khang"
-                  data-no-privacy-blur="true"
-                  className="w-full h-full object-contain scale-[2.3] mix-blend-multiply"
-                />
-              </div>
-            </div>
+            <span className="font-semibold">Tác giả hệ thống: Tuấn Khang</span>
           </div>
         </div>
       ) : (
@@ -791,17 +903,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
 
           <div className="pt-4 border-t border-slate-200 flex items-center justify-between text-xs">
             <span>Xác thực bởi hệ thống StudyCheck AI</span>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold">Tác giả hệ thống: Tuấn Khang</span>
-              <div className="h-10 w-28 overflow-hidden flex items-center justify-center">
-                <img
-                  src="/assets/aistudio/taoanhdep_chu_ky_35965_c16c11c6.png"
-                  alt="Chữ ký Tuấn Khang"
-                  data-no-privacy-blur="true"
-                  className="w-full h-full object-contain scale-[2.3] mix-blend-multiply"
-                />
-              </div>
-            </div>
+            <span className="font-semibold">Tác giả hệ thống: Tuấn Khang</span>
           </div>
         </div>
       )}

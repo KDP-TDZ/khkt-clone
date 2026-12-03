@@ -94,15 +94,19 @@ import {
   isLegacyFreeProvidersEnabled,
 } from './bearApiProvider.js';
 import { clampAdaptiveThresholdChars } from '../core/adaptiveApiPlan.js';
+import { computeLeaderboardUpdate, gradeExamSubmission } from '../core/examScoring.js';
 import {
   SUBJECT_LABELS,
   type AiTaskType,
+  type ExamAttempt,
   type ExamBlueprint,
   type ExamDocument,
   type ExamQuestion,
+  type ExamQuestionAnswer,
   type ExamType,
   type ExtractedPage,
   type GradeLevel,
+  type LeaderboardEntry,
   type QuizDifficulty,
   type QuizScope,
   type ReferenceChunk,
@@ -118,7 +122,6 @@ import {
 import { repairUtf8Mojibake } from '../core/textEncoding.js';
 import { isAllowedCorsOrigin, isValidFirestoreDocId } from '../core/urlSecurity.js';
 import {
-  attachExperienceRatingsSseClient,
   getExperienceRatingConfig,
   getStoredExperienceRating,
   listStoredExperienceRatings,
@@ -163,8 +166,8 @@ const upload = multer({
   storage: multer.memoryStorage(),
   defParamCharset: 'utf8',
   limits: {
-    fileSize: 25 * 1024 * 1024,
-    files: 25,
+    fileSize: 12 * 1024 * 1024,
+    files: 12,
   },
 });
 
@@ -441,8 +444,8 @@ export function createApiApp(): express.Express {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
     res.setHeader(
-      'Content-Security-Policy-Report-Only',
-      "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'self' https://*.firebaseapp.com https://apis.google.com https://accounts.google.com; script-src 'self' 'unsafe-inline' https://apis.google.com https://*.firebaseapp.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com"
+      'Content-Security-Policy',
+      "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src 'self' https://*.firebaseapp.com https://apis.google.com https://accounts.google.com; script-src 'self' 'unsafe-inline' https://apis.google.com https://*.firebaseapp.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com"
     );
     const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
     if (req.secure || forwardedProto === 'https' || process.env.NODE_ENV === 'production') {
@@ -725,6 +728,16 @@ export function createApiApp(): express.Express {
         );
         pages.push(...extractedImgs);
       };
+
+      const uploadedImageCount = uploadedFiles.filter(
+        (f) => f.mimetype !== 'application/pdf' && !f.mimetype.includes('wordprocessingml')
+      ).length;
+      if (uploadedImageCount + pageOffset > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
+        res.status(400).json({
+          error: `Tài liệu có ${uploadedImageCount + pageOffset} trang ảnh, vượt quá giới hạn ${guard.config.rateLimitConfig.maximumPagesPerAnalysis} trang cho mỗi lần phân tích.`,
+        });
+        return;
+      }
 
       for (const file of uploadedFiles) {
         if (file.mimetype === 'application/pdf') {
@@ -1215,6 +1228,17 @@ export function createApiApp(): express.Express {
       coverageItems: Parameters<typeof FlashcardGenerationService.generateFromAnalysis>[0]['coverageItems'];
       count?: number;
     };
+    const safeClaims = Array.isArray(claims) ? claims : [];
+    const safeCoverageItems = Array.isArray(coverageItems) ? coverageItems : [];
+    if (safeClaims.length > 40 || safeCoverageItems.length > 40) {
+      res.status(400).json({
+        error: 'Số lượng nhận định hoặc mục bao phủ vượt quá giới hạn cho phép (tối đa 40).',
+      });
+      return;
+    }
+    const rawCount = typeof count === 'number' && Number.isFinite(count) ? Math.floor(count) : 6;
+    const safeCount = Math.min(12, Math.max(1, rawCount));
+
     const tokens: TokenTelemetry = { promptTokens: 0, candidateTokens: 0, totalTokens: 0 };
     let guardPassed = false;
 
@@ -1236,9 +1260,9 @@ export function createApiApp(): express.Express {
         subject: subject || 'khac',
         grade: grade || '10',
         textbookTitle: textbookTitle || 'SGK chuẩn',
-        claims: claims || [],
-        coverageItems: coverageItems || [],
-        count: count || 6,
+        claims: safeClaims,
+        coverageItems: safeCoverageItems,
+        count: safeCount,
         tokensOut: tokens,
         config: guard.config,
         idToken: user.idToken,
@@ -2802,18 +2826,6 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.get('/api/experience-ratings/stream', (req, res) => {
-    const cleanup = attachExperienceRatingsSseClient(res);
-    if (!cleanup) {
-      res.status(503).json({
-        code: 'SSE_CAPACITY_REACHED',
-        error: 'Luồng cập nhật trực tiếp đang đầy. Vui lòng thử lại sau ít giây.',
-      });
-      return;
-    }
-    req.on('close', cleanup);
-  });
-
   app.get('/api/experience-ratings/:ratingId', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const ratingId = String(req.params.ratingId || '').trim();
@@ -2852,6 +2864,199 @@ export function createApiApp(): express.Express {
     }
 
     res.status(201).json({ rating: result.record });
+  });
+
+  // ===========================================================================
+  // Server-side Exam Grading & Leaderboard Sync
+  // ===========================================================================
+  app.post('/api/exams/:examId/submit', requireAuth, async (req, res) => {
+    try {
+      const user = req.authUser!;
+      const examId = String(req.params.examId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{3,120}$/.test(examId)) {
+        res.status(400).json({
+          code: 'INVALID_EXAM_ID',
+          error: 'Mã đề thi không hợp lệ.',
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        answers?: unknown;
+        durationSpentSeconds?: unknown;
+        displayName?: unknown;
+        grade?: unknown;
+      };
+
+      if (!Array.isArray(body.answers) || body.answers.length > 120) {
+        res.status(400).json({
+          code: 'INVALID_ANSWERS',
+          error: 'Danh sách câu trả lời không hợp lệ (tối đa 120 câu).',
+        });
+        return;
+      }
+
+      const rawDuration = Number(body.durationSpentSeconds);
+      if (!Number.isFinite(rawDuration) || rawDuration < 1) {
+        res.status(400).json({
+          code: 'INVALID_DURATION',
+          error: 'Thời gian làm bài không hợp lệ.',
+        });
+        return;
+      }
+      const durationSpentSeconds = Math.min(24 * 60 * 60, Math.round(rawDuration));
+
+      const answers: ExamQuestionAnswer[] = body.answers
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => {
+          const questionId = typeof item.questionId === 'string' ? item.questionId.trim().slice(0, 120) : '';
+          const clean: ExamQuestionAnswer = { questionId };
+          if (
+            item.selectedOption === 'A' ||
+            item.selectedOption === 'B' ||
+            item.selectedOption === 'C' ||
+            item.selectedOption === 'D'
+          ) {
+            clean.selectedOption = item.selectedOption;
+          }
+          if (
+            item.trueFalseChoices &&
+            typeof item.trueFalseChoices === 'object' &&
+            !Array.isArray(item.trueFalseChoices)
+          ) {
+            const tf: Record<string, boolean> = {};
+            for (const [k, v] of Object.entries(item.trueFalseChoices as Record<string, unknown>)) {
+              if (typeof v === 'boolean' && k.length <= 16) {
+                tf[k] = v;
+              }
+            }
+            if (Object.keys(tf).length > 0) {
+              clean.trueFalseChoices = tf;
+            }
+          }
+          if (typeof item.shortAnswerText === 'string') {
+            clean.shortAnswerText = item.shortAnswerText.slice(0, 500);
+          }
+          return clean;
+        })
+        .filter((a) => a.questionId.length > 0);
+
+      let exam: ExamDocument | null = null;
+      try {
+        exam = await firestoreRestGet<ExamDocument>(`exams/${examId}`, user.idToken);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('(403)')) {
+          res.status(403).json({
+            code: 'EXAM_FORBIDDEN',
+            error: 'Bạn không có quyền truy cập đề thi này.',
+          });
+          return;
+        }
+        throw err;
+      }
+
+      if (!exam || !Array.isArray(exam.questions) || exam.questions.length === 0) {
+        res.status(404).json({
+          code: 'EXAM_NOT_FOUND',
+          error: 'Không tìm thấy đề thi.',
+        });
+        return;
+      }
+
+      if (!exam.published && !user.isSuperAdmin) {
+        res.status(403).json({
+          code: 'EXAM_NOT_PUBLISHED',
+          error: 'Đề thi chưa được phát hành.',
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const graded = gradeExamSubmission(exam, answers);
+
+      let existingLb: LeaderboardEntry | null = null;
+      try {
+        existingLb = await firestoreRestGet<LeaderboardEntry>(`leaderboard/${user.uid}`, user.idToken);
+      } catch {
+        existingLb = null;
+      }
+
+      const requestedGrade =
+        body.grade === '10' || body.grade === '11' || body.grade === '12'
+          ? (body.grade as GradeLevel)
+          : exam.grade;
+      const rawDisplayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+      const displayName = (
+        rawDisplayName ||
+        existingLb?.displayName ||
+        (typeof user.decoded?.name === 'string' ? user.decoded.name.trim() : '') ||
+        user.email.split('@')[0] ||
+        'Học sinh'
+      ).slice(0, 100);
+
+      const resolvedExamId = exam.examId || examId;
+      const lbUpdate = computeLeaderboardUpdate({
+        existing: existingLb,
+        uid: user.uid,
+        displayName,
+        grade: requestedGrade,
+        examId: resolvedExamId,
+        earnedScore: graded.earnedScore,
+        maxScore: graded.maxScore,
+        nowIso,
+      });
+
+      const safeUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 36);
+      const safeExam = resolvedExamId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+      const randSuffix = crypto.randomBytes(4).toString('hex');
+      const attemptId = `ea_${safeUid}_${safeExam}_${Date.now()}_${randSuffix}`.slice(0, 120);
+
+      const attempt: ExamAttempt = {
+        attemptId,
+        examId: resolvedExamId,
+        examTitle: exam.title,
+        uid: user.uid,
+        displayName,
+        grade: requestedGrade,
+        subject: exam.subject,
+        examType: exam.examType,
+        answers,
+        earnedScore: graded.earnedScore,
+        maxScore: graded.maxScore,
+        percentScore: graded.percentScore,
+        leaderboardPointsAwarded: lbUpdate.pointsDelta,
+        durationSpentSeconds,
+        breakdown: graded.breakdown,
+        submittedAt: nowIso,
+      };
+
+      await Promise.all([
+        firestoreRestSet(
+          `examAttempts/${attemptId}`,
+          attempt as unknown as Record<string, unknown>,
+          user.idToken
+        ),
+        firestoreRestSet(
+          `leaderboard/${user.uid}`,
+          lbUpdate.nextEntry as unknown as Record<string, unknown>,
+          user.idToken
+        ),
+      ]);
+
+      res.json({
+        attempt,
+        pointsDelta: lbUpdate.pointsDelta,
+        examPoints: lbUpdate.examPoints,
+        leaderboardEntry: lbUpdate.nextEntry,
+      });
+    } catch (err) {
+      console.error('Exam submit error:', err);
+      res.status(500).json({
+        code: 'EXAM_SUBMIT_FAILED',
+        error: err instanceof Error ? err.message : 'Không thể chấm bài và lưu kết quả thi.',
+      });
+    }
   });
 
   // Return clean 404 JSON for unknown /api/* paths instead of falling through to SPA HTML

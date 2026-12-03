@@ -361,13 +361,28 @@ function getEnvFallbackCloudflareCredentials(): { accountId: string; apiToken: s
   return { accountId, apiToken };
 }
 
+const MISSING_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
+const lastMissingCheckAt: Record<'mistral' | 'groq' | 'cloudflare', number> = {
+  mistral: 0,
+  groq: 0,
+  cloudflare: 0,
+};
+
 async function hydrateMistralSecretFromFirestore(idToken: string): Promise<void> {
   if (cachedMistralKey) return;
+  if (Date.now() - lastMissingCheckAt.mistral < MISSING_KEY_CACHE_TTL_MS) return;
   try {
     const doc = await firestoreRestGet<StoredEncryptedSecret>(FIRESTORE_MISTRAL_DOC, idToken);
-    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) return;
+    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) {
+      lastMissingCheckAt.mistral = Date.now();
+      return;
+    }
     const rawKey = decryptSecretPayload(doc);
-    if (!rawKey) return;
+    if (!rawKey) {
+      lastMissingCheckAt.mistral = Date.now();
+      return;
+    }
+    lastMissingCheckAt.mistral = 0;
     cachedMistralKey = {
       rawKey,
       maskedKey: doc.maskedIdentifier || maskApiKey(rawKey),
@@ -380,17 +395,26 @@ async function hydrateMistralSecretFromFirestore(idToken: string): Promise<void>
     };
     writeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE, doc);
   } catch {
+    lastMissingCheckAt.mistral = Date.now();
     // Ignore if doc does not exist yet or key seed rotated
   }
 }
 
 async function hydrateGroqSecretFromFirestore(idToken: string): Promise<void> {
   if (cachedGroqKey) return;
+  if (Date.now() - lastMissingCheckAt.groq < MISSING_KEY_CACHE_TTL_MS) return;
   try {
     const doc = await firestoreRestGet<StoredEncryptedSecret>(FIRESTORE_GROQ_DOC, idToken);
-    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) return;
+    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) {
+      lastMissingCheckAt.groq = Date.now();
+      return;
+    }
     const rawKey = decryptSecretPayload(doc);
-    if (!rawKey) return;
+    if (!rawKey) {
+      lastMissingCheckAt.groq = Date.now();
+      return;
+    }
+    lastMissingCheckAt.groq = 0;
     cachedGroqKey = {
       rawKey,
       maskedKey: doc.maskedIdentifier || maskApiKey(rawKey),
@@ -403,20 +427,30 @@ async function hydrateGroqSecretFromFirestore(idToken: string): Promise<void> {
     };
     writeEncryptedSecretFiles(GROQ_ENCRYPTED_KEY_FILE, TMP_GROQ_ENCRYPTED_KEY_FILE, doc);
   } catch {
+    lastMissingCheckAt.groq = Date.now();
     // Ignore if doc does not exist yet
   }
 }
 
 async function hydrateCloudflareSecretFromFirestore(idToken: string): Promise<void> {
   if (cachedCloudflareCreds) return;
+  if (Date.now() - lastMissingCheckAt.cloudflare < MISSING_KEY_CACHE_TTL_MS) return;
   try {
     const doc = await firestoreRestGet<StoredEncryptedSecret>(FIRESTORE_CF_DOC, idToken);
-    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) return;
+    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) {
+      lastMissingCheckAt.cloudflare = Date.now();
+      return;
+    }
     const parsed = parseStoredCloudflareDoc(doc);
-    if (!parsed) return;
+    if (!parsed) {
+      lastMissingCheckAt.cloudflare = Date.now();
+      return;
+    }
+    lastMissingCheckAt.cloudflare = 0;
     cachedCloudflareCreds = parsed;
     writeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE, doc);
   } catch {
+    lastMissingCheckAt.cloudflare = Date.now();
     // Ignore if doc does not exist yet
   }
 }
@@ -617,6 +651,7 @@ export async function setMistralApiKey(params: {
     lastTestMessage: '',
   };
 
+  lastMissingCheckAt.mistral = 0;
   cachedMistralKey = {
     rawKey: trimmed,
     maskedKey: maskedIdentifier,
@@ -677,6 +712,7 @@ export async function clearMistralApiKey(params: {
 }): Promise<{ ok: true; status: SingleApiKeyStatus }> {
   const { actorUid, actorEmail, idToken } = params;
   cachedMistralKey = null;
+  lastMissingCheckAt.mistral = 0;
   removeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE);
 
   try {
@@ -734,6 +770,7 @@ export async function setGroqApiKey(params: {
     lastTestMessage: '',
   };
 
+  lastMissingCheckAt.groq = 0;
   cachedGroqKey = {
     rawKey: trimmed,
     maskedKey: maskedIdentifier,
@@ -794,6 +831,7 @@ export async function clearGroqApiKey(params: {
 }): Promise<{ ok: true; status: SingleApiKeyStatus }> {
   const { actorUid, actorEmail, idToken } = params;
   cachedGroqKey = null;
+  lastMissingCheckAt.groq = 0;
   removeEncryptedSecretFiles(GROQ_ENCRYPTED_KEY_FILE, TMP_GROQ_ENCRYPTED_KEY_FILE);
 
   try {
@@ -862,6 +900,7 @@ export async function setCloudflareCredentials(params: {
     lastTestMessage: '',
   };
 
+  lastMissingCheckAt.cloudflare = 0;
   cachedCloudflareCreds = {
     accountId: cleanAccountId,
     apiToken: cleanToken,
@@ -925,6 +964,7 @@ export async function clearCloudflareCredentials(params: {
 }): Promise<{ ok: true; status: CloudflareKeyStatus }> {
   const { actorUid, actorEmail, idToken } = params;
   cachedCloudflareCreds = null;
+  lastMissingCheckAt.cloudflare = 0;
   removeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE);
 
   try {

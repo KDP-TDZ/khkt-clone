@@ -483,7 +483,7 @@ export const PracticeBankView: React.FC<PracticeBankViewProps> = ({
               icon: Play,
               disabled: items.length === 0,
             },
-            { id: 'flashcards', label: `Thẻ Flashcard (${flashcards.length})`, icon: Layers },
+            { id: 'flashcards', label: `Sổ tay Lỗi sai (${flashcards.length})`, icon: Layers },
           ]}
         />
       </div>
@@ -864,38 +864,51 @@ export const PracticeBankView: React.FC<PracticeBankViewProps> = ({
         </div>
       )}
 
-      {/* SUBTAB 3: Flashcards Study Deck */}
+      {/* SUBTAB 3: Error Notebook & Spaced Repetition Deck */}
       {subTab === 'flashcards' && (
         <div className="space-y-5">
-          <GlassSurface className="rounded-3xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="glass-segment inline-flex flex-wrap items-center gap-1.5 rounded-xl p-1">
-              {(['all', 'Mới tạo', 'Đang ôn', 'Đã nhớ'] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => {
-                    setFlashcardFilter(f);
-                    setActiveCardIndex(0);
-                    setCardFlipped(false);
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
-                    flashcardFilter === f
-                      ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-sm'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-white/60 dark:hover:bg-slate-800/60'
-                  }`}
-                >
-                  {f === 'all' ? 'Tất cả thẻ' : f}
-                </button>
-              ))}
+          <GlassSurface className="rounded-3xl p-4 sm:p-5 space-y-3.5">
+            <div>
+              <h2 className="font-display text-base sm:text-lg font-bold text-[#16243E] dark:text-[#E6EFFC]">
+                Sổ tay Lỗi sai & Ôn tập ngắt quãng
+              </h2>
+              <p className="text-xs text-[#475B78] dark:text-[#B4C7E2] mt-0.5 leading-relaxed">
+                Mặt trước hiển thị <strong>lỗi sai hoặc ý thiếu từng gặp</strong> trong bài làm để bạn tự
+                nhớ lại cách sửa; lật mặt sau để đối chiếu <strong>kiến thức chuẩn SGK</strong> và đánh giá
+                mức độ ghi nhớ theo lịch 1 / 3 / 7 ngày.
+              </p>
             </div>
 
-            <WaterRippleButton
-              size="sm"
-              onClick={() => setShowNewCardForm((v) => !v)}
-            >
-              <Plus className="w-4 h-4" />
-              Tạo thẻ thủ công
-            </WaterRippleButton>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="glass-segment inline-flex flex-wrap items-center gap-1.5 rounded-xl p-1">
+                {(['all', 'Mới tạo', 'Đang ôn', 'Đã nhớ'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => {
+                      setFlashcardFilter(f);
+                      setActiveCardIndex(0);
+                      setCardFlipped(false);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
+                      flashcardFilter === f
+                        ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-sm'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-white/60 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    {f === 'all' ? 'Tất cả mục' : f}
+                  </button>
+                ))}
+              </div>
+
+              <WaterRippleButton
+                size="sm"
+                onClick={() => setShowNewCardForm((v) => !v)}
+              >
+                <Plus className="w-4 h-4" />
+                Ghi chú lỗi thủ công
+              </WaterRippleButton>
+            </div>
           </GlassSurface>
 
           {showNewCardForm && (
@@ -1000,8 +1013,8 @@ export const PracticeBankView: React.FC<PracticeBankViewProps> = ({
                   <div ref={cardInnerRef} className="flashcard-inner grid grid-cols-1">
                     {/* Front Face */}
                     <div className="flashcard-face col-start-1 row-start-1 min-h-[210px] sm:min-h-[240px] document-paper rounded-2xl p-5 sm:p-8 text-center flex flex-col items-center justify-center gap-3 group-hover:border-sky-400 transition-colors">
-                      <span className="text-[11px] font-mono font-semibold text-sky-700 dark:text-sky-400">
-                        Mặt trước · Chạm để lật thẻ
+                      <span className="text-[11px] font-mono font-semibold text-rose-700 dark:text-rose-400">
+                        Mặt trước · Lỗi từng gặp / Nội dung cần sửa (Chạm để lật)
                       </span>
                       <div className="text-base sm:text-lg font-semibold text-[#16243E] dark:text-[#E6EFFC] max-w-2xl leading-[1.6] whitespace-pre-wrap">
                         <MathText text={currentCard.front} />
@@ -1015,7 +1028,7 @@ export const PracticeBankView: React.FC<PracticeBankViewProps> = ({
                     {/* Back Face */}
                     <div className="flashcard-face flashcard-back col-start-1 row-start-1 min-h-[210px] sm:min-h-[240px] document-paper rounded-2xl p-5 sm:p-8 text-center flex flex-col items-center justify-center gap-3 border-sky-300/90 dark:border-sky-700/80">
                       <span className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                        Mặt sau · Giải thích chuẩn
+                        Mặt sau · Kiến thức chuẩn SGK & Gợi ý sửa
                       </span>
                       <div className="text-sm sm:text-base font-medium text-[#16243E] dark:text-[#E6EFFC] max-w-2xl leading-[1.6] whitespace-pre-wrap">
                         <MathText text={currentCard.back} />
@@ -1055,8 +1068,8 @@ export const PracticeBankView: React.FC<PracticeBankViewProps> = ({
             </GlassSurface>
           ) : (
             <GlassSurface className="rounded-3xl p-8 text-center text-sm text-slate-600 dark:text-slate-300">
-              Chưa có thẻ Flashcard nào. Bạn có thể tạo tự động từ nút “Tạo Flashcard từ điểm yếu”
-              trong Báo cáo phân tích hoặc bấm “Tạo thẻ thủ công” ở trên.
+              Chưa có mục nào trong Sổ tay Lỗi sai. Bạn có thể lưu tức thì từ nút “Lưu vào Sổ tay Lỗi sai”
+              trong Báo cáo kiểm định (0 tốn AI) hoặc bấm “Ghi chú lỗi thủ công” ở trên.
             </GlassSurface>
           )}
         </div>

@@ -66,7 +66,7 @@ const INLINE_MARK_STYLES: Record<
     label: 'Sai kiến thức / Công thức',
     text: 'text-rose-700 dark:text-rose-400',
     noteActive:
-      'border-rose-300 dark:border-rose-700 bg-rose-50/75 dark:bg-rose-950/35 ring-2 ring-rose-200/80 dark:ring-rose-800/70',
+      'border-rose-200 dark:border-rose-800 border-l-[#B91C1C] bg-[#B91C1C]/[0.05] dark:bg-rose-950/35 shadow-sm',
   },
   orange: {
     mark: 'bg-amber-100 dark:bg-amber-950/70 text-amber-950 dark:text-amber-100 font-medium underline decoration-amber-500 decoration-dashed decoration-[2.5px] underline-offset-4 hover:bg-amber-200/85 dark:hover:bg-amber-900/70',
@@ -75,7 +75,7 @@ const INLINE_MARK_STYLES: Record<
     label: 'Thiếu thông tin / Điều kiện',
     text: 'text-amber-700 dark:text-amber-400',
     noteActive:
-      'border-amber-300 dark:border-amber-700 bg-amber-50/75 dark:bg-amber-950/35 ring-2 ring-amber-200/80 dark:ring-amber-800/70',
+      'border-amber-200 dark:border-amber-800 border-l-[#D97706] bg-[#D97706]/[0.06] dark:bg-amber-950/35 shadow-sm',
   },
   yellow: {
     mark: 'bg-yellow-100/85 dark:bg-yellow-950/60 text-yellow-950 dark:text-yellow-100 underline decoration-yellow-500 decoration-dotted decoration-2 underline-offset-4 hover:bg-yellow-200/80 dark:hover:bg-yellow-900/60',
@@ -84,7 +84,7 @@ const INLINE_MARK_STYLES: Record<
     label: 'Chưa xác định / OCR chưa rõ',
     text: 'text-yellow-700 dark:text-yellow-400',
     noteActive:
-      'border-yellow-300 dark:border-yellow-700 bg-yellow-50/75 dark:bg-yellow-950/35 ring-2 ring-yellow-200/80 dark:ring-yellow-800/70',
+      'border-yellow-200 dark:border-yellow-800 border-l-yellow-500 bg-yellow-50/75 dark:bg-yellow-950/35 shadow-sm',
   },
   green: {
     mark: 'bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-950 dark:text-emerald-100 underline decoration-emerald-500/70 decoration-1 underline-offset-4 hover:bg-emerald-100/85 dark:hover:bg-emerald-900/55',
@@ -93,7 +93,7 @@ const INLINE_MARK_STYLES: Record<
     label: 'Đúng có dẫn chứng',
     text: 'text-emerald-700 dark:text-emerald-400',
     noteActive:
-      'border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/30 ring-2 ring-emerald-200/80 dark:ring-emerald-800/70',
+      'border-emerald-200 dark:border-emerald-800 border-l-[#0D9488] bg-[#0D9488]/[0.06] dark:bg-emerald-950/30 shadow-sm',
   },
 };
 
@@ -571,8 +571,8 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
       } space-y-4`}
     >
       {/* Clean Single-Row Toolbar */}
-      <div className="glass-surface rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="rounded-xl border border-[#E2ECF4] dark:border-[#2A2926] bg-white dark:bg-[#1C1B19] px-3 py-1.5 flex flex-nowrap items-center justify-between gap-2 overflow-x-auto">
+        <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
           <button
             type="button"
             disabled={pageIndex === 0}
@@ -601,7 +601,7 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
               <button
                 type="button"
                 onClick={() => setShowOriginalMedia((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   showOriginalMedia
                     ? 'bg-sky-600 text-white shadow-sm'
                     : 'glass-control text-slate-700 dark:text-slate-200'
@@ -638,18 +638,18 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowAnnotations((v) => !v)}
-            className="glass-control inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+            className="glass-control inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
           >
             {showAnnotations ? (
               <Eye className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
             ) : (
               <EyeOff className="w-3.5 h-3.5" />
             )}
-            {showAnnotations ? 'Ẩn gạch chân' : 'Hiện gạch chân'}
+            {showAnnotations ? 'Ẩn ghi chú' : 'Hiện ghi chú'}
           </button>
 
           <div className="glass-segment hidden lg:inline-flex rounded-lg p-0.5 text-xs">
@@ -739,7 +739,7 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
               viewMode === 'original' ? 'lg:col-span-12' : 'lg:col-span-7'
             } ${
               mobileTab === 'student' ? 'block' : 'hidden lg:block'
-            } bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 sm:p-7 shadow-sm`}
+            } bg-white dark:bg-[#1C1B19] border border-[#E2ECF4] dark:border-[#2A2926] rounded-2xl p-5 sm:p-7 shadow-sm`}
           >
             {/* Clean Unboxed Document Header */}
             <div className="flex flex-wrap items-baseline justify-between gap-2 pb-3.5 mb-5 border-b border-slate-200/80 dark:border-slate-800 text-xs">
@@ -793,7 +793,9 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
                       src={resolvedPageImageUrl}
                       alt={`Ảnh bài làm trang ${currentPageNumber}`}
                       referrerPolicy="no-referrer"
-                      style={{ width: `${Math.round(zoom * 100)}%` }}
+                      decoding="async"
+                      loading="lazy"
+                      style={{ width: `${Math.round(zoom * 100)}%`, aspectRatio: '210 / 297', objectFit: 'contain' }}
                       className="rounded-lg bg-white max-w-full h-auto"
                     />
                   ) : null}
@@ -1098,10 +1100,10 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
                       ref={(el) => {
                         noteCardRefs.current[claim.claimId] = el;
                       }}
-                      className={`rounded-xl border p-3.5 transition-all duration-150 ${
+                      className={`rounded-xl border border-l-4 p-3.5 transition-colors duration-150 ${
                         isSelected
                           ? style.noteActive
-                          : 'border-slate-200/85 dark:border-slate-800 bg-slate-50/55 dark:bg-slate-900/60 hover:border-slate-300 dark:hover:border-slate-700'
+                          : 'border-[#E2ECF4] dark:border-[#2A2926] border-l-[#E2ECF4] dark:border-l-[#3A3834] bg-[#FCFDFE] dark:bg-[#141413] hover:border-slate-300 dark:hover:border-slate-600'
                       }`}
                     >
                       {/* Clickable compact header + concise error/fix body */}
@@ -1122,7 +1124,7 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
                           <div className="flex items-center gap-1.5 min-w-0">
                             <StatusGlyph color={color} />
                             {typeof orderNum === 'number' && (
-                              <span className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                              <span className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums [font-variant-numeric:tabular-nums]">
                                 #{orderNum}
                               </span>
                             )}
@@ -1216,7 +1218,7 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
                           )}
 
                           {claim.correctKnowledge && (
-                            <div className="rounded-lg bg-emerald-50/75 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/60 p-2.5">
+                            <div className="rounded-lg bg-[#0D9488]/[0.07] dark:bg-emerald-950/35 border border-[#0D9488]/30 border-l-4 border-l-[#0D9488] p-3">
                               <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 mb-0.5">
                                 Kiến thức chuẩn xác cần nắm
                               </p>
@@ -1227,7 +1229,7 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
                           )}
 
                           {claim.suggestedFix && claim.suggestedFix !== conciseFix && (
-                            <div className="rounded-lg bg-sky-50/75 dark:bg-sky-950/35 border border-sky-200/80 dark:border-sky-800/60 p-2.5">
+                            <div className="rounded-lg bg-[#0284C7]/[0.06] dark:bg-sky-950/35 border border-[#0284C7]/30 border-l-4 border-l-[#0284C7] p-3">
                               <p className="text-[11px] font-semibold text-sky-800 dark:text-sky-300 mb-0.5">
                                 Gợi ý viết lại đầy đủ
                               </p>
@@ -1255,14 +1257,14 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
                           {claim.evidences && claim.evidences.length > 0 && (
                             <div className="space-y-1.5 pt-1">
                               <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                                Dẫn chứng đối chiếu
+                                Trích dẫn SGK
                               </p>
                               {claim.evidences.map((ev) => {
                                 const safeUrl = sanitizeExternalHttpUrl(ev.url);
                                 return (
                                   <div
                                     key={ev.evidenceId}
-                                    className="rounded-lg bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 p-2.5 space-y-1"
+                                    className="rounded-lg bg-[#0284C7]/[0.06] dark:bg-sky-950/30 border border-[#0284C7]/30 border-l-4 border-l-[#0284C7] p-3 space-y-1"
                                   >
                                     <div className="flex items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-200">
                                       <span className="inline-flex items-center gap-1.5 min-w-0 truncate">

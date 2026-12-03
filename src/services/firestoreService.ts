@@ -15,12 +15,9 @@ import {
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { authorizedFetch, parseApiResponse } from './apiClient';
 import { stripUndefinedDeep } from '../core/firestoreSanitizer';
-import {
-  calculateNextReviewSchedule,
-  computeLeaderboardUpdate,
-  gradeExamSubmission,
-} from '../core/examScoring';
+import { calculateNextReviewSchedule } from '../core/examScoring';
 import { evaluateMasteryStatus } from '../core/scoring';
 import { sanitizeReferenceChunkForFirestore } from '../core/retrieval';
 import { repairUtf8Mojibake } from '../core/textEncoding';
@@ -544,6 +541,12 @@ export async function manuallyDeletePracticeItem(itemId: string): Promise<void> 
 }
 
 // === Learning Analytics (Thống kê kiến thức đã học) ===
+const KNOWLEDGE_PROGRESS_CACHE_TTL_MS = 2 * 60 * 1000;
+const knowledgeProgressCache = new Map<
+  string,
+  { expiresAt: number; items: KnowledgeProgress[] }
+>();
+
 export async function syncEncounteredConceptsFromAnalysis(
   uid: string,
   analysis: AnalysisRecord
@@ -578,6 +581,7 @@ export async function syncEncounteredConceptsFromAnalysis(
           ...(info.lesson ? { lesson: info.lesson.slice(0, 200) } : {}),
           updatedAt: now,
         });
+        knowledgeProgressCache.delete(uid);
       } else {
         const fresh: KnowledgeProgress & { ownerUid: string } = {
           conceptId,
@@ -601,6 +605,7 @@ export async function syncEncounteredConceptsFromAnalysis(
           updatedAt: now,
         };
         await setDoc(ref, stripUndefinedDeep(fresh));
+        knowledgeProgressCache.delete(uid);
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
@@ -683,6 +688,7 @@ export async function recordQuizAttemptAndProgress(params: {
         updatedAt: now,
       };
       await updateDoc(progressRef, updatedFields);
+      knowledgeProgressCache.delete(uid);
       return { ...prev, ...updatedFields };
     }
 
@@ -717,6 +723,7 @@ export async function recordQuizAttemptAndProgress(params: {
       updatedAt: now,
     };
     await setDoc(progressRef, stripUndefinedDeep(created));
+    knowledgeProgressCache.delete(uid);
     return created;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `${attemptPath} | ${progressPath}`);
@@ -724,10 +731,22 @@ export async function recordQuizAttemptAndProgress(params: {
 }
 
 export async function listUserKnowledgeProgress(uid: string): Promise<KnowledgeProgress[]> {
+  const cached = knowledgeProgressCache.get(uid);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.items;
+  }
+
   const path = `users/${uid}/knowledgeProgress`;
   try {
-    const snap = await getDocs(collection(db, 'users', uid, 'knowledgeProgress'));
-    return snap.docs.map((d) => d.data() as KnowledgeProgress);
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'knowledgeProgress'), limit(100))
+    );
+    const items = snap.docs.map((d) => d.data() as KnowledgeProgress);
+    knowledgeProgressCache.set(uid, {
+      expiresAt: Date.now() + KNOWLEDGE_PROGRESS_CACHE_TTL_MS,
+      items,
+    });
+    return items;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -739,7 +758,7 @@ export async function listUserQuizAttempts(uid: string): Promise<QuizAttempt[]> 
     const q = query(
       collection(db, 'users', uid, 'quizAttempts'),
       orderBy('attemptedAt', 'desc'),
-      limit(250)
+      limit(80)
     );
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as QuizAttempt);
@@ -1056,6 +1075,8 @@ function sanitizeExamForFirestore(
 }
 
 const EXAM_LIST_CACHE_TTL_MS = 10 * 60 * 1000;
+const EXAM_LIST_SESSION_TTL_MS = 5 * 60 * 1000;
+const EXAM_LIST_SESSION_PREFIX = 'studycheck_exam_list_v1_';
 const examListCache = new Map<
   string,
   { expiresAt: number; docs: import('../core/types').ExamDocument[] }
@@ -1063,6 +1084,14 @@ const examListCache = new Map<
 
 export function invalidateExamListCache(): void {
   examListCache.clear();
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(`${EXAM_LIST_SESSION_PREFIX}published`);
+      sessionStorage.removeItem(`${EXAM_LIST_SESSION_PREFIX}all`);
+    }
+  } catch {
+    // Ignore storage access errors in private mode or restricted environments
+  }
 }
 
 export async function listExams(
@@ -1071,9 +1100,38 @@ export async function listExams(
 ): Promise<import('../core/types').ExamDocument[]> {
   const path = 'exams';
   const cacheKey = onlyPublished ? 'published' : 'all';
+  const sessionKey = `${EXAM_LIST_SESSION_PREFIX}${cacheKey}`;
   const cached = examListCache.get(cacheKey);
   if (!options?.forceRefresh && cached && Date.now() < cached.expiresAt) {
     return cached.docs;
+  }
+
+  if (!options?.forceRefresh) {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const raw = sessionStorage.getItem(sessionKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            expiresAt?: number;
+            docs?: import('../core/types').ExamDocument[];
+          };
+          if (
+            parsed &&
+            typeof parsed.expiresAt === 'number' &&
+            Date.now() < parsed.expiresAt &&
+            Array.isArray(parsed.docs)
+          ) {
+            examListCache.set(cacheKey, {
+              expiresAt: parsed.expiresAt,
+              docs: parsed.docs,
+            });
+            return parsed.docs;
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupted or unavailable sessionStorage
+    }
   }
 
   const sortExams = (docs: import('../core/types').ExamDocument[]) =>
@@ -1082,12 +1140,12 @@ export async function listExams(
     );
 
   try {
-    const PAGE_SIZE = 150;
+    const PAGE_SIZE = 60;
     const allDocs: import('../core/types').ExamDocument[] = [];
     let cursor: QueryDocumentSnapshot | null = null;
     let usedDirectFallback = false;
 
-    for (let pageIdx = 0; pageIdx < 30; pageIdx += 1) {
+    for (let pageIdx = 0; pageIdx < 3; pageIdx += 1) {
       const constraints: Array<ReturnType<typeof where> | ReturnType<typeof startAfter> | ReturnType<typeof limit>> = [
         ...(onlyPublished ? [where('published', '==', true)] : []),
         ...(cursor ? [startAfter(cursor)] : []),
@@ -1105,8 +1163,8 @@ export async function listExams(
       } catch (pageErr) {
         if (pageIdx === 0) {
           const fallbackQuery = onlyPublished
-            ? query(collection(db, 'exams'), where('published', '==', true))
-            : query(collection(db, 'exams'));
+            ? query(collection(db, 'exams'), where('published', '==', true), limit(180))
+            : query(collection(db, 'exams'), limit(180));
           const fallbackSnap = await getDocs(fallbackQuery);
           for (const d of fallbackSnap.docs) {
             allDocs.push(d.data() as import('../core/types').ExamDocument);
@@ -1120,10 +1178,24 @@ export async function listExams(
     }
 
     const sorted = sortExams(allDocs);
+    const now = Date.now();
     examListCache.set(cacheKey, {
-      expiresAt: Date.now() + EXAM_LIST_CACHE_TTL_MS,
+      expiresAt: now + EXAM_LIST_CACHE_TTL_MS,
       docs: sorted,
     });
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(
+          sessionKey,
+          JSON.stringify({
+            expiresAt: now + EXAM_LIST_SESSION_TTL_MS,
+            docs: sorted,
+          })
+        );
+      }
+    } catch {
+      // Ignore quota exceeded or private mode sessionStorage errors
+    }
     return sorted;
   } catch (error) {
     if (cached && cached.docs.length > 0) {
@@ -1217,72 +1289,45 @@ export async function submitExamAttemptAndSyncLeaderboard(params: {
   examPoints: number;
   leaderboardEntry: import('../core/types').LeaderboardEntry;
 }> {
-  const { exam, uid, displayName, grade, answers, durationSpentSeconds } = params;
-  const now = new Date().toISOString();
-  const graded = gradeExamSubmission(exam, answers);
-
-  // Check existing leaderboard entry for anti-farming improvement delta
-  const lbRef = doc(db, 'leaderboard', uid);
-  let existingLb: import('../core/types').LeaderboardEntry | null = null;
-  try {
-    const lbSnap = await getDoc(lbRef);
-    if (lbSnap.exists()) {
-      existingLb = lbSnap.data() as import('../core/types').LeaderboardEntry;
-    }
-  } catch {
-    existingLb = null;
-  }
-
-  const lbUpdate = computeLeaderboardUpdate({
-    existing: existingLb,
-    uid,
-    displayName,
-    grade,
-    examId: exam.examId,
-    earnedScore: graded.earnedScore,
-    maxScore: graded.maxScore,
-    nowIso: now,
+  const { exam, displayName, grade, answers, durationSpentSeconds } = params;
+  const res = await authorizedFetch(`/api/exams/${encodeURIComponent(exam.examId)}/submit`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      answers,
+      durationSpentSeconds: Math.max(1, Math.round(durationSpentSeconds || 1)),
+      displayName,
+      grade,
+    }),
   });
+  const payload = await parseApiResponse<{
+    attempt: import('../core/types').ExamAttempt;
+    pointsDelta: number;
+    examPoints: number;
+    leaderboardEntry: import('../core/types').LeaderboardEntry;
+  }>(res, 'Không thể nộp bài thi lên máy chủ. Vui lòng thử lại.');
 
-  const attemptId = makeSafeId(`ea_${uid}_${exam.examId}_${Date.now()}`);
-  const attempt: import('../core/types').ExamAttempt = {
-    attemptId,
-    examId: exam.examId,
-    examTitle: exam.title,
-    uid,
-    displayName: displayName || 'Học sinh',
-    grade,
-    subject: exam.subject,
-    examType: exam.examType,
-    answers,
-    earnedScore: graded.earnedScore,
-    maxScore: graded.maxScore,
-    percentScore: graded.percentScore,
-    leaderboardPointsAwarded: lbUpdate.pointsDelta,
-    durationSpentSeconds,
-    breakdown: graded.breakdown,
-    submittedAt: now,
-  };
-
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'examAttempts', attemptId), stripUndefinedDeep(attempt));
-    batch.set(lbRef, stripUndefinedDeep(lbUpdate.nextEntry));
-    await batch.commit();
-    return {
-      attempt,
-      pointsDelta: lbUpdate.pointsDelta,
-      examPoints: lbUpdate.examPoints,
-      leaderboardEntry: lbUpdate.nextEntry,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `examAttempts/${attemptId} | leaderboard/${uid}`);
-  }
+  leaderboardCache.clear();
+  return payload;
 }
+
+const LEADERBOARD_CACHE_TTL_MS = 3 * 60 * 1000;
+const leaderboardCache = new Map<
+  string,
+  { expiresAt: number; items: import('../core/types').LeaderboardEntry[] }
+>();
 
 export async function listLeaderboard(
   gradeFilter?: GradeLevel | 'all'
 ): Promise<import('../core/types').LeaderboardEntry[]> {
+  const cacheKey = gradeFilter || 'all';
+  const cached = leaderboardCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.items;
+  }
+
   const path = 'leaderboard';
   try {
     const q =
@@ -1291,19 +1336,31 @@ export async function listLeaderboard(
             collection(db, 'leaderboard'),
             where('grade', '==', gradeFilter),
             orderBy('totalScore', 'desc'),
-            limit(100)
+            limit(50)
           )
-        : query(collection(db, 'leaderboard'), orderBy('totalScore', 'desc'), limit(100));
+        : query(collection(db, 'leaderboard'), orderBy('totalScore', 'desc'), limit(50));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as import('../core/types').LeaderboardEntry);
+    const items = snap.docs.map((d) => d.data() as import('../core/types').LeaderboardEntry);
+    leaderboardCache.set(cacheKey, {
+      expiresAt: Date.now() + LEADERBOARD_CACHE_TTL_MS,
+      items,
+    });
+    return items;
   } catch (error) {
     // Fallback client-side sort if composite index for grade + totalScore hasn't built yet
     try {
-      const snap = await getDocs(query(collection(db, 'leaderboard'), limit(150)));
+      const snap = await getDocs(query(collection(db, 'leaderboard'), limit(50)));
       const all = snap.docs.map((d) => d.data() as import('../core/types').LeaderboardEntry);
       const filtered =
         gradeFilter && gradeFilter !== 'all' ? all.filter((e) => e.grade === gradeFilter) : all;
-      return filtered.sort((a, b) => b.totalScore - a.totalScore || b.bestExamScore - a.bestExamScore);
+      const items = filtered.sort(
+        (a, b) => b.totalScore - a.totalScore || b.bestExamScore - a.bestExamScore
+      );
+      leaderboardCache.set(cacheKey, {
+        expiresAt: Date.now() + LEADERBOARD_CACHE_TTL_MS,
+        items,
+      });
+      return items;
     } catch (inner) {
       handleFirestoreError(inner || error, OperationType.LIST, path);
     }

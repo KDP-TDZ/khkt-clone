@@ -274,10 +274,11 @@ service cloud.firestore {
         && data.uid is string && data.uid == request.auth.uid && data.uid.size() <= 128
         && data.examId is string && data.examId.size() <= 128
         && data.grade in ['10', '11', '12']
-        && data.earnedScore is number && data.earnedScore >= 0
+        && data.earnedScore is number && data.earnedScore >= 0 && data.earnedScore <= data.maxScore
         && data.maxScore is number && data.maxScore > 0
         && data.percentScore is number && data.percentScore >= 0 && data.percentScore <= 100
         && data.leaderboardPointsAwarded is number && data.leaderboardPointsAwarded >= 0 && data.leaderboardPointsAwarded <= 100
+        && data.durationSpentSeconds is number && data.durationSpentSeconds >= 1
         && data.submittedAt is string && data.submittedAt.size() <= 64;
     }
 
@@ -441,7 +442,14 @@ service cloud.firestore {
       match /usageDaily/{date} {
         allow get: if isValidId(uid) && isValidId(date) && (isOwner(uid) || isSuperAdmin());
         allow list: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
-        allow create, update: if isValidId(uid) && isValidId(date) && (isOwner(uid) || isSuperAdmin()) && isValidUsageDaily(incoming(), uid);
+        allow create: if isValidId(uid) && isValidId(date) && (isOwner(uid) || isSuperAdmin()) && isValidUsageDaily(incoming(), uid);
+        allow update: if isValidId(uid) && isValidId(date) && (isOwner(uid) || isSuperAdmin()) && isValidUsageDaily(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().date == existing().date
+          && incoming().requests >= existing().requests
+          && incoming().analyses >= existing().analyses
+          && incoming().blocked >= existing().blocked
+          && incoming().tokens >= existing().tokens;
         allow delete: if false;
       }
     }
@@ -662,19 +670,11 @@ service cloud.firestore {
     match /experienceRatings/{ratingId} {
       allow get: if isValidId(ratingId) && (resource == null || existing().visibility == 'public');
       allow list: if resource.data.visibility == 'public';
-      allow create: if isValidId(ratingId) && isValidExperienceRating(incoming(), ratingId) && (
-        (
-          isVerifiedUser()
-          && ratingId == request.auth.uid
-          && incoming().ownerUid == request.auth.uid
-          && incoming().isVerifiedAccount == true
-        ) || (
-          request.auth == null
-          && ratingId.matches('^guest_[a-zA-Z0-9_\\-]{8,64}$')
-          && incoming().ownerUid == 'guest'
-          && incoming().isVerifiedAccount == false
-        )
-      );
+      allow create: if isValidId(ratingId) && isValidExperienceRating(incoming(), ratingId)
+        && isVerifiedUser()
+        && ratingId == request.auth.uid
+        && incoming().ownerUid == request.auth.uid
+        && incoming().isVerifiedAccount == true;
       allow update: if isValidId(ratingId) && isVerifiedUser() && isValidExperienceRating(incoming(), ratingId)
         && existing().ownerUid == request.auth.uid
         && ratingId == request.auth.uid

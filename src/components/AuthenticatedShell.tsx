@@ -56,8 +56,8 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
   });
 }
 
-const EtherealStudentDashboard = lazyWithRetry(() =>
-  import('./EtherealStudentDashboard').then((m) => ({ default: m.EtherealStudentDashboard }))
+const StudentDashboard = lazyWithRetry(() =>
+  import('./StudentDashboard').then((m) => ({ default: m.StudentDashboard }))
 );
 const UploadWorkspace = lazyWithRetry(() =>
   import('./UploadWorkspace').then((m) => ({ default: m.UploadWorkspace }))
@@ -99,14 +99,37 @@ type AppView =
   | 'history'
   | 'admin';
 
-const PRIMARY_HEADER_TABS: AppView[] = ['dashboard', 'upload', 'exams', 'practice', 'quiz'];
-const OVERFLOW_HEADER_TABS: AppView[] = ['leaderboard', 'analytics', 'history', 'admin'];
+const PRIMARY_HEADER_TABS: AppView[] = ['dashboard', 'upload', 'exams', 'practice'];
+const OVERFLOW_HEADER_TABS: AppView[] = ['quiz', 'leaderboard', 'analytics', 'history', 'admin'];
+
+const ALL_VIEWS: AppView[] = [
+  'dashboard',
+  'upload',
+  'report',
+  'quiz',
+  'practice',
+  'exams',
+  'leaderboard',
+  'analytics',
+  'history',
+  'admin',
+];
+
+function readTabFromUrl(allowAdmin: boolean, allowReport: boolean): AppView {
+  if (typeof window === 'undefined') return 'dashboard';
+  const tab = new URLSearchParams(window.location.search).get('tab');
+  const view = ALL_VIEWS.find((v) => v === tab);
+  if (!view) return 'dashboard';
+  if (view === 'report' && !allowReport) return 'dashboard';
+  if (view === 'admin' && !allowAdmin) return 'dashboard';
+  return view;
+}
 
 export const AuthenticatedShell: React.FC = () => {
   const { user, profile, isSuperAdmin, systemStatus, logout, refreshProfile } = useAuth();
   const prefersReduced = useReducedMotion();
 
-  const [activeView, setActiveView] = useState<AppView>('dashboard');
+  const [activeView, setActiveView] = useState<AppView>(() => readTabFromUrl(isSuperAdmin, false));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -230,6 +253,27 @@ export const AuthenticatedShell: React.FC = () => {
     { scope: navRef, dependencies: [mobileMenuOpen, user?.uid, Boolean(user?.emailVerified)] }
   );
 
+  // Keep ?tab= in sync with the active view (push on change)
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const current = url.searchParams.get('tab') || 'dashboard';
+    if (current === activeView) return;
+    if (activeView === 'dashboard') url.searchParams.delete('tab');
+    else url.searchParams.set('tab', activeView);
+    window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [activeView]);
+
+  // Browser Back/Forward switches tabs
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveView(readTabFromUrl(isSuperAdmin, Boolean(activeReport)));
+      setMobileMenuOpen(false);
+      setMoreMenuOpen(false);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isSuperAdmin, activeReport]);
+
   const handleNavItemClick = contextSafe((target: HTMLButtonElement, view: AppView) => {
     gsap.set(target, { clearProps: 'transform,backgroundColor' });
     handleNavigate(view);
@@ -345,7 +389,7 @@ export const AuthenticatedShell: React.FC = () => {
     icon: React.FC<{ className?: string }>;
   }> = [
     { id: 'dashboard', label: 'Tổng quan', shortLabel: 'Tổng quan', hint: 'Bảng điều khiển học tập', icon: LayoutDashboard },
-    { id: 'upload', label: 'Kiểm định mới', shortLabel: 'Kiểm định', hint: 'Tải vở ghi, PDF hoặc DOCX', icon: FilePlus2 },
+    { id: 'upload', label: 'Kiểm định mới', shortLabel: 'Kiểm định', hint: 'Tải tài liệu tự học, PDF hoặc DOCX', icon: FilePlus2 },
     { id: 'exams', label: 'Trung tâm Đề kiểm tra', shortLabel: 'Đề kiểm tra', hint: 'Thi thử chuẩn GDPT 2018', icon: ClipboardCheck },
     { id: 'practice', label: 'Ngân hàng luyện tập', shortLabel: 'Luyện tập', hint: 'Ôn câu sai & Flashcard', icon: Repeat },
     { id: 'quiz', label: 'Bài trắc nghiệm', shortLabel: 'Trắc nghiệm', hint: 'Đề thích ứng & nâng cao', icon: HelpCircle },
@@ -382,11 +426,11 @@ export const AuthenticatedShell: React.FC = () => {
     >
       <TabContentFade activeKey={activeView}>
         {activeView === 'dashboard' && (
-          <EtherealStudentDashboard
+          <StudentDashboard
             analyses={analyses}
             practiceItems={practiceItems}
             loading={dataLoading}
-            onNavigate={(view, id, subTab) => handleNavigate(view, id, subTab)}
+            onNavigate={(view, id) => handleNavigate(view, id)}
           />
         )}
 
@@ -476,10 +520,10 @@ export const AuthenticatedShell: React.FC = () => {
   return (
     <div className="sc-auth-shell min-h-dvh flex flex-col">
       <a
-        href="#workspace-main"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-[#2563EB] focus:text-white focus:font-bold focus:text-xs focus:shadow-lg"
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-[#0284C7] focus:text-white focus:font-bold focus:text-xs focus:shadow-lg"
       >
-        Chuyển tới nội dung chính
+        Chuyển đến nội dung chính
       </a>
       {/* Unified Sticky Editorial Academic Header */}
       <header className="sticky top-0 z-[45] no-print glass-nav">
@@ -696,18 +740,6 @@ export const AuthenticatedShell: React.FC = () => {
                   {BRAND_CONFIG.authorName}
                 </p>
               </div>
-              <div className="h-8 w-24 overflow-hidden flex items-center justify-center rounded-lg">
-                <img
-                  src={BRAND_CONFIG.signatureImageUrl}
-                  alt={`Chữ ký ${BRAND_CONFIG.authorName}`}
-                  width={96}
-                  height={32}
-                  loading="lazy"
-                  decoding="async"
-                  data-no-privacy-blur="true"
-                  className="w-full h-full object-contain scale-[2.3] select-none pointer-events-none mix-blend-multiply dark:invert dark:mix-blend-screen"
-                />
-              </div>
             </div>
           </div>
         }
@@ -795,7 +827,7 @@ export const AuthenticatedShell: React.FC = () => {
       />
 
       {/* Unified Editorial Main Workspace */}
-      <main id="workspace-main" className="flex-1 min-w-0 w-full mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-24 md:pb-12">
+      <main id="main-content" tabIndex={-1} className="focus:outline-none flex-1 min-w-0 w-full mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-24 md:pb-12">
         {renderActiveWorkspaceView()}
       </main>
 

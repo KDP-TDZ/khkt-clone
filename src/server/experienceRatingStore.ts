@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Response } from 'express';
 import {
   buildExperienceRatingRecord,
   isValidExperienceRatingId,
@@ -12,8 +11,6 @@ import {
 } from '../core/experienceRatings.js';
 
 const MAX_STORED_RATINGS = 500;
-const MAX_SSE_CLIENTS = 200;
-const SSE_SERVERLESS_MAX_LIFE_MS = 230_000;
 const RATING_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
 const RATING_RATE_LIMIT_MAX_GUEST = 3;
 const RATING_RATE_LIMIT_MAX_AUTH = 10;
@@ -42,7 +39,6 @@ function resolveConfigFilePath(): string {
 const storePath = resolveStoreFilePath();
 const configPath = resolveConfigFilePath();
 const ratingsMap = new Map<string, ExperienceRatingRecord>();
-const sseClients = new Set<Response>();
 const ratingRateLimitWindows = new Map<string, number[]>();
 let loadedFromDisk = false;
 let configLoadedFromDisk = false;
@@ -102,17 +98,16 @@ function ensureConfigLoaded(): void {
 }
 
 function persistConfigToDisk(): void {
-  try {
-    const dir = path.dirname(configPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const tmpPath = `${configPath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(featureConfig, null, 2), 'utf8');
-    fs.renameSync(tmpPath, configPath);
-  } catch (err) {
+  const dir = path.dirname(configPath);
+  const tmpPath = `${configPath}.tmp`;
+  const payload = JSON.stringify(featureConfig, null, 2);
+  void (async () => {
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(tmpPath, payload, 'utf8');
+    await fs.promises.rename(tmpPath, configPath);
+  })().catch((err) => {
     console.warn('Experience rating config disk write skipped:', err);
-  }
+  });
 }
 
 function ensureLoaded(): void {
@@ -142,18 +137,16 @@ function ensureLoaded(): void {
 }
 
 function persistToDisk(): void {
-  try {
-    const dir = path.dirname(storePath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const list = listStoredExperienceRatings();
-    const tmpPath = `${storePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(list, null, 2), 'utf8');
-    fs.renameSync(tmpPath, storePath);
-  } catch (err) {
+  const dir = path.dirname(storePath);
+  const tmpPath = `${storePath}.tmp`;
+  const payload = JSON.stringify(listStoredExperienceRatings(), null, 2);
+  void (async () => {
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(tmpPath, payload, 'utf8');
+    await fs.promises.rename(tmpPath, storePath);
+  })().catch((err) => {
     console.warn('Experience rating store disk write skipped:', err);
-  }
+  });
 }
 
 export function getExperienceRatingConfig(): ExperienceRatingFeatureConfig {
@@ -164,19 +157,6 @@ export function getExperienceRatingConfig(): ExperienceRatingFeatureConfig {
 export function isExperienceRatingEnabled(): boolean {
   ensureConfigLoaded();
   return featureConfig.enabled;
-}
-
-export function broadcastExperienceRatingConfig(): void {
-  if (sseClients.size === 0) return;
-  const payload = JSON.stringify(getExperienceRatingConfig());
-  const frame = `event: config\ndata: ${payload}\n\n`;
-  for (const client of Array.from(sseClients)) {
-    try {
-      client.write(frame);
-    } catch {
-      sseClients.delete(client);
-    }
-  }
 }
 
 export function setExperienceRatingEnabled(
@@ -190,8 +170,6 @@ export function setExperienceRatingEnabled(
     updatedBy: String(updatedBy || '').slice(0, 128),
   };
   persistConfigToDisk();
-  broadcastExperienceRatingConfig();
-  broadcastExperienceRatingsSnapshot();
   return { ...featureConfig };
 }
 
@@ -206,97 +184,6 @@ export function getStoredExperienceRating(ratingId: string): ExperienceRatingRec
   ensureLoaded();
   if (!isValidExperienceRatingId(ratingId)) return null;
   return ratingsMap.get(ratingId) ?? null;
-}
-
-export function broadcastExperienceRatingsSnapshot(): void {
-  if (sseClients.size === 0) return;
-  const payload = JSON.stringify({
-    ratings: listStoredExperienceRatings(),
-    enabled: isExperienceRatingEnabled(),
-  });
-  const frame = `event: ratings\ndata: ${payload}\n\n`;
-  for (const client of Array.from(sseClients)) {
-    try {
-      client.write(frame);
-    } catch {
-      sseClients.delete(client);
-    }
-  }
-}
-
-export function attachExperienceRatingsSseClient(res: Response): (() => void) | null {
-  ensureLoaded();
-  // Purge any closed sockets before checking capacity
-  for (const client of Array.from(sseClients)) {
-    if (client.writableEnded || client.destroyed) {
-      sseClients.delete(client);
-    }
-  }
-  if (sseClients.size >= MAX_SSE_CLIENTS) {
-    return null;
-  }
-
-  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders?.();
-
-  sseClients.add(res);
-  res.write('retry: 15000\n\n');
-  const cfg = getExperienceRatingConfig();
-  res.write(`event: config\ndata: ${JSON.stringify(cfg)}\n\n`);
-  const initialPayload = JSON.stringify({
-    ratings: listStoredExperienceRatings(),
-    enabled: cfg.enabled,
-  });
-  res.write(`event: ratings\ndata: ${initialPayload}\n\n`);
-
-  let cleanedUp = false;
-  let serverlessRecycleTimer: ReturnType<typeof setTimeout> | null = null;
-  let heartbeat: ReturnType<typeof setInterval>;
-
-  const cleanup = () => {
-    if (cleanedUp) return;
-    cleanedUp = true;
-    clearInterval(heartbeat);
-    if (serverlessRecycleTimer) {
-      clearTimeout(serverlessRecycleTimer);
-      serverlessRecycleTimer = null;
-    }
-    sseClients.delete(res);
-  };
-
-  heartbeat = setInterval(() => {
-    if (res.writableEnded || res.destroyed) {
-      cleanup();
-      return;
-    }
-    try {
-      res.write(': ping\n\n');
-    } catch {
-      cleanup();
-    }
-  }, 25_000);
-  heartbeat.unref?.();
-
-  // Gracefully close SSE streams before Vercel's 300s function timeout so visitors
-  // cleanly reconnect instead of triggering runtime timeout errors.
-  if (process.env.VERCEL === '1') {
-    serverlessRecycleTimer = setTimeout(() => {
-      cleanup();
-      if (!res.writableEnded && !res.destroyed) {
-        try {
-          res.end();
-        } catch {
-          // Ignore already-closed stream
-        }
-      }
-    }, SSE_SERVERLESS_MAX_LIFE_MS);
-    serverlessRecycleTimer.unref?.();
-  }
-
-  return cleanup;
 }
 
 export function saveStoredExperienceRating(params: {
@@ -387,6 +274,5 @@ export function saveStoredExperienceRating(params: {
 
   ratingsMap.set(resolvedId, record);
   persistToDisk();
-  broadcastExperienceRatingsSnapshot();
   return { ok: true, record };
 }
