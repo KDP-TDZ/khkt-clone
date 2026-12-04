@@ -210,7 +210,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, initialMode = 'login
               <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 z-10" />
               <input
                 id="auth-email"
-                type="email"
+                type={mode === 'login' ? 'text' : 'email'}
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}

@@ -269,7 +269,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signInWithEmail = async (email: string, password: string) => {
     const { authSdk, auth } = await loadFirebaseAuthModules();
-    const cred = await authSdk.signInWithEmailAndPassword(auth, email, password);
+    const normalizedEmail = email.includes('@') ? email : `${email}@studycheck.local`;
+    const cred = await authSdk.signInWithEmailAndPassword(auth, normalizedEmail, password);
     if (cred.user) {
       setUser(cred.user);
       await runDeduplicatedSync(cred.user);
