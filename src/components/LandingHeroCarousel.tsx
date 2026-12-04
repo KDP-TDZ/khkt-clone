@@ -282,7 +282,7 @@ export const LandingHeroCarousel: React.FC<LandingHeroCarouselProps> = ({
                 </span>
               </h1>
 
-              <p className="mt-4 text-sm sm:text-[15px] text-stone-200/95 leading-[1.65] max-w-xl drop-shadow-[0_2px_8px_rgba(8,30,52,0.5)]">
+              <p className="mt-4 text-sm sm:text-[15px] text-stone-200/95 leading-[1.65] max-w-xl text-justify drop-shadow-[0_2px_8px_rgba(8,30,52,0.5)]">
                 {activeSlide.shortDescription}
               </p>
 

@@ -271,12 +271,12 @@ export const LandingWorkspacePreview: React.FC<LandingWorkspacePreviewProps> = (
           </p>
           <h2
             style={{ fontFamily: 'var(--font-serif)' }}
-            className="text-[clamp(1.6rem,3.4vw,2.35rem)] font-bold tracking-tight text-[#172033] dark:text-white mt-1.5 text-balance"
+            className="text-[clamp(1.6rem,3.4vw,2.35rem)] font-bold tracking-tight text-[#172033] dark:text-white mt-1.5 text-justify"
           >
             Làm đề cấu trúc mới 2025 và cạnh tranh thứ hạng minh bạch toàn trường
           </h2>
         </div>
-        <p className="text-sm text-[#525E75] dark:text-slate-300 max-w-md leading-[1.6]">
+        <p className="text-sm text-[#525E75] dark:text-slate-300 max-w-md leading-[1.6] text-justify">
           Chấm điểm tự động theo đúng quy chế mới của Bộ GD&amp;ĐT (ABCD, Đúng/Sai lũy tiến 4 ý, Trả lời ngắn) và chỉ ghi nhận điểm Đua Top ở lượt làm chính thức đầu tiên.
         </p>
       </div>
