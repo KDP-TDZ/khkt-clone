@@ -540,10 +540,10 @@ export const AuthenticatedShell: React.FC = () => {
         type="button"
         aria-current={active ? 'page' : undefined}
         onClick={(e) => handleNavItemClick(e.currentTarget, item.id)}
-        className={`nav-item relative w-full min-h-[40px] flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-[13px] text-left transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300 ${
+        className={`nav-item relative w-full min-h-[42px] flex items-center justify-between gap-3 px-3 py-2 rounded-2xl text-[13px] text-left transition-colors duration-150 motion-reduce:transition-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-cyan-300 ${
           active
-            ? 'text-[#0369A1] dark:text-sky-200 font-semibold'
-            : 'text-[#475B78] dark:text-[#A9BCD6] hover:text-[#0F1F38] dark:hover:text-white hover:bg-[#EEF4FA] dark:hover:bg-sky-400/10 font-medium'
+            ? 'text-white font-semibold'
+            : 'text-[#3D5578] dark:text-[#A9BCD6] hover:text-[#0F1F38] dark:hover:text-white hover:bg-[#E6F2FD] dark:hover:bg-cyan-300/10 font-medium'
         }`}
       >
         {active && (
@@ -555,7 +555,7 @@ export const AuthenticatedShell: React.FC = () => {
                 ? { duration: 0 }
                 : { type: 'spring', stiffness: 520, damping: 38, mass: 0.65 }
             }
-            className="absolute inset-0 rounded-xl bg-[#E0F2FE] dark:bg-sky-400/15 border border-[#BAE0F7] dark:border-sky-400/30"
+            className="absolute inset-0 rounded-2xl bg-gradient-to-r from-[#0284C7] to-[#38BDF8] shadow-[0_8px_18px_-8px_rgba(2,132,199,0.8)] dark:from-[#0891B2] dark:to-[#2563EB] dark:shadow-[0_0_18px_-4px_rgba(34,211,238,0.6)]"
           />
         )}
         <span className="relative z-10 flex items-center gap-3 min-w-0">
@@ -576,23 +576,29 @@ export const AuthenticatedShell: React.FC = () => {
 
   const renderSidebarBody = (layoutKey: string) => (
     <div className="flex flex-col h-full">
+      <p className="px-3 pb-1.5 text-[11px] font-semibold text-[#6B83A3] dark:text-[#7F96B8]">Học tập</p>
       <div className="space-y-1">{sidebarMain.map((i) => renderSidebarItem(i, layoutKey))}</div>
-      <div className="my-3 h-px bg-[#DCE8F4] dark:bg-sky-400/15" aria-hidden="true" />
+      <div className="my-3 h-px bg-[#DCE8F4] dark:bg-cyan-300/10" aria-hidden="true" />
+      <p className="px-3 pb-1.5 text-[11px] font-semibold text-[#6B83A3] dark:text-[#7F96B8]">Mở rộng</p>
       <div className="space-y-1">{sidebarExtra.map((i) => renderSidebarItem(i, layoutKey))}</div>
       <div className="mt-auto pt-4">
         <button
           type="button"
           onClick={() => handleNavigate('upload')}
-          className="w-full text-left rounded-xl p-3.5 bg-gradient-to-br from-[#0369A1] to-[#0A2342] text-white cursor-pointer transition-transform duration-150 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300"
+          className="group w-full text-left rounded-2xl px-3.5 py-3 bg-gradient-to-br from-[#0EA5E9] via-[#0284C7] to-[#0D9488] dark:from-[#0891B2] dark:via-[#0E6E9E] dark:to-[#1E3A8A] text-white shadow-[0_10px_22px_-10px_rgba(2,132,199,0.75)] dark:shadow-[0_0_24px_-6px_rgba(34,211,238,0.45)] flex items-center justify-between gap-2 cursor-pointer transition-transform duration-150 motion-reduce:transition-none hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-cyan-300"
         >
           <span
-            className="block text-[17px] leading-tight"
+            className="min-w-0 leading-[1.2] font-bold"
             style={{ fontFamily: "'Dancing Script', cursive" }}
           >
-            Học thông minh · Vươn tới tương lai
+            <span className="block text-[16px] whitespace-nowrap">Học thông minh</span>
+            <span className="block text-[15px] whitespace-nowrap text-sky-100">Vươn tới tương lai</span>
           </span>
-          <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-sky-100">
-            Kiểm định ngay <span aria-hidden="true">→</span>
+          <span
+            aria-hidden="true"
+            className="size-8 rounded-full bg-white/20 group-hover:bg-white/30 border border-white/30 flex items-center justify-center shrink-0 text-sm font-bold transition-colors"
+          >
+            →
           </span>
         </button>
       </div>
@@ -607,7 +613,7 @@ export const AuthenticatedShell: React.FC = () => {
     >
       <span
         aria-hidden="true"
-        className="size-9 rounded-xl bg-[#0284C7] text-white flex items-center justify-center shrink-0"
+        className="size-9 rounded-xl bg-gradient-to-br from-[#0EA5E9] to-[#0D9488] text-white flex items-center justify-center shrink-0 shadow-[0_6px_14px_-6px_rgba(2,132,199,0.8)]"
       >
         <svg viewBox="0 0 24 24" fill="none" className="size-[18px]" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
@@ -626,7 +632,7 @@ export const AuthenticatedShell: React.FC = () => {
   );
 
   return (
-    <div className="sc-auth-shell min-h-dvh flex flex-col lg:pl-60">
+    <div className="sc-auth-shell min-h-dvh flex flex-col lg:pl-60 bg-gradient-to-b from-[#EAF4FF] via-[#F5FAFF] to-[#EDF6FF] dark:from-[#051226] dark:via-[#051226] dark:to-[#051226]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-[#0284C7] focus:text-white focus:font-bold focus:text-xs focus:shadow-lg"
@@ -637,7 +643,7 @@ export const AuthenticatedShell: React.FC = () => {
       {/* Fixed left sidebar (desktop) */}
       <aside
         aria-label="Thanh điều hướng"
-        className="hidden lg:flex fixed inset-y-0 left-0 z-40 w-60 flex-col gap-5 px-3.5 py-4 no-print bg-white border-r border-[#DCE8F4] dark:bg-[#08182F] dark:border-sky-400/20"
+        className="hidden lg:flex fixed inset-y-0 left-0 z-40 w-60 flex-col gap-5 px-3.5 py-4 no-print bg-gradient-to-b from-white via-[#F7FBFF] to-[#ECF6FF] border-r border-[#D5E6F5] dark:from-[#07152C] dark:via-[#061328] dark:to-[#051226] dark:border-cyan-300/15"
       >
         <div className="px-1">{brandButton}</div>
         <nav aria-label="Điều hướng chính" className="flex-1 min-h-0 overflow-y-auto">
@@ -645,9 +651,11 @@ export const AuthenticatedShell: React.FC = () => {
         </nav>
       </aside>
 
-      {/* Slim top bar */}
-      <header className="sticky top-0 z-[45] no-print glass-nav">
-        <div className="w-full px-3.5 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3">
+      {/* Main canvas wrapper ensures Light sky gradient & Dark #051226 always take precedence */}
+      <div className="flex-1 flex flex-col min-w-0 bg-gradient-to-b from-[#EAF4FF] via-[#F5FAFF] to-[#EDF6FF] dark:from-[#051226] dark:via-[#051226] dark:to-[#051226]">
+        {/* Slim top bar */}
+        <header className="sticky top-0 z-[45] no-print glass-nav bg-[#EAF4FF]/85 dark:bg-[#051226]/85 backdrop-blur-md border-b border-[#CFE3F5]/75 dark:border-cyan-300/15">
+          <div className="w-full px-3.5 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0 lg:hidden">
             <HamburgerButton
               buttonRef={hamburgerBtnRef}
@@ -665,10 +673,11 @@ export const AuthenticatedShell: React.FC = () => {
             onClick={() => setCommandPaletteOpen(true)}
             aria-label="Tìm kiếm nhanh (Ctrl+K)"
             title="Tìm kiếm nhanh (Ctrl+K)"
-            className="hidden sm:flex items-center gap-2 h-9 w-full max-w-sm px-3 rounded-xl text-xs text-[#475B78] dark:text-[#A9BCD6] bg-[#F4F8FC] dark:bg-[#0B1E3B]/85 hover:bg-[#EAF2FA] dark:hover:bg-sky-400/10 border border-[#DCE8F4] dark:border-sky-400/25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300"
+            className="hidden sm:flex items-center gap-2 h-10 w-full max-w-md px-4 rounded-full text-xs text-[#475B78] dark:text-[#A9BCD6] bg-white/90 dark:bg-[#0B1E3B]/85 hover:bg-white dark:hover:bg-cyan-300/10 border border-[#CFE3F5] dark:border-cyan-300/25 shadow-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300"
           >
             <Search className="size-3.5 shrink-0" />
             <span className="flex-1 text-left truncate">Tìm kiếm nhanh... (Ctrl + K)</span>
+            <kbd className="hidden md:inline-flex px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[#E6F2FD] dark:bg-cyan-300/10 text-[#0369A1] dark:text-cyan-200">Ctrl K</kbd>
           </button>
 
           <div className="flex items-center gap-2 shrink-0 ml-auto">
@@ -741,9 +750,10 @@ export const AuthenticatedShell: React.FC = () => {
         onSelectAnalysis={(analysisId) => handleNavigate('history', analysisId)}
       />
 
-      <main id="main-content" tabIndex={-1} className="focus:outline-none flex-1 min-w-0 w-full mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-24 md:pb-12">
+      <main id="main-content" tabIndex={-1} className="relative z-0 focus:outline-none flex-1 min-w-0 w-full mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-24 md:pb-12">
         {renderActiveWorkspaceView()}
       </main>
+      </div>
 
       {/* Mobile Fixed Bottom Bar (< 768px) */}
       <MobileBottomNav
