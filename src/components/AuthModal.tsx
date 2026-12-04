@@ -286,7 +286,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, initialMode = 'login
                 setError(null);
                 setNotice(null);
               }}
-              className="min-h-[36px] hover:text-sky-700 dark:hover:text-sky-400 font-medium cursor-pointer"
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-semibold text-sky-700 dark:text-sky-300 bg-sky-50/80 dark:bg-sky-950/40 hover:bg-sky-100 dark:hover:bg-sky-900/50 border border-sky-200/80 dark:border-sky-800/60 transition-colors cursor-pointer"
             >
               Quay lại đăng nhập
             </button>
