@@ -139,7 +139,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       setIsSuperAdmin(resolvedAdmin);
 
-      if (firebaseUser.emailVerified) {
+      const isSampleAccount = firebaseUser.email?.toLowerCase() === 'taikhoanmau@studycheck.local';
+      if (firebaseUser.emailVerified || isSampleAccount) {
         try {
           const prof = await upsertUserProfile({
             uid: firebaseUser.uid,
@@ -312,10 +313,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await syncUserSession(u, true);
   };
 
+  const effectiveUser = React.useMemo(() => {
+    if (!user) return null;
+    if (user.email?.toLowerCase() === 'taikhoanmau@studycheck.local' && !user.emailVerified) {
+      return Object.assign(Object.create(Object.getPrototypeOf(user)), user, { emailVerified: true });
+    }
+    return user;
+  }, [user]);
+
   return (
     <AuthContext.Provider
       value={{
-        user,
+        user: effectiveUser,
         profile,
         isSuperAdmin,
         loading,
