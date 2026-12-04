@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
-  ChevronDown,
   ClipboardCheck,
   FilePlus2,
   HelpCircle,
@@ -41,6 +40,7 @@ import { MobileBottomNav } from './LiquidGlass/MobileBottomNav';
 import { HamburgerButton, NavigationDrawer } from './LiquidGlass/NavigationDrawer';
 import { TabContentFade } from './LiquidGlass/SlidingTabs';
 import { WaterRippleButton } from './LiquidGlass/WaterRippleButton';
+import { ThemeToggle } from './LiquidGlass/ThemeToggle';
 import { CalmDots, CalmProgressBar } from './CalmLoadingIndicator';
 
 function lazyWithRetry<T extends React.ComponentType<any>>(
@@ -98,9 +98,6 @@ type AppView =
   | 'analytics'
   | 'history'
   | 'admin';
-
-const PRIMARY_HEADER_TABS: AppView[] = ['dashboard', 'upload', 'exams', 'practice'];
-const OVERFLOW_HEADER_TABS: AppView[] = ['quiz', 'leaderboard', 'analytics', 'history', 'admin'];
 
 const ALL_VIEWS: AppView[] = [
   'dashboard',
@@ -401,10 +398,6 @@ export const AuthenticatedShell: React.FC = () => {
       : []),
   ];
 
-  const primaryNavItems = navItems.filter((item) => PRIMARY_HEADER_TABS.includes(item.id));
-  const overflowNavItems = navItems.filter((item) => OVERFLOW_HEADER_TABS.includes(item.id));
-  const activeOverflowItem = overflowNavItems.find((item) => item.id === activeView);
-
   const nowIso = new Date().toISOString();
   const duePracticeCount = practiceItems.filter(
     (p) => !p.nextReviewAt || p.nextReviewAt <= nowIso
@@ -517,186 +510,177 @@ export const AuthenticatedShell: React.FC = () => {
     </React.Suspense>
   );
 
+  const SIDEBAR_LABELS: Record<string, string> = {
+    dashboard: 'Tổng quan',
+    upload: 'Kiểm định',
+    exams: 'Đề kiểm tra',
+    practice: 'Luyện tập',
+    quiz: 'Trắc nghiệm',
+    analytics: 'Thống kê',
+    leaderboard: 'Xếp hạng',
+    history: 'Lịch sử',
+    admin: 'Admin',
+  };
+  const SIDEBAR_MAIN: AppView[] = ['dashboard', 'upload', 'exams', 'practice', 'quiz'];
+  const SIDEBAR_EXTRA: AppView[] = ['analytics', 'leaderboard', 'history', 'admin'];
+  const sidebarMain = SIDEBAR_MAIN.map((id) => navItems.find((n) => n.id === id)).filter(
+    (n): n is (typeof navItems)[number] => Boolean(n)
+  );
+  const sidebarExtra = SIDEBAR_EXTRA.map((id) => navItems.find((n) => n.id === id)).filter(
+    (n): n is (typeof navItems)[number] => Boolean(n)
+  );
+
+  const renderSidebarItem = (item: (typeof navItems)[number], layoutKey: string) => {
+    const Icon = item.icon;
+    const active = activeView === item.id || (activeView === 'report' && item.id === 'upload');
+    const showBadge = item.id === 'practice' && duePracticeCount > 0;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        aria-current={active ? 'page' : undefined}
+        onClick={(e) => handleNavItemClick(e.currentTarget, item.id)}
+        className={`nav-item relative w-full min-h-[40px] flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-[13px] text-left transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300 ${
+          active
+            ? 'text-[#0369A1] dark:text-sky-200 font-semibold'
+            : 'text-[#475B78] dark:text-[#A9BCD6] hover:text-[#0F1F38] dark:hover:text-white hover:bg-[#EEF4FA] dark:hover:bg-sky-400/10 font-medium'
+        }`}
+      >
+        {active && (
+          <motion.span
+            layoutId={layoutKey}
+            aria-hidden="true"
+            transition={
+              prefersReduced
+                ? { duration: 0 }
+                : { type: 'spring', stiffness: 520, damping: 38, mass: 0.65 }
+            }
+            className="absolute inset-0 rounded-xl bg-[#E0F2FE] dark:bg-sky-400/15 border border-[#BAE0F7] dark:border-sky-400/30"
+          />
+        )}
+        <span className="relative z-10 flex items-center gap-3 min-w-0">
+          <Icon className="w-4 h-4 shrink-0" />
+          <span className="truncate">{SIDEBAR_LABELS[item.id] ?? item.shortLabel}</span>
+        </span>
+        {showBadge && (
+          <span
+            aria-label={`${duePracticeCount} câu cần ôn`}
+            className="relative z-10 min-w-[20px] h-5 px-1.5 rounded-full bg-[#D97706] text-white text-[10px] font-bold tabular-nums inline-flex items-center justify-center shrink-0"
+          >
+            {duePracticeCount > 99 ? '99+' : duePracticeCount}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const renderSidebarBody = (layoutKey: string) => (
+    <div className="flex flex-col h-full">
+      <div className="space-y-1">{sidebarMain.map((i) => renderSidebarItem(i, layoutKey))}</div>
+      <div className="my-3 h-px bg-[#DCE8F4] dark:bg-sky-400/15" aria-hidden="true" />
+      <div className="space-y-1">{sidebarExtra.map((i) => renderSidebarItem(i, layoutKey))}</div>
+      <div className="mt-auto pt-4">
+        <button
+          type="button"
+          onClick={() => handleNavigate('upload')}
+          className="w-full text-left rounded-xl p-3.5 bg-gradient-to-br from-[#0369A1] to-[#0A2342] text-white cursor-pointer transition-transform duration-150 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300"
+        >
+          <span
+            className="block text-[17px] leading-tight"
+            style={{ fontFamily: "'Dancing Script', cursive" }}
+          >
+            Học thông minh · Vươn tới tương lai
+          </span>
+          <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-sky-100">
+            Kiểm định ngay <span aria-hidden="true">→</span>
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const brandButton = (
+    <button
+      type="button"
+      onClick={() => handleNavigate('dashboard')}
+      className="inline-flex items-center gap-2.5 cursor-pointer text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300"
+    >
+      <span
+        aria-hidden="true"
+        className="size-9 rounded-xl bg-[#0284C7] text-white flex items-center justify-center shrink-0"
+      >
+        <svg viewBox="0 0 24 24" fill="none" className="size-[18px]" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+          <path d="m9 10 2 2 4-4" />
+        </svg>
+      </span>
+      <span className="min-w-0">
+        <span className="block font-display text-[15px] font-bold tracking-tight text-[#0F1F38] dark:text-[#EAF2FF] whitespace-nowrap">
+          {BRAND_CONFIG.name}
+        </span>
+        <span className="block text-[10px] font-medium text-[#475B78] dark:text-[#A9BCD6] whitespace-nowrap">
+          GDPT 2018 · 10 môn
+        </span>
+      </span>
+    </button>
+  );
+
   return (
-    <div className="sc-auth-shell min-h-dvh flex flex-col">
+    <div className="sc-auth-shell min-h-dvh flex flex-col lg:pl-60">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-[#0284C7] focus:text-white focus:font-bold focus:text-xs focus:shadow-lg"
       >
         Chuyển đến nội dung chính
       </a>
-      {/* Unified Sticky Editorial Academic Header */}
-      <header className="sticky top-0 z-[45] no-print glass-nav">
-        <div className="mx-auto w-full max-w-[1320px] px-3.5 sm:px-6 h-[60px] md:h-16 flex items-center justify-between gap-3">
-          {/* Brand + Mobile/Tablet Drawer Trigger */}
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
-            <div className="lg:hidden">
-              <HamburgerButton
-                buttonRef={hamburgerBtnRef}
-                open={mobileMenuOpen}
-                controlsId={mobileNavDrawerId}
-                onToggle={() => setMobileMenuOpen((v) => !v)}
-              />
-            </div>
 
-            <button
-              type="button"
-              onClick={() => handleNavigate('dashboard')}
-              className="inline-flex items-center gap-2.5 cursor-pointer shrink-0 group rounded-xl py-1 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
-            >
-              <span
-                aria-hidden="true"
-                className="size-8 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shadow-[0_6px_14px_-4px_rgba(37,99,235,0.45)] group-hover:bg-[#1746A2] transition-colors duration-150"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  className="size-[18px]"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
-                  <path d="m9 10 2 2 4-4" />
-                </svg>
-              </span>
-              <span className="font-display text-[15px] sm:text-[17px] font-bold tracking-tight text-[#172033] dark:text-[#E6EFFC] whitespace-nowrap">
-                {BRAND_CONFIG.name}
-              </span>
-            </button>
+      {/* Fixed left sidebar (desktop) */}
+      <aside
+        aria-label="Thanh điều hướng"
+        className="hidden lg:flex fixed inset-y-0 left-0 z-40 w-60 flex-col gap-5 px-3.5 py-4 no-print bg-white border-r border-[#DCE8F4] dark:bg-[#08182F] dark:border-sky-400/20"
+      >
+        <div className="px-1">{brandButton}</div>
+        <nav aria-label="Điều hướng chính" className="flex-1 min-h-0 overflow-y-auto">
+          {renderSidebarBody('sc-sidebar-active')}
+        </nav>
+      </aside>
+
+      {/* Slim top bar */}
+      <header className="sticky top-0 z-[45] no-print glass-nav">
+        <div className="w-full px-3.5 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0 lg:hidden">
+            <HamburgerButton
+              buttonRef={hamburgerBtnRef}
+              open={mobileMenuOpen}
+              controlsId={mobileNavDrawerId}
+              onToggle={() => setMobileMenuOpen((v) => !v)}
+            />
+            <span className="font-display text-[15px] font-bold tracking-tight text-[#0F1F38] dark:text-[#EAF2FF] whitespace-nowrap">
+              {BRAND_CONFIG.name}
+            </span>
           </div>
 
-          {/* Primary Desktop Navigation + Overflow Menu */}
-          <nav
-            aria-label="Điều hướng chính"
-            className="hidden lg:flex items-center gap-1 min-w-0"
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            aria-label="Tìm kiếm nhanh (Ctrl+K)"
+            title="Tìm kiếm nhanh (Ctrl+K)"
+            className="hidden sm:flex items-center gap-2 h-9 w-full max-w-sm px-3 rounded-xl text-xs text-[#475B78] dark:text-[#A9BCD6] bg-[#F4F8FC] dark:bg-[#0B1E3B]/85 hover:bg-[#EAF2FA] dark:hover:bg-sky-400/10 border border-[#DCE8F4] dark:border-sky-400/25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300"
           >
-            {primaryNavItems.map((item) => {
-              const active =
-                activeView === item.id ||
-                (activeView === 'report' && item.id === 'upload');
-              const showBadge = item.id === 'practice' && duePracticeCount > 0;
+            <Search className="size-3.5 shrink-0" />
+            <span className="flex-1 text-left truncate">Tìm kiếm nhanh... (Ctrl + K)</span>
+          </button>
 
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => handleNavigate(item.id)}
-                  className={`relative inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl text-[13px] font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
-                    active
-                      ? 'text-[#1746A2] dark:text-[#93C5FD]'
-                      : 'text-[#525E75] dark:text-[#94A3B8] hover:text-[#172033] dark:hover:text-[#E6EFFC] hover:bg-[#F1F5FA] dark:hover:bg-[#111B30]'
-                  }`}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="sc-header-active-tab"
-                      aria-hidden="true"
-                      transition={
-                        prefersReduced
-                          ? { duration: 0 }
-                          : { type: 'spring', stiffness: 520, damping: 38, mass: 0.65 }
-                      }
-                      className="absolute inset-0 rounded-xl bg-[#EAF2FF] dark:bg-[#2563EB]/20 border border-[#BFDBFE] dark:border-[#3B82F6]/35"
-                    />
-                  )}
-                  <span className="relative z-10">{item.shortLabel}</span>
-                  {showBadge && (
-                    <span
-                      aria-label={`${duePracticeCount} câu cần ôn`}
-                      className="relative z-10 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center"
-                    >
-                      {duePracticeCount > 99 ? '99+' : duePracticeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-
-            {/* Overflow Menu ("Thêm") holding Leaderboard, Analytics, History, and Admin */}
-            <div ref={moreMenuRef} className="relative">
-              <button
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={moreMenuOpen}
-                onClick={() => setMoreMenuOpen((v) => !v)}
-                className={`inline-flex items-center gap-1 min-h-[38px] px-3 py-2 rounded-xl text-[13px] font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
-                  activeOverflowItem
-                    ? 'bg-[#EAF2FF] dark:bg-[#2563EB]/20 text-[#1746A2] dark:text-[#93C5FD] border border-[#BFDBFE] dark:border-[#3B82F6]/35'
-                    : 'text-[#525E75] dark:text-[#94A3B8] hover:text-[#172033] dark:hover:text-[#E6EFFC] hover:bg-[#F1F5FA] dark:hover:bg-[#111B30] border border-transparent'
-                }`}
-              >
-                <span>{activeOverflowItem ? activeOverflowItem.shortLabel : 'Thêm'}</span>
-                <ChevronDown
-                  className={`size-3.5 transition-transform duration-150 ${
-                    moreMenuOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {moreMenuOpen && (
-                <div
-                  role="menu"
-                  aria-label="Tính năng bổ sung"
-                  className="absolute right-0 top-[calc(100%+8px)] z-[60] w-64 rounded-2xl bg-white dark:bg-[#111B30] border border-[#E6ECF5] dark:border-[#1E293B] shadow-xl shadow-slate-900/10 dark:shadow-black/50 p-1.5 space-y-0.5"
-                >
-                  {overflowNavItems.map((item) => {
-                    const Icon = item.icon;
-                    const active = activeView === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="menuitem"
-                        aria-current={active ? 'page' : undefined}
-                        onClick={() => handleNavigate(item.id)}
-                        className={`w-full min-h-[42px] flex items-center gap-3 px-3 py-2 rounded-xl text-left cursor-pointer transition-colors duration-150 ${
-                          active
-                            ? 'bg-[#EAF2FF] dark:bg-[#2563EB]/20 text-[#1746A2] dark:text-[#93C5FD] font-semibold'
-                            : 'text-[#172033] dark:text-[#E6EFFC] hover:bg-[#F1F5FA] dark:hover:bg-[#0D1628]'
-                        }`}
-                      >
-                        <span
-                          className={`size-8 rounded-lg flex items-center justify-center shrink-0 ${
-                            active
-                              ? 'bg-[#2563EB] text-white'
-                              : 'bg-[#F1F5FA] dark:bg-[#0D1628] text-[#525E75] dark:text-[#94A3B8]'
-                          }`}
-                        >
-                          <Icon className="size-4" />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-xs font-semibold truncate">{item.label}</span>
-                          <span className="block text-[11px] text-[#525E75] dark:text-[#94A3B8] truncate">
-                            {item.hint}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </nav>
-
-          {/* Right Utility Cluster: Quick Command Palette + Account Menu */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
               aria-label="Tìm kiếm nhanh (Ctrl+K)"
-              title="Tìm kiếm nhanh (Ctrl+K)"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] min-w-[40px] md:min-w-0 px-2.5 sm:px-3 rounded-xl text-xs font-medium text-[#525E75] dark:text-[#94A3B8] hover:text-[#172033] dark:hover:text-[#E6EFFC] bg-[#F1F5FA] dark:bg-[#111B30] hover:bg-[#EAF2FF] dark:hover:bg-[#1E293B] border border-[#E6ECF5] dark:border-[#1E293B] transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              className="sm:hidden inline-flex items-center justify-center size-10 rounded-xl text-[#475B78] dark:text-[#A9BCD6] hover:bg-[#EEF4FA] dark:hover:bg-sky-400/10 cursor-pointer"
             >
-              <Search className="size-4 sm:size-3.5 shrink-0" />
-              <span className="hidden xl:inline">Tìm nhanh</span>
-              <kbd className="hidden md:inline font-mono text-[10px] px-1.5 py-0.5 rounded-md bg-white dark:bg-[#0D1628] border border-[#E6ECF5] dark:border-[#334155] text-[#525E75] dark:text-[#94A3B8]">
-                Ctrl K
-              </kbd>
+              <Search className="size-4" />
             </button>
-
+            <ThemeToggle />
             <AccountMenu showIdentityText />
           </div>
         </div>
@@ -704,7 +688,7 @@ export const AuthenticatedShell: React.FC = () => {
 
       <MaintenanceBanner config={systemStatus} />
 
-      {/* Mobile & Tablet Navigation Drawer (All Routes Preserved) */}
+      {/* Mobile & tablet drawer */}
       <NavigationDrawer
         id={mobileNavDrawerId}
         open={mobileMenuOpen}
@@ -715,10 +699,10 @@ export const AuthenticatedShell: React.FC = () => {
         footer={
           <div className="space-y-2.5">
             <div className="px-2">
-              <p className="text-xs font-semibold text-[#172033] dark:text-[#E6EFFC] truncate">
+              <p className="text-xs font-semibold text-[#0F1F38] dark:text-[#EAF2FF] truncate">
                 {profile?.displayName || user.displayName || user.email}
               </p>
-              <p className="text-[11px] text-[#525E75] dark:text-[#94A3B8]">
+              <p className="text-[11px] text-[#475B78] dark:text-[#A9BCD6]">
                 {isSuperAdmin ? 'Super Admin' : `Học sinh · Lớp ${profile?.grade || '10'}`}
               </p>
             </div>
@@ -733,83 +717,14 @@ export const AuthenticatedShell: React.FC = () => {
               <LogOut className="w-3.5 h-3.5" />
               <span>Đăng xuất</span>
             </button>
-            <div className="pt-2 border-t border-[#E6ECF5] dark:border-[#1E293B] flex items-center justify-between px-2">
-              <div>
-                <p className="text-[10px] text-[#525E75] dark:text-[#94A3B8]">Phát triển bởi</p>
-                <p className="text-[11px] font-bold text-[#172033] dark:text-[#E6EFFC]">
-                  {BRAND_CONFIG.authorName}
-                </p>
-              </div>
-            </div>
+            <p className="px-2 pt-2 border-t border-[#DCE8F4] dark:border-sky-400/15 text-[11px] text-[#475B78] dark:text-[#A9BCD6]">
+              Phát triển bởi <strong className="font-bold text-[#0F1F38] dark:text-[#EAF2FF]">{BRAND_CONFIG.authorName}</strong>
+            </p>
           </div>
         }
       >
-        <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#525E75] dark:text-[#94A3B8]">
-          Điều hướng
-        </p>
-        <div className="space-y-1">
-          {navItems
-            .filter((item) => item.id !== 'admin')
-            .map((item) => {
-              const Icon = item.icon;
-              const active =
-                activeView === item.id || (activeView === 'report' && item.id === 'upload');
-              const showBadge = item.id === 'practice' && duePracticeCount > 0;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={(e) => handleNavItemClick(e.currentTarget, item.id)}
-                  className={`nav-item w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-sm text-left transition-colors duration-150 cursor-pointer ${
-                    active
-                      ? 'bg-[#EAF2FF] dark:bg-[#2563EB]/20 text-[#1746A2] dark:text-[#93C5FD] font-semibold border border-[#BFDBFE] dark:border-[#3B82F6]/35'
-                      : 'text-[#172033] dark:text-[#CBD5E1] hover:bg-[#F1F5FA] dark:hover:bg-[#111B30] font-medium border border-transparent'
-                  }`}
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {showBadge && (
-                    <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#E11D48] text-white text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0">
-                      {duePracticeCount > 99 ? '99+' : duePracticeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-        </div>
-
-        {isSuperAdmin && (
-          <div className="mt-5 pt-4 border-t border-[#E6ECF5] dark:border-[#1E293B]">
-            <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#525E75] dark:text-[#94A3B8]">
-              Quản trị
-            </p>
-            {navItems
-              .filter((item) => item.id === 'admin')
-              .map((item) => {
-                const Icon = item.icon;
-                const active = activeView === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-current={active ? 'page' : undefined}
-                    onClick={(e) => handleNavItemClick(e.currentTarget, item.id)}
-                    className={`nav-item w-full min-h-[44px] flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-left transition-colors duration-150 cursor-pointer ${
-                      active
-                        ? 'bg-[#EAF2FF] dark:bg-[#2563EB]/20 text-[#1746A2] dark:text-[#93C5FD] font-semibold border border-[#BFDBFE] dark:border-[#3B82F6]/35'
-                        : 'text-[#172033] dark:text-[#CBD5E1] hover:bg-[#F1F5FA] dark:hover:bg-[#111B30] font-medium border border-transparent'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-          </div>
-        )}
+        <div className="px-1 pb-3">{brandButton}</div>
+        {renderSidebarBody('sc-drawer-active')}
       </NavigationDrawer>
 
       <CommandPalette
@@ -826,8 +741,7 @@ export const AuthenticatedShell: React.FC = () => {
         onSelectAnalysis={(analysisId) => handleNavigate('history', analysisId)}
       />
 
-      {/* Unified Editorial Main Workspace */}
-      <main id="main-content" tabIndex={-1} className="focus:outline-none flex-1 min-w-0 w-full mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-24 md:pb-12">
+      <main id="main-content" tabIndex={-1} className="focus:outline-none flex-1 min-w-0 w-full mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-24 md:pb-12">
         {renderActiveWorkspaceView()}
       </main>
 
