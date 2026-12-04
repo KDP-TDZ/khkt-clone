@@ -144,6 +144,18 @@ import {
   type BearApiReasoningEffort,
 } from './bearApiProvider.js';
 import { resolveScopedApiKeyForStage } from './singleKeyService.js';
+import {
+  sliceJsonDocument,
+  isTruncationFinishReason,
+  looksLikeTruncatedJson,
+  normalizeFinishReason,
+  type ModelFinishReason,
+} from '../core/modelOutput.js';
+import {
+  findUncoveredAssignedBlockIds,
+  normalizeSalvagedClaim,
+  salvageTruncatedGradingPayload,
+} from '../core/gradingSalvage.js';
 
 export interface TokenTelemetry {
   promptTokens: number;
@@ -164,13 +176,9 @@ function repairJsonLikeText(rawText: string): string {
   const trimmed = (rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (!trimmed) return '{}';
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  let candidate = fenced && fenced[1] ? fenced[1].trim() : trimmed;
-  const fb = candidate.indexOf('{');
-  const lb = candidate.lastIndexOf('}');
-  if (fb >= 0 && lb > fb) {
-    candidate = candidate.slice(fb, lb + 1);
-  }
-  return candidate;
+  const body = fenced && fenced[1] ? fenced[1].trim() : trimmed;
+  // Handles both "draft object then final answer" and "cut off at the token cap" payloads.
+  return sliceJsonDocument(body);
 }
 
 function normalizeJsonEscapeAndControlChars(jsonCandidate: string): string {
@@ -295,14 +303,17 @@ export interface RawKnowledgeEvalResult {
 
 /**
  * Strictly parses and validates KnowledgeAnalysis JSON output.
- * Never silently falls back to empty `{ claims: [], coverageItems: [] }` when the model output
- * is empty, truncated, or malformed — throws a retryable `GRADING_JSON_INVALID` error instead.
+ *
+ * Never silently falls back to `{ claims: [], coverageItems: [] }` when the model output is
+ * empty, truncated, or malformed. Truncation (either reported by the provider via
+ * `finish_reason` or structurally detected here) raises `AI_OUTPUT_TRUNCATED` so callers can
+ * retry with a bigger output budget instead of blaming the model's JSON formatting.
  */
 export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledgeEvalResult {
   const trimmed = (rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (!trimmed || trimmed === '{}') {
     throw new Error(
-      'GRADING_JSON_INVALID: Mô hình AI trả về phản hồi rỗng khi kiểm định kiến thức. Vui lòng thử chấm lại.'
+      'AI_OUTPUT_TRUNCATED: Mô hình AI trả về phản hồi rỗng khi kiểm định kiến thức (không có JSON hợp lệ nào được sinh ra). Vui lòng thử chấm lại.'
     );
   }
 
@@ -322,8 +333,13 @@ export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledge
 
   if (lastParseErr || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     const detail = lastParseErr instanceof Error ? lastParseErr.message : 'Cấu trúc JSON không hợp lệ';
+    if (looksLikeTruncatedJson(candidate)) {
+      throw new Error(
+        `AI_OUTPUT_TRUNCATED: Phản hồi chấm điểm từ AI bị cắt cụt giữa chừng (JSON chưa đóng: ${detail.slice(0, 120)}). Hệ thống sẽ tự động chấm lại với ngân sách token lớn hơn — vui lòng bấm Thử lại.`
+      );
+    }
     throw new Error(
-      `GRADING_JSON_INVALID: Phản hồi chấm điểm từ AI bị cắt cụt hoặc sai định dạng JSON (${detail.slice(0, 120)}). Hệ thống không trả kết quả rỗng giả — vui lòng thử lại.`
+      `GRADING_JSON_INVALID: Phản hồi chấm điểm từ AI sai định dạng JSON (${detail.slice(0, 120)}). Hệ thống không trả kết quả rỗng giả — vui lòng thử lại.`
     );
   }
 
@@ -337,6 +353,22 @@ export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledge
   if (obj.coverageItems !== undefined && !Array.isArray(obj.coverageItems)) {
     throw new Error(
       'GRADING_JSON_INVALID: Trường coverageItems trong phản hồi kiểm định không đúng định dạng mảng.'
+    );
+  }
+
+  // Every claim must be an object carrying verbatim sourceText — otherwise downstream dedupe,
+  // anchoring and Firestore writes would receive `undefined` fields and corrupt the report.
+  const invalidClaimIndex = (obj.claims as unknown[]).findIndex(
+    (claim) =>
+      !claim ||
+      typeof claim !== 'object' ||
+      Array.isArray(claim) ||
+      typeof (claim as { sourceText?: unknown }).sourceText !== 'string' ||
+      !(claim as { sourceText: string }).sourceText.trim()
+  );
+  if (invalidClaimIndex >= 0) {
+    throw new Error(
+      `GRADING_JSON_INVALID: Mệnh đề thứ ${invalidClaimIndex + 1} trong phản hồi AI thiếu "sourceText" nguyên văn hoặc không phải đối tượng JSON. Vui lòng chấm lại.`
     );
   }
 
@@ -422,6 +454,37 @@ interface ProviderJsonResult<T> {
   systemFingerprint?: string;
 }
 
+/**
+ * Parses the raw model output, upgrading a provider-reported truncation
+ * (`finish_reason: "length"`) into the same `AI_OUTPUT_TRUNCATED` signal the parser raises.
+ */
+function parseModelJsonWithTruncationGuard<T>(
+  rawText: string,
+  finishReason: ModelFinishReason | undefined,
+  params: { strictJsonParser?: (rawText: string) => T; fallbackJson: string }
+): T {
+  try {
+    return params.strictJsonParser
+      ? params.strictJsonParser(rawText)
+      : safeParseModelJson<T>(rawText, params.fallbackJson);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (isTruncationFinishReason(finishReason) && !message.includes('AI_OUTPUT_TRUNCATED')) {
+      const truncationErr = new Error(
+        `AI_OUTPUT_TRUNCATED: Nhà cung cấp AI dừng giữa chừng vì hết ngân sách token đầu ra (finish_reason=${finishReason}) nên JSON bị cắt cụt. Chi tiết: ${message.slice(0, 160)}`
+      ) as Error & { rawModelOutput?: string; finishReason?: ModelFinishReason };
+      truncationErr.rawModelOutput = rawText;
+      truncationErr.finishReason = finishReason;
+      throw truncationErr;
+    }
+    if (err instanceof Error) {
+      // Keep the raw payload so an upper layer can try to salvage complete claims.
+      (err as Error & { rawModelOutput?: string }).rawModelOutput = rawText;
+    }
+    throw err;
+  }
+}
+
 async function generateJsonWithProviderDetailed<T>(params: {
   modelId: string;
   prompt: string;
@@ -438,10 +501,11 @@ async function generateJsonWithProviderDetailed<T>(params: {
   slot?: AdaptiveSlotNumber;
   tokensOut: TokenTelemetry;
 }): Promise<ProviderJsonResult<T>> {
-  const parseOutput = (rawText: string): T =>
-    params.strictJsonParser
-      ? params.strictJsonParser(rawText)
-      : safeParseModelJson<T>(rawText, params.fallbackJson);
+  const parseOutput = (rawText: string, finishReason: ModelFinishReason | undefined): T =>
+    parseModelJsonWithTruncationGuard<T>(rawText, finishReason, {
+      strictJsonParser: params.strictJsonParser,
+      fallbackJson: params.fallbackJson,
+    });
 
   if (isGeminiModelId(params.modelId)) {
     const resp = await callWithTimeout(
@@ -461,7 +525,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
     );
     accumulateRawTokens(params.tokensOut, resp);
     return {
-      data: parseOutput(resp.text),
+      data: parseOutput(resp.text, resp.finishReason),
       resolvedModel: resp.resolvedModel || params.modelId,
       ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
     };
@@ -492,7 +556,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
     );
     accumulateRawTokens(params.tokensOut, resp);
     return {
-      data: parseOutput(resp.text),
+      data: parseOutput(resp.text, resp.finishReason),
       resolvedModel: resp.resolvedModel || params.modelId,
       ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
     };
@@ -521,7 +585,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
     );
     accumulateRawTokens(params.tokensOut, resp);
     return {
-      data: parseOutput(resp.text),
+      data: parseOutput(resp.text, resp.finishReason),
       resolvedModel: resp.resolvedModel || params.modelId,
       ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
     };
@@ -545,7 +609,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
     );
     accumulateRawTokens(params.tokensOut, resp);
     return {
-      data: parseOutput(resp.text),
+      data: parseOutput(resp.text, resp.finishReason),
       resolvedModel: resp.resolvedModel || params.modelId,
       ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
     };
@@ -574,10 +638,74 @@ async function generateJsonWithProviderDetailed<T>(params: {
   );
   accumulateRawTokens(params.tokensOut, resp);
   return {
-    data: parseOutput(resp.text),
+    data: parseOutput(resp.text, resp.finishReason),
     resolvedModel: resp.resolvedModel || mistralModel,
     ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
   };
+}
+
+/**
+ * Ceiling for the single "retry with a bigger output budget" hop after a truncation.
+ * Kept well under provider hard limits so reasoning models still have room to think.
+ */
+const TRUNCATION_RETRY_MAX_OUTPUT_TOKENS = 8192;
+
+/**
+ * Generates JSON from the provider, and — when the first attempt is cut off by the output-token
+ * cap — retries exactly once on the SAME model with a larger budget before the router is allowed
+ * to fail over. This is the difference between "grade failed, user must retry" and a silent
+ * recovery, and it keeps grading deterministic because the same model still produces the result.
+ */
+async function generateJsonWithTruncationRetry<T>(params: {
+  modelId: string;
+  prompt: string;
+  thinkingTier: 'minimal' | 'low' | 'medium';
+  maxOutputTokens: number;
+  timeoutMs?: number;
+  groqSchemaHint: string;
+  fallbackJson: string;
+  strictJsonParser?: (rawText: string) => T;
+  temperature?: number;
+  seed?: number;
+  strictModelLock?: boolean;
+  stage?: AdaptiveStageCode;
+  slot?: AdaptiveSlotNumber;
+  tokensOut: TokenTelemetry;
+  /** Remaining wall-clock budget for the current grading slot (Infinity when unbounded). */
+  getRemainingBudgetMs?: () => number;
+}): Promise<ProviderJsonResult<T>> {
+  const { getRemainingBudgetMs, ...callParams } = params;
+  try {
+    return await generateJsonWithProviderDetailed<T>(callParams);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!message.includes('AI_OUTPUT_TRUNCATED')) throw err;
+
+    const bumpedBudget = Math.min(
+      TRUNCATION_RETRY_MAX_OUTPUT_TOKENS,
+      Math.max(callParams.maxOutputTokens + 2048, Math.ceil(callParams.maxOutputTokens * 1.5))
+    );
+    if (bumpedBudget <= callParams.maxOutputTokens) throw err;
+
+    const remaining = getRemainingBudgetMs ? getRemainingBudgetMs() : Number.POSITIVE_INFINITY;
+    if (remaining < 6_000) {
+      // Not enough wall-clock left to regenerate safely — surface the truncation honestly.
+      throw err;
+    }
+
+    console.warn(
+      `[Grading] Model ${callParams.modelId} hit the output token cap at max_tokens=${callParams.maxOutputTokens}; ` +
+        `retrying once with max_tokens=${bumpedBudget} (${Math.round(remaining)}ms budget left).`
+    );
+
+    return generateJsonWithProviderDetailed<T>({
+      ...callParams,
+      maxOutputTokens: bumpedBudget,
+      ...(Number.isFinite(remaining)
+        ? { timeoutMs: Math.max(4_000, Math.min(callParams.timeoutMs ?? remaining - 500, remaining - 500)) }
+        : {}),
+    });
+  }
 }
 
 async function generateJsonWithProvider<T>(params: {
@@ -596,7 +724,7 @@ async function generateJsonWithProvider<T>(params: {
   slot?: AdaptiveSlotNumber;
   tokensOut: TokenTelemetry;
 }): Promise<T> {
-  const res = await generateJsonWithProviderDetailed(params);
+  const res = await generateJsonWithTruncationRetry<T>(params);
   return res.data;
 }
 
@@ -1786,7 +1914,7 @@ export class KnowledgeAnalysisService {
             remainingForSlot !== null
               ? Math.max(3_500, Math.min(slotParams.timeoutMs ?? 16_000, remainingForSlot - 250))
               : slotParams.timeoutMs ?? 18_000;
-          return generateJsonWithProviderDetailed<RawKnowledgeEvalResult>({
+          return generateJsonWithTruncationRetry<RawKnowledgeEvalResult>({
             modelId,
             prompt: slotParams.promptText,
             thinkingTier: slotParams.thinkingTier,
@@ -1801,9 +1929,66 @@ export class KnowledgeAnalysisService {
             tokensOut,
             fallbackJson: '{"claims":[],"coverageItems":[],"strengths":[],"weaknesses":[],"suggestions":[]}',
             groqSchemaHint: gradeSchemaHint,
+            getRemainingBudgetMs: () =>
+              slotDeadlineMs !== null ? slotDeadlineMs - Date.now() : Number.POSITIVE_INFINITY,
           });
         },
       });
+    };
+
+    /**
+     * Last-resort recovery for a grading call that the provider cut off (`finish_reason: length`)
+     * even after the budget-bumped retry. We keep every *complete* claim the model already produced,
+     * but only when that set covers ALL blocks assigned to the call — otherwise a student would
+     * silently receive a report about only part of their document, which is worse than a clean retry.
+     */
+    const trySalvageTruncatedGrading = (
+      rawText: string,
+      assignedBlocks: GradingClusterBlock[]
+    ): RawKnowledgeEvalResult | null => {
+      try {
+        const salvaged = salvageTruncatedGradingPayload(rawText || '');
+        if (salvaged.claims.length === 0) return null;
+
+        const claims = salvaged.claims
+          .map((claim) => normalizeSalvagedClaim(claim))
+          .filter((claim): claim is NonNullable<typeof claim> => claim !== null);
+        if (claims.length === 0) return null;
+
+        const uncovered = findUncoveredAssignedBlockIds(
+          assignedBlocks.map((b) => b.blockId),
+          claims,
+          (claimList) =>
+            findUncoveredGradableBlocks(
+              assignedBlocks,
+              claimList,
+              isNonGradableLeadInClaim
+            ).uncoveredBlocks.map((b) => b.blockId)
+        );
+        if (uncovered.length > 0) {
+          console.warn(
+            `[Grading] Truncated payload rescued partially but ${uncovered.length}/${assignedBlocks.length} ` +
+              `assigned blocks are missing (${uncovered.slice(0, 6).join(', ')}) — refusing partial report.`
+          );
+          return null;
+        }
+
+        console.warn(
+          `[Grading] Recovered ${claims.length} complete claims from a truncated payload covering all ` +
+            `${assignedBlocks.length} assigned blocks.`
+        );
+
+        return {
+          claims,
+          coverageItems: salvaged.coverageItems as RawKnowledgeEvalResult['coverageItems'],
+          strengths: salvaged.strengths as unknown as RawKnowledgeEvalResult['strengths'],
+          weaknesses: salvaged.weaknesses as unknown as RawKnowledgeEvalResult['weaknesses'],
+          suggestions: salvaged.suggestions as unknown as RawKnowledgeEvalResult['suggestions'],
+        };
+      } catch (err) {
+        console.warn('[Grading] Truncated-payload salvage failed cleanly:', err);
+        return null;
+      }
     };
 
     const maxGradeOutputTokens =
@@ -1819,6 +2004,8 @@ export class KnowledgeAnalysisService {
     let rawEval: RawKnowledgeEvalResult;
     const gradeModelsUsed: string[] = [];
     const gradeProvidersUsed: AiProviderId[] = [];
+    const salvagedClusterIndexes = new Set<number>();
+    let singlePassSalvaged = false;
 
     if (gradingClusters.length >= 2 && !forceSinglePass) {
       const slot1Primary = resolvedPrimaryModel;
@@ -1874,8 +2061,13 @@ export class KnowledgeAnalysisService {
       const clusterPayloadsByIndex: Array<RawKnowledgeEvalResult | null> = new Array(
         gradingClusters.length
       ).fill(null);
+      // Remembers the raw (cut-off) model output per cluster so it can still be salvaged later
+      // if the follow-up retry never gets a chance to run (tight wall-clock budget).
+      const failedClusterRawOutput = new Map<number, { rawText: string; blocks: GradingClusterBlock[] }>();
       const clusterErrors: unknown[] = [];
-      const clusterOutputTokens = 2816;
+      // Reasoning-capable graders spend a chunk of the cap on hidden reasoning before emitting JSON.
+      // 2816 was tight enough that detailed clusters were routinely cut off mid-object.
+      const clusterOutputTokens = 4096;
 
       type WaveFollowUpJob =
         | {
@@ -1897,6 +2089,8 @@ export class KnowledgeAnalysisService {
             targetPages: number[];
             alternateSlot: AdaptiveSlotNumber;
             alternateModels: { primary: string; fallback: string };
+            /** Provider cut the JSON off at the output-token cap (not a transport/format failure). */
+            truncated?: boolean;
           };
 
       // Execute clusters in parallel waves of 2 using locked BearAPI GPT-6 Sol
@@ -1975,6 +2169,12 @@ export class KnowledgeAnalysisService {
             }
           } else {
             clusterErrors.push(outcome.reason);
+            const reasonMessage =
+              outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+            const rawCutOff = (outcome.reason as Error & { rawModelOutput?: string })?.rawModelOutput;
+            if (rawCutOff) {
+              failedClusterRawOutput.set(cluster.index, { rawText: rawCutOff, blocks: cluster.blocks });
+            }
             followUpJobs.push({
               kind: 'retry',
               clusterIndex: cluster.index,
@@ -1984,6 +2184,7 @@ export class KnowledgeAnalysisService {
               targetPages: cluster.pageNumbers,
               alternateSlot,
               alternateModels,
+              truncated: reasonMessage.includes('AI_OUTPUT_TRUNCATED'),
             });
           }
         }
@@ -2003,7 +2204,13 @@ export class KnowledgeAnalysisService {
                   preferredFallbackModelId: job.alternateModels.fallback,
                   slot: job.alternateSlot,
                   partKey: `${job.kind === 'compensation' ? 'comp' : 'retry'}_${job.clusterId}_s${job.alternateSlot}`,
-                  maxOutputTokens: job.kind === 'compensation' ? 2304 : clusterOutputTokens,
+                  // A retry caused by hitting the token cap gets a bigger budget up-front.
+                  maxOutputTokens:
+                    job.kind === 'compensation'
+                      ? 2816
+                      : job.truncated
+                        ? 6144
+                        : clusterOutputTokens,
                   thinkingTier: 'low',
                   timeoutMs: followUpHopTimeout,
                   overallTimeoutMs: followUpOverallTimeout,
@@ -2030,7 +2237,23 @@ export class KnowledgeAnalysisService {
                 }
               } catch (jobErr) {
                 if (job.kind === 'retry') {
-                  clusterErrors.push(jobErr);
+                  const rawOutput = (jobErr as Error & { rawModelOutput?: string }).rawModelOutput;
+                  const salvaged = rawOutput
+                    ? trySalvageTruncatedGrading(rawOutput, job.targetBlocks)
+                    : null;
+                  if (salvaged) {
+                    salvagedClusterIndexes.add(job.clusterIndex);
+                    clusterPayloadsByIndex[job.clusterIndex] = {
+                      ...salvaged,
+                      claims: filterClaimsToAssignedCluster(
+                        salvaged.claims || [],
+                        job.targetBlocks.map((b) => b.blockId),
+                        job.targetPages
+                      ),
+                    };
+                  } else {
+                    clusterErrors.push(jobErr);
+                  }
                 } else {
                   console.warn(`Targeted coverage compensation skipped for ${job.clusterId}:`, jobErr);
                 }
@@ -2038,6 +2261,24 @@ export class KnowledgeAnalysisService {
             })
           );
         }
+      }
+
+      // Safety net: a cluster whose follow-up retry was skipped (budget) may still be recoverable
+      // when the provider's cut-off output already covered every block it was assigned.
+      for (const [clusterIndex, failed] of failedClusterRawOutput.entries()) {
+        if (clusterPayloadsByIndex[clusterIndex]) continue;
+        const salvaged = trySalvageTruncatedGrading(failed.rawText, failed.blocks);
+        if (!salvaged) continue;
+        salvagedClusterIndexes.add(clusterIndex);
+        const cluster = gradingClusters[clusterIndex];
+        clusterPayloadsByIndex[clusterIndex] = {
+          ...salvaged,
+          claims: filterClaimsToAssignedCluster(
+            salvaged.claims || [],
+            cluster.blockIds,
+            cluster.pageNumbers
+          ),
+        };
       }
 
       const validClusterPayloads = clusterPayloadsByIndex.filter(
@@ -2055,21 +2296,56 @@ export class KnowledgeAnalysisService {
         NonNullable<RawKnowledgeEvalResult['suggestions']>[number]
       >(validClusterPayloads);
     } else {
-      const singleGradeRes = await runGradeSlot({
-        promptText: analysisPrompt,
-        preferredPrimaryModelId: resolvedPrimaryModel,
-        preferredFallbackModelId: resolvedFallbackModel,
-        slot: 1,
-        partKey: 'single_grade_bearapi',
-        maxOutputTokens: Math.max(maxGradeOutputTokens, 4096),
-        thinkingTier: 'low',
-        timeoutMs: 180_000,
-        overallTimeoutMs: Math.min(210_000, Math.max(45_000, remainingBudgetMs(8_000))),
-      });
-      primaryRoutedResult = singleGradeRes;
-      rawEval = singleGradeRes.data.data;
-      gradeModelsUsed.push(singleGradeRes.actualModel);
-      gradeProvidersUsed.push(detectProviderIdFromModel(singleGradeRes.actualModel));
+      const singlePassBlocks: GradingClusterBlock[] = pages.flatMap((p) =>
+        (p.blocks || []).map((b) => ({
+          pageNumber: p.pageNumber,
+          blockId: b.blockId,
+          text: b.extractedText || '',
+          textType: b.textType,
+          confidence: b.confidence,
+        }))
+      );
+      try {
+        const singleGradeRes = await runGradeSlot({
+          promptText: analysisPrompt,
+          preferredPrimaryModelId: resolvedPrimaryModel,
+          preferredFallbackModelId: resolvedFallbackModel,
+          slot: 1,
+          partKey: 'single_grade_bearapi',
+          maxOutputTokens: Math.max(maxGradeOutputTokens, 4096),
+          thinkingTier: 'low',
+          timeoutMs: 180_000,
+          overallTimeoutMs: Math.min(210_000, Math.max(45_000, remainingBudgetMs(8_000))),
+        });
+        primaryRoutedResult = singleGradeRes;
+        rawEval = singleGradeRes.data.data;
+        gradeModelsUsed.push(singleGradeRes.actualModel);
+        gradeProvidersUsed.push(detectProviderIdFromModel(singleGradeRes.actualModel));
+      } catch (singleErr) {
+        // The provider cut the JSON off at the token cap even after the budget-bumped retry.
+        // Recover the complete claims it did produce — but only a full-coverage set.
+        const rawOutput = (singleErr as Error & { rawModelOutput?: string }).rawModelOutput;
+        const salvaged = rawOutput ? trySalvageTruncatedGrading(rawOutput, singlePassBlocks) : null;
+        if (!salvaged) throw singleErr;
+
+        if (!primaryRoutedResult) {
+          primaryRoutedResult = {
+            data: { data: salvaged, resolvedModel: resolvedPrimaryModel },
+            modelId: resolvedPrimaryModel,
+            requestedModel: resolvedPrimaryModel,
+            actualModel: resolvedPrimaryModel,
+            usedFallback: false,
+            usedOverride: false,
+            cached: false,
+            promptVersion: GRADING_PROMPT_VERSION,
+            configVersion: effectiveConfig.configVersion || 1,
+          };
+        }
+        rawEval = salvaged;
+        singlePassSalvaged = true;
+        gradeModelsUsed.push(resolvedPrimaryModel);
+        gradeProvidersUsed.push(detectProviderIdFromModel(resolvedPrimaryModel));
+      }
     }
 
     const validStatuses = new Set<ClaimStatus>([
@@ -2444,6 +2720,8 @@ export class KnowledgeAnalysisService {
       gradeModelsUsed.length > 1
         ? Array.from(new Set(gradeModelsUsed)).join(' + ')
         : primaryRoutedResult.actualModel;
+    // Salvaged outputs come from a cut-off generation — record that so audits stay truthful.
+    const gradingUsedSalvagedOutput = salvagedClusterIndexes.size > 0 || singlePassSalvaged;
 
     // Reconcile coverageItems strictly against the pre-built FixedRubric when textbook rubric exists
     let coverageItems: KnowledgeCoverageItem[] = [];
@@ -2535,6 +2813,12 @@ export class KnowledgeAnalysisService {
       webGroundingEnabled: Boolean(enableWebGrounding),
       deterministicSeed: DETERMINISTIC_GRADING_SEED,
       adaptiveApiPlan: adaptiveApiPlanAudit,
+      ...(gradingUsedSalvagedOutput
+        ? {
+            recoveredFromTruncation: true,
+            recoveredClusterIndexes: Array.from(salvagedClusterIndexes).sort((a, b) => a - b),
+          }
+        : {}),
     };
 
     const accuracyBreakdown = {

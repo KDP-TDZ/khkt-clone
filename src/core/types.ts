@@ -223,6 +223,10 @@ export interface GradingAuditMetadata {
   webGroundingEnabled: boolean;
   deterministicSeed: number;
   adaptiveApiPlan?: AdaptiveApiPlanAudit;
+  /** True when a cut-off (finish_reason=length) AI output was recovered instead of failing the grade. */
+  recoveredFromTruncation?: boolean;
+  /** Indexes of the grading clusters whose payload had to be salvaged from a truncated response. */
+  recoveredClusterIndexes?: number[];
 }
 
 export interface KnowledgeCoverageItem {

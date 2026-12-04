@@ -301,6 +301,10 @@ export function classifyProviderFailure(err: unknown): {
   if (msg.includes('vượt quá thời gian chờ') || msg.includes('AbortError') || msg.includes('timed out')) {
     return { code: 'AI_TIMEOUT', shouldCooldown: false };
   }
+  if (msg.includes('AI_OUTPUT_TRUNCATED')) {
+    // The provider answered fine — it just ran out of output tokens. Never cool the provider down.
+    return { code: 'AI_OUTPUT_TRUNCATED', shouldCooldown: false };
+  }
   if (msg.includes('UNCONFIGURED')) {
     return { code: 'PROVIDER_UNCONFIGURED', shouldCooldown: false };
   }
@@ -443,7 +447,10 @@ export function isTransientProviderError(err: unknown): boolean {
     msg.includes('502') ||
     msg.includes('RESOURCE_EXHAUSTED') ||
     msg.includes('UNAVAILABLE') ||
-    msg.includes('ECONNRESET')
+    msg.includes('ECONNRESET') ||
+    // A model that cannot fit its JSON in the output cap should be retried once (the slot already
+    // retries with a larger budget) instead of surfacing a hard failure to the student.
+    msg.includes('AI_OUTPUT_TRUNCATED')
   );
 }
 
@@ -937,6 +944,7 @@ export async function executeRoutedAiTask<T>(params: {
           timestamp: new Date().toISOString(),
         });
         if (
+          reason.includes('AI_OUTPUT_TRUNCATED') ||
           reason.includes('GRADING_JSON_INVALID') ||
           reason.includes('GEMINI_API_KEY_UNCONFIGURED') ||
           reason.includes('BEARAPI_API_KEY_UNCONFIGURED') ||

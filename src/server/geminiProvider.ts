@@ -1,4 +1,5 @@
 import { extractJsonStringFromModelOutput } from './groqProvider.js';
+import { type ModelFinishReason, normalizeFinishReason } from '../core/modelOutput.js';
 
 export const GEMINI_API_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
@@ -36,6 +37,7 @@ export interface GeminiCallResult {
   candidateTokens: number;
   totalTokens: number;
   systemFingerprint?: string;
+  finishReason?: ModelFinishReason;
   usageMetadata?: {
     promptTokenCount?: number;
     candidatesTokenCount?: number;
@@ -239,7 +241,11 @@ export async function executeGeminiChatCompletion(
   let data: {
     model?: string;
     system_fingerprint?: string;
-    choices?: Array<{ message?: { content?: unknown }; text?: string }>;
+    choices?: Array<{
+      message?: { content?: unknown };
+      text?: string;
+      finish_reason?: string | null;
+    }>;
     usage?: {
       prompt_tokens?: number;
       completion_tokens?: number;
@@ -296,6 +302,7 @@ export async function executeGeminiChatCompletion(
       text: finalText,
       modelUsed: resolvedModel,
       resolvedModel,
+      finishReason: normalizeFinishReason(firstChoice?.finish_reason),
       ...(typeof data.system_fingerprint === 'string' && data.system_fingerprint.trim()
         ? { systemFingerprint: data.system_fingerprint.trim() }
         : {}),

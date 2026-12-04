@@ -1,5 +1,6 @@
 import { getActiveMistralApiKeySync } from './singleKeyService.js';
 import { extractJsonStringFromModelOutput } from './groqProvider.js';
+import { type ModelFinishReason, normalizeFinishReason } from '../core/modelOutput.js';
 
 export const MISTRAL_API_URL = 'https://api.mistral.ai/v1/chat/completions';
 
@@ -37,6 +38,7 @@ export interface MistralCallResult {
   candidateTokens: number;
   totalTokens: number;
   systemFingerprint?: string;
+  finishReason?: ModelFinishReason;
   usageMetadata?: {
     promptTokenCount?: number;
     candidatesTokenCount?: number;
@@ -198,7 +200,10 @@ export async function callMistralChatCompletion(
 
   const data = JSON.parse(rawText) as {
     model?: string;
-    choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }>;
+    choices?: Array<{
+      message?: { content?: string | Array<{ type?: string; text?: string }> };
+      finish_reason?: string | null;
+    }>;
     usage?: {
       prompt_tokens?: number;
       completion_tokens?: number;
@@ -230,6 +235,7 @@ export async function callMistralChatCompletion(
     text: finalText,
     modelUsed: resolvedModel,
     resolvedModel,
+    finishReason: normalizeFinishReason(data?.choices?.[0]?.finish_reason),
     promptTokens,
     candidateTokens,
     totalTokens,

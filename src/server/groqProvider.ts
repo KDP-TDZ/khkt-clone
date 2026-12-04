@@ -1,4 +1,9 @@
 import crypto from 'node:crypto';
+import {
+  sliceJsonDocument,
+  type ModelFinishReason,
+  normalizeFinishReason,
+} from '../core/modelOutput.js';
 import { resolveActiveGroqApiKey } from './singleKeyService.js';
 
 export const GROQ_API_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
@@ -156,21 +161,8 @@ export function extractJsonStringFromModelOutput(raw: string): string {
   const trimmed = (raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (!trimmed) return '{}';
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  if (fenced && fenced[1]) {
-    const inner = fenced[1].trim();
-    const fb = inner.indexOf('{');
-    const lb = inner.lastIndexOf('}');
-    if (fb >= 0 && lb > fb) {
-      return inner.slice(fb, lb + 1);
-    }
-    return inner;
-  }
-  const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return trimmed.slice(firstBrace, lastBrace + 1);
-  }
-  return trimmed;
+  const body = (fenced && fenced[1] ? fenced[1] : trimmed).trim();
+  return sliceJsonDocument(body);
 }
 
 export interface GroqCompletionResult {
@@ -180,6 +172,7 @@ export interface GroqCompletionResult {
   totalTokens: number;
   resolvedModel?: string;
   systemFingerprint?: string;
+  finishReason?: ModelFinishReason;
 }
 
 type GroqMessageContentPart =
@@ -245,7 +238,10 @@ async function executeGroqRequest(params: {
 
     const data = (await res.json()) as {
       system_fingerprint?: string;
-      choices?: Array<{ message?: { content?: string; reasoning?: string } }>;
+      choices?: Array<{
+        message?: { content?: string; reasoning?: string };
+        finish_reason?: string | null;
+      }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
 
@@ -268,6 +264,7 @@ async function executeGroqRequest(params: {
         candidateTokens: data.usage?.completion_tokens || 0,
         totalTokens: data.usage?.total_tokens || 0,
         resolvedModel: `groq:${params.groqModel}`,
+        finishReason: normalizeFinishReason(data.choices?.[0]?.finish_reason),
         ...(typeof data.system_fingerprint === 'string' && data.system_fingerprint.trim()
           ? { systemFingerprint: data.system_fingerprint.trim() }
           : {}),

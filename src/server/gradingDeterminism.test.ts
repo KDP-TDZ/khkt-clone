@@ -136,17 +136,25 @@ const BIOLOGY_10_CHUNKS: ReferenceChunk[] = [
 ];
 
 test('parseAndValidateKnowledgeEvalJson rejects empty, truncated, or missing-claims JSON instead of silent fallback', () => {
-  assert.throws(() => parseAndValidateKnowledgeEvalJson(''), /GRADING_JSON_INVALID/);
-  assert.throws(() => parseAndValidateKnowledgeEvalJson('{}'), /GRADING_JSON_INVALID/);
+  // Empty payload = the model produced no usable JSON at all.
+  assert.throws(() => parseAndValidateKnowledgeEvalJson(''), /AI_OUTPUT_TRUNCATED/);
+  assert.throws(() => parseAndValidateKnowledgeEvalJson('{}'), /AI_OUTPUT_TRUNCATED/);
+  // Cut off mid-object/mid-status: must be classified as TRUNCATION, not a generic format error.
   assert.throws(
     () =>
       parseAndValidateKnowledgeEvalJson(
         '{"claims":[{"sourcePage":1,"sourceText":"s = v.t","evaluationStatus":"CORR'
       ),
-    /GRADING_JSON_INVALID/
+    /AI_OUTPUT_TRUNCATED/
   );
+  // Well-formed JSON that simply has no claims array is a contract violation.
   assert.throws(
     () => parseAndValidateKnowledgeEvalJson('{"coverageItems":[],"strengths":[]}'),
+    /GRADING_JSON_INVALID/
+  );
+  // Malformed (not truncated) JSON keeps the format-error code.
+  assert.throws(
+    () => parseAndValidateKnowledgeEvalJson('{"claims": [1, 2, 3]}'),
     /GRADING_JSON_INVALID/
   );
 

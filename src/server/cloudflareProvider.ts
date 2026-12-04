@@ -1,5 +1,6 @@
 import { extractJsonStringFromModelOutput } from './groqProvider.js';
 import { resolveActiveCloudflareCredentials } from './singleKeyService.js';
+import { type ModelFinishReason, normalizeFinishReason } from '../core/modelOutput.js';
 
 export const CF_RESCUE_MODEL_STRONG = 'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 export const CF_RESCUE_MODEL_FAST = 'cf:@cf/meta/llama-3.1-8b-instruct-fast';
@@ -61,6 +62,7 @@ export interface CloudflareCompletionResult {
   totalTokens: number;
   resolvedModel?: string;
   systemFingerprint?: string;
+  finishReason?: ModelFinishReason;
 }
 
 type CloudflareMessageContentPart =
@@ -117,7 +119,7 @@ async function executeCloudflareRequest(params: {
 
     const data = (await res.json()) as {
       system_fingerprint?: string;
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{ message?: { content?: string }; finish_reason?: string | null }>;
       result?: { response?: string };
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
@@ -140,6 +142,7 @@ async function executeCloudflareRequest(params: {
         candidateTokens: data.usage?.completion_tokens || 0,
         totalTokens: data.usage?.total_tokens || 0,
         resolvedModel: `cf:${params.cfModel}`,
+        finishReason: normalizeFinishReason(data.choices?.[0]?.finish_reason),
         ...(typeof data.system_fingerprint === 'string' && data.system_fingerprint.trim()
           ? { systemFingerprint: data.system_fingerprint.trim() }
           : {}),
@@ -217,7 +220,8 @@ export async function callCloudflareChatCompletion(params: {
     messages.push({ role: 'user', content: params.prompt });
   }
 
-  const maxTokens = Math.min(4096, Math.max(128, params.maxOutputTokens || 2048));
+  // Never clamp below what the caller asked for unless the model's hard ceiling requires it (8192).
+  const maxTokens = Math.min(8192, Math.max(128, params.maxOutputTokens || 2048));
   const effectiveTemperature =
     typeof params.temperature === 'number' && Number.isFinite(params.temperature)
       ? Math.max(0, Math.min(2, params.temperature))

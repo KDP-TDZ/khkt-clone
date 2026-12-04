@@ -237,7 +237,7 @@ async function requireSuperAdmin(req: Request, res: Response, next: NextFunction
   }
 }
 
-function mapGeminiErrorResponse(
+export function mapGeminiErrorResponse(
   err: unknown,
   includeDebug = false
 ): {
@@ -282,12 +282,21 @@ function mapGeminiErrorResponse(
       }
     : {};
 
+  if (msg.includes('AI_OUTPUT_TRUNCATED')) {
+    return {
+      status: 503,
+      code: 'AI_OUTPUT_TRUNCATED',
+      error:
+        'AI chấm bài dừng giữa chừng vì hết ngân sách token đầu ra nên kết quả kiểm định chưa trọn vẹn. Hệ thống đã tự chấm lại với ngân sách lớn hơn nhưng vẫn chưa đủ — vui lòng bấm Thử lại (bài rất dài có thể chia nhỏ thành 2 tài liệu để chấm chính xác hơn).',
+      ...debugExtras,
+    };
+  }
   if (msg.includes('GRADING_JSON_INVALID')) {
     return {
       status: 502,
       code: 'GRADING_JSON_INVALID',
       error:
-        'Phản hồi kiểm định từ AI bị cắt cụt hoặc sai định dạng JSON. Hệ thống đã chặn kết quả rỗng giả để tránh chấm sai — vui lòng bấm Thử lại.',
+        'Phản hồi kiểm định từ AI sai định dạng JSON. Hệ thống đã chặn kết quả rỗng giả để tránh chấm sai — vui lòng bấm Thử lại.',
       ...debugExtras,
     };
   }

@@ -1,4 +1,5 @@
 import { extractJsonStringFromModelOutput } from './groqProvider.js';
+import { type ModelFinishReason, normalizeFinishReason } from '../core/modelOutput.js';
 
 export const DEFAULT_BEARAPI_BASE_URL = 'https://api.bearapiai.com/v1';
 
@@ -182,6 +183,7 @@ export interface BearApiCallResult {
   modelUsed: string;
   resolvedModel: string;
   systemFingerprint?: string;
+  finishReason?: ModelFinishReason;
   promptTokens: number;
   candidateTokens: number;
   totalTokens: number;
@@ -246,6 +248,7 @@ interface ParsedChatCompletionPayload {
   content: string;
   model?: string;
   systemFingerprint?: string;
+  finishReason?: string;
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -277,6 +280,7 @@ function applySseDataLine(
     systemFingerprint?: string;
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     sawFinishReason?: boolean;
+    finishReason?: string;
     done: boolean;
   },
   rawModel: string
@@ -300,6 +304,7 @@ function applySseDataLine(
     output_text?: string;
     response?: {
       model?: string;
+      status?: string;
       output_text?: string;
       output?: Array<{ content?: unknown }>;
       usage?: {
@@ -340,6 +345,9 @@ function applySseDataLine(
 
   if (chunk.type === 'response.completed' || chunk.type === 'message_stop') {
     if (chunk.response?.model && !acc.model) acc.model = chunk.response.model;
+    if (chunk.response?.status === 'incomplete' && !acc.finishReason) {
+      acc.finishReason = 'length';
+    }
     if (chunk.response?.usage && !acc.usage) {
       const ru = chunk.response.usage;
       const pt = ru.prompt_tokens ?? ru.input_tokens ?? 0;
@@ -376,6 +384,9 @@ function applySseDataLine(
     }
     if (choice.finish_reason) {
       acc.sawFinishReason = true;
+      if (typeof choice.finish_reason === 'string') {
+        acc.finishReason = choice.finish_reason;
+      }
     }
     if (acc.sawFinishReason && chunk.usage) {
       acc.done = true;
@@ -408,6 +419,7 @@ export function parseBearApiSseText(
     model?: string;
     systemFingerprint?: string;
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    finishReason?: string;
     done: boolean;
   } = {
     contentParts: [],
@@ -423,6 +435,7 @@ export function parseBearApiSseText(
     content: acc.contentParts.join(''),
     model: acc.model,
     systemFingerprint: acc.systemFingerprint,
+    finishReason: acc.finishReason,
     usage: acc.usage,
   };
 }
@@ -431,6 +444,7 @@ function parseBearApiJsonPayload(rawText: string): ParsedChatCompletionPayload {
   const data = JSON.parse(rawText) as {
     model?: string;
     system_fingerprint?: string;
+    status?: string;
     output_text?: string;
     content?: unknown;
     choices?: Array<{
@@ -439,6 +453,7 @@ function parseBearApiJsonPayload(rawText: string): ParsedChatCompletionPayload {
         reasoning_content?: string;
       };
       text?: string;
+      finish_reason?: string | null;
     }>;
     usage?: {
       prompt_tokens?: number;
@@ -458,6 +473,8 @@ function parseBearApiJsonPayload(rawText: string): ParsedChatCompletionPayload {
     content,
     model: data.model,
     systemFingerprint: data.system_fingerprint,
+    finishReason:
+      firstChoice?.finish_reason || (data.status === 'incomplete' ? 'length' : undefined),
     usage: data.usage,
   };
 }
@@ -479,6 +496,7 @@ async function readBearApiSuccessResponse(
       systemFingerprint?: string;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       sawFinishReason?: boolean;
+      finishReason?: string;
       done: boolean;
     } = {
       contentParts: [],
@@ -536,6 +554,7 @@ async function readBearApiSuccessResponse(
       content: acc.contentParts.join(''),
       model: acc.model,
       systemFingerprint: acc.systemFingerprint,
+      finishReason: acc.finishReason,
       usage: acc.usage,
     };
   }
@@ -810,6 +829,7 @@ export async function callBearApiChatCompletion(
     text: finalText,
     modelUsed: resolvedModel,
     resolvedModel,
+    finishReason: normalizeFinishReason(parsedPayload.finishReason),
     ...(parsedPayload.systemFingerprint ? { systemFingerprint: parsedPayload.systemFingerprint } : {}),
     promptTokens,
     candidateTokens,
