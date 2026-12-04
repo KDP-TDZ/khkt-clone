@@ -27,6 +27,7 @@ import {
   validateCloudflareToken,
 } from './singleKeyService.js';
 import { DEFAULT_TASK_MODELS, MODEL_CATALOG, UNIFIED_VERIFY_MODEL } from './modelDefaults.js';
+import { executeGeminiChatCompletion } from './geminiProvider.js';
 
 test('isMistralModelId, isGroqModelId, isCloudflareModelId, and prefix strippers handle 3-provider IDs cleanly', () => {
   assert.equal(isMistralModelId('mistral:mistral-small-latest'), true);
@@ -96,10 +97,10 @@ test('extractJsonStringFromModelOutput strips markdown fences and surrounding pr
 
 test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps optional BearAPI/Cloudflare entries', () => {
   assert.equal(MODEL_CATALOG[0].provider, 'gemini');
-  assert.equal(MODEL_CATALOG[0].modelId, 'gemini:gemini-3.8-flash');
+  assert.equal(MODEL_CATALOG[0].modelId, 'gemini:gemini-4-hydrogen');
   const ids = MODEL_CATALOG.map((m) => m.modelId);
-  assert.ok(ids.includes('gemini:gemini-3.8-flash'));
-  assert.ok(ids.includes('gemini:gemini-2.5-flash'));
+  assert.ok(ids.includes('gemini:gemini-4-hydrogen'));
+  assert.ok(ids.includes('gemini:gemini-3.6-flash'));
   assert.ok(ids.includes('mistral:mistral-small-latest'));
   assert.ok(ids.includes('mistral:ministral-8b-latest'));
   assert.ok(ids.includes('groq:openai/gpt-oss-120b'));
@@ -111,7 +112,7 @@ test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps 
 
   // Vision models exist on Gemini, Mistral, Groq, Cloudflare
   assert.equal(
-    MODEL_CATALOG.find((m) => m.modelId === 'gemini:gemini-3.8-flash')?.supportsMultimodal,
+    MODEL_CATALOG.find((m) => m.modelId === 'gemini:gemini-4-hydrogen')?.supportsMultimodal,
     true
   );
   assert.equal(
@@ -127,22 +128,22 @@ test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps 
     true
   );
 
-  // Core Kiểm định & OCR tasks default to Gemini 3.8 Flash -> Mistral Small
+  // Core Kiểm định & OCR tasks default to Gemini 4 Hydrogen -> Gemini 3.6 Flash
   const primaryVerificationTasks = [
     'curriculum_extraction',
     'knowledge_analysis',
     'completeness_analysis',
   ] as const;
   for (const t of primaryVerificationTasks) {
-    assert.equal(DEFAULT_TASK_MODELS[t].defaultModel, 'gemini:gemini-3.8-flash');
-    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'mistral:mistral-small-latest');
-    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.0_gemini_mistral_groq');
+    assert.equal(DEFAULT_TASK_MODELS[t].defaultModel, 'gemini:gemini-4-hydrogen');
+    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'gemini:gemini-3.6-flash');
+    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.1_gemini4_hydrogen');
     assert.equal(DEFAULT_TASK_MODELS[t].enableFallback, true);
   }
   assert.equal(DEFAULT_TASK_MODELS.claim_validation.defaultModel, UNIFIED_VERIFY_MODEL);
-  assert.equal(DEFAULT_TASK_MODELS.claim_validation.fallbackModel, 'gemini:gemini-2.5-flash');
+  assert.equal(DEFAULT_TASK_MODELS.claim_validation.fallbackModel, 'gemini:gemini-3.6-flash');
 
-  // Quiz & fast tasks default to Groq -> Gemini 2.5 Flash (never BearAPI)
+  // Quiz & fast tasks default to Groq -> Gemini 3.6 Flash (never BearAPI)
   const auxiliaryTasks = [
     'subject_classification',
     'quiz_blueprint',
@@ -154,9 +155,51 @@ test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps 
   ] as const;
   for (const t of auxiliaryTasks) {
     assert.equal(DEFAULT_TASK_MODELS[t].defaultModel.startsWith('groq:'), true);
-    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'gemini:gemini-2.5-flash');
-    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.0_gemini_mistral_groq');
+    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'gemini:gemini-3.6-flash');
+    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.1_gemini4_hydrogen');
     assert.equal(DEFAULT_TASK_MODELS[t].enableFallback, true);
+  }
+});
+
+test('executeGeminiChatCompletion strips gemini: prefix and sends clean OpenAI-compatible payload', async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedUrl = '';
+  let capturedHeaders: Record<string, string> = {};
+  let capturedBody: Record<string, unknown> = {};
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    capturedUrl = String(input);
+    capturedHeaders = (init?.headers as Record<string, string>) || {};
+    capturedBody = JSON.parse(String(init?.body || '{}'));
+    return new Response(
+      JSON.stringify({
+        model: 'gemini-4-hydrogen',
+        choices: [{ message: { content: '{"ok":true}' } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const outcome = await executeGeminiChatCompletion({
+      modelId: 'gemini:gemini-4-hydrogen',
+      prompt: 'Test JSON',
+      jsonMode: true,
+      apiKeyOverride: 'AIzaTestKey123456',
+    });
+
+    assert.equal(outcome.ok, true);
+    assert.equal(
+      capturedUrl,
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'
+    );
+    assert.equal(capturedHeaders.Authorization, 'Bearer AIzaTestKey123456');
+    assert.equal(capturedHeaders['Content-Type'], 'application/json');
+    assert.equal(capturedBody.model, 'gemini-4-hydrogen');
+    assert.equal(String(capturedBody.model).includes('gemini:'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 

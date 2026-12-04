@@ -138,7 +138,7 @@ test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly without BearA
     assert.equal(quizFreeRes.actualModel.startsWith('groq:'), true);
     assert.equal(calledQuizFree.length, 1);
 
-    // 3) When GROQ_API_KEY is unset, Quiz falls back cleanly to gemini:gemini-2.5-flash
+    // 3) When GROQ_API_KEY is unset, Quiz falls back cleanly to gemini:gemini-3.6-flash
     delete process.env.GROQ_API_KEY;
     delete process.env.MISTRAL_API_KEY;
     const calledQuizGeminiFallback: string[] = [];
@@ -151,8 +151,8 @@ test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly without BearA
         return { ok: true, used: modelId };
       },
     });
-    assert.equal(quizFallbackRes.actualModel, 'gemini:gemini-2.5-flash');
-    assert.deepEqual(calledQuizGeminiFallback, ['gemini:gemini-2.5-flash']);
+    assert.equal(quizFallbackRes.actualModel, 'gemini:gemini-3.6-flash');
+    assert.deepEqual(calledQuizGeminiFallback, ['gemini:gemini-3.6-flash']);
 
     const snap = getProviderHealthSnapshot();
     assert.equal(snap.gemini.configured, true);

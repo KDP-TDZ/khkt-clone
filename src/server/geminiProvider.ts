@@ -3,9 +3,9 @@ import { extractJsonStringFromModelOutput } from './groqProvider.js';
 export const GEMINI_API_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
 
-export const GEMINI_PRIMARY_MODEL = 'gemini:gemini-3.8-flash';
-export const GEMINI_FAST_MODEL = 'gemini:gemini-2.5-flash';
-export const GEMINI_VISION_MODEL = 'gemini:gemini-3.8-flash';
+export const GEMINI_PRIMARY_MODEL = 'gemini:gemini-4-hydrogen';
+export const GEMINI_FAST_MODEL = 'gemini:gemini-3.6-flash';
+export const GEMINI_VISION_MODEL = 'gemini:gemini-4-hydrogen';
 
 export interface GeminiImageInput {
   mimeType: string;
@@ -54,9 +54,9 @@ export function isGeminiModelId(modelId: string | null | undefined): boolean {
 }
 
 export function stripGeminiPrefix(modelId: string): string {
-  const trimmed = String(modelId || '').trim();
-  if (trimmed.toLowerCase().startsWith('gemini:')) {
-    return trimmed.slice('gemini:'.length).trim();
+  let trimmed = String(modelId || '').trim();
+  while (trimmed.toLowerCase().startsWith('gemini:')) {
+    trimmed = trimmed.slice('gemini:'.length).trim();
   }
   return trimmed;
 }
@@ -127,7 +127,10 @@ export async function executeGeminiChatCompletion(
     };
   }
 
-  const rawModel = stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL) || 'gemini-3.8-flash';
+  const rawModel =
+    stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL)
+      .replace(/^gemini:/i, '')
+      .trim() || 'gemini-4-hydrogen';
   const messages: Array<{
     role: 'system' | 'user';
     content: string | Array<Record<string, unknown>>;
@@ -180,6 +183,8 @@ export async function executeGeminiChatCompletion(
 
   const rawText = await res.text();
   if (!res.ok) {
+    const rawSnippet = rawText.slice(0, 400);
+    console.error('[GeminiProvider Error]', rawModel, res.status, rawSnippet);
     let errDetail = rawText.slice(0, 320);
     try {
       const parsed = JSON.parse(rawText);
@@ -187,12 +192,16 @@ export async function executeGeminiChatCompletion(
     } catch {
       // keep raw snippet
     }
+    const detailWithRaw =
+      rawSnippet && !errDetail.includes(rawSnippet.slice(0, 60))
+        ? `${errDetail} | raw: ${rawSnippet.slice(0, 180)}`
+        : errDetail;
     if (res.status === 429) {
       return {
         ok: false,
         retryable: true,
         status: 429,
-        error: `Gemini 429 RESOURCE_EXHAUSTED (${rawModel}): ${errDetail}`,
+        error: `Gemini 429 RESOURCE_EXHAUSTED (${rawModel}): ${detailWithRaw}`,
       };
     }
     if (res.status === 401 || res.status === 403) {
@@ -200,7 +209,7 @@ export async function executeGeminiChatCompletion(
         ok: false,
         retryable: false,
         status: res.status,
-        error: `Gemini ${res.status} API_KEY_INVALID (${rawModel}): ${errDetail}`,
+        error: `Gemini ${res.status} API_KEY_INVALID (${rawModel}): ${detailWithRaw}`,
       };
     }
     if (res.status === 404) {
@@ -208,7 +217,7 @@ export async function executeGeminiChatCompletion(
         ok: false,
         retryable: true,
         status: 404,
-        error: `Gemini 404 NOT_FOUND (${rawModel}): ${errDetail}`,
+        error: `Gemini 404 NOT_FOUND (${rawModel}): ${detailWithRaw}`,
       };
     }
     if (res.status >= 500) {
@@ -216,14 +225,14 @@ export async function executeGeminiChatCompletion(
         ok: false,
         retryable: true,
         status: res.status,
-        error: `Gemini ${res.status} UNAVAILABLE (${rawModel}): ${errDetail}`,
+        error: `Gemini ${res.status} UNAVAILABLE (${rawModel}): ${detailWithRaw}`,
       };
     }
     return {
       ok: false,
       retryable: false,
       status: res.status,
-      error: `Gemini HTTP ${res.status} (${rawModel}): ${errDetail}`,
+      error: `Gemini HTTP ${res.status} (${rawModel}): ${detailWithRaw}`,
     };
   }
 

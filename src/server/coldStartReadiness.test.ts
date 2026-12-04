@@ -173,7 +173,7 @@ test('executeRoutedAiTask routes cleanly across official Gemini + Mistral + Groq
 
     const attemptedModels: string[] = [];
     const cfg: SystemAiConfig = {
-      ...makeTestConfig('gemini:gemini-3.8-flash', 'mistral:mistral-small-latest'),
+      ...makeTestConfig('gemini:gemini-4-hydrogen', 'gemini:gemini-3.6-flash'),
       taskModels: { ...DEFAULT_TASK_MODELS },
     };
 
@@ -197,7 +197,7 @@ test('executeRoutedAiTask routes cleanly across official Gemini + Mistral + Groq
       },
     });
 
-    assert.equal(gradeRes.modelId, 'gemini:gemini-3.8-flash');
+    assert.equal(gradeRes.modelId, 'gemini:gemini-4-hydrogen');
     assert.equal(quizRes.modelId.startsWith('groq:'), true);
     assert.equal(attemptedModels.some((m) => m.startsWith('bear:')), false);
   } finally {

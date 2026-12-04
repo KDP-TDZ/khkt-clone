@@ -1117,8 +1117,8 @@ import crypto5 from "node:crypto";
 // src/server/modelDefaults.ts
 var MODEL_CATALOG = [
   {
-    modelId: "gemini:gemini-3.8-flash",
-    displayName: "Google Gemini \xB7 Gemini 3.8 Flash (M\u1EB7c \u0111\u1ECBnh \xB7 Ki\u1EC3m \u0111\u1ECBnh & OCR)",
+    modelId: "gemini:gemini-4-hydrogen",
+    displayName: "Google Gemini \xB7 Gemini 4 Hydrogen (M\u1EB7c \u0111\u1ECBnh \xB7 Ki\u1EC3m \u0111\u1ECBnh & OCR)",
     provider: "gemini",
     tier: "free",
     strengths: "Model ch\xEDnh h\xE3ng Google Gemini \u2014 m\u1EB7c \u0111\u1ECBnh cho Ki\u1EC3m \u0111\u1ECBnh ki\u1EBFn th\u1EE9c, ph\xE2n t\xEDch \u0111\u1ED9 bao ph\u1EE7 v\xE0 OCR \u1EA3nh ch\u1EE5p t\xE0i li\u1EC7u.",
@@ -1126,11 +1126,11 @@ var MODEL_CATALOG = [
     supportsGoogleSearch: false
   },
   {
-    modelId: "gemini:gemini-2.5-flash",
-    displayName: "Google Gemini \xB7 Gemini 2.5 Flash (Nhanh \xB7 D\u1EF1 ph\xF2ng)",
+    modelId: "gemini:gemini-3.6-flash",
+    displayName: "Google Gemini \xB7 Gemini 3.6 Flash (Nhanh \xB7 D\u1EF1 ph\xF2ng)",
     provider: "gemini",
     tier: "free",
-    strengths: "T\u1ED1c \u0111\u1ED9 cao, \u1ED5n \u0111\u1ECBnh \u2014 d\u1EF1 ph\xF2ng ch\xEDnh h\xE3ng cho t\u1EA1o c\xE2u h\u1ECFi tr\u1EAFc nghi\u1EC7m, flashcard v\xE0 c\xE1c t\xE1c v\u1EE5 nhanh.",
+    strengths: "T\u1ED1c \u0111\u1ED9 cao, \u1ED5n \u0111\u1ECBnh \u2014 d\u1EF1 ph\xF2ng ch\xEDnh h\xE3ng cho ki\u1EC3m \u0111\u1ECBnh, t\u1EA1o c\xE2u h\u1ECFi tr\u1EAFc nghi\u1EC7m, flashcard v\xE0 c\xE1c t\xE1c v\u1EE5 nhanh.",
     supportsMultimodal: true,
     supportsGoogleSearch: false
   },
@@ -1234,85 +1234,85 @@ var MODEL_CATALOG = [
     supportsGoogleSearch: false
   }
 ];
-var UNIFIED_PRIMARY_MODEL = "gemini:gemini-3.8-flash";
-var UNIFIED_FALLBACK_MODEL = "mistral:mistral-small-latest";
-var TASK_MODELS_SCHEMA_VERSION = "v8.0_gemini_mistral_groq";
+var UNIFIED_PRIMARY_MODEL = "gemini:gemini-4-hydrogen";
+var UNIFIED_FALLBACK_MODEL = "gemini:gemini-3.6-flash";
+var TASK_MODELS_SCHEMA_VERSION = "v8.1_gemini4_hydrogen";
 var DEFAULT_TASK_MODELS = {
-  // === KIỂM ĐỊNH KIẾN THỨC & OCR: Gemini 3.8 Flash -> Mistral Small ===
+  // === KIỂM ĐỊNH KIẾN THỨC & OCR: Gemini 4 Hydrogen -> Gemini 3.6 Flash -> Mistral/Groq ===
   curriculum_extraction: {
-    defaultModel: "gemini:gemini-3.8-flash",
-    fallbackModel: "mistral:mistral-small-latest",
+    defaultModel: "gemini:gemini-4-hydrogen",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   knowledge_analysis: {
-    defaultModel: "gemini:gemini-3.8-flash",
-    fallbackModel: "mistral:mistral-small-latest",
+    defaultModel: "gemini:gemini-4-hydrogen",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   completeness_analysis: {
-    defaultModel: "gemini:gemini-3.8-flash",
-    fallbackModel: "mistral:mistral-small-latest",
+    defaultModel: "gemini:gemini-4-hydrogen",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   claim_validation: {
     defaultModel: "mistral:mistral-small-latest",
-    fallbackModel: "gemini:gemini-2.5-flash",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
-  // === TRẮC NGHIỆM & TÁC VỤ NHANH: Groq -> Gemini 2.5 Flash ===
+  // === TRẮC NGHIỆM & TÁC VỤ NHANH: Groq -> Gemini 3.6 Flash ===
   subject_classification: {
     defaultModel: "groq:openai/gpt-oss-20b",
-    fallbackModel: "gemini:gemini-2.5-flash",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   quiz_blueprint: {
     defaultModel: "groq:openai/gpt-oss-120b",
-    fallbackModel: "gemini:gemini-2.5-flash",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   quiz_generation: {
     defaultModel: "groq:openai/gpt-oss-120b",
-    fallbackModel: "gemini:gemini-2.5-flash",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   quiz_validation: {
     defaultModel: "groq:openai/gpt-oss-20b",
-    fallbackModel: "gemini:gemini-2.5-flash",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   answer_explanation: {
     defaultModel: "groq:openai/gpt-oss-120b",
-    fallbackModel: "gemini:gemini-2.5-flash",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   flashcard_generation: {
     defaultModel: "groq:openai/gpt-oss-20b",
-    fallbackModel: "gemini:gemini-2.5-flash",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   feedback_analysis: {
     defaultModel: "groq:openai/gpt-oss-20b",
-    fallbackModel: "gemini:gemini-2.5-flash",
+    fallbackModel: "gemini:gemini-3.6-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
@@ -3962,18 +3962,18 @@ ${params.prompt}` : params.prompt;
 
 // src/server/geminiProvider.ts
 var GEMINI_API_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-var GEMINI_PRIMARY_MODEL = "gemini:gemini-3.8-flash";
-var GEMINI_FAST_MODEL = "gemini:gemini-2.5-flash";
-var GEMINI_VISION_MODEL = "gemini:gemini-3.8-flash";
+var GEMINI_PRIMARY_MODEL = "gemini:gemini-4-hydrogen";
+var GEMINI_FAST_MODEL = "gemini:gemini-3.6-flash";
+var GEMINI_VISION_MODEL = "gemini:gemini-4-hydrogen";
 function isGeminiModelId(modelId) {
   if (!modelId) return false;
   const clean = modelId.trim().toLowerCase();
   return clean.startsWith("gemini:");
 }
 function stripGeminiPrefix(modelId) {
-  const trimmed = String(modelId || "").trim();
-  if (trimmed.toLowerCase().startsWith("gemini:")) {
-    return trimmed.slice("gemini:".length).trim();
+  let trimmed = String(modelId || "").trim();
+  while (trimmed.toLowerCase().startsWith("gemini:")) {
+    trimmed = trimmed.slice("gemini:".length).trim();
   }
   return trimmed;
 }
@@ -4030,7 +4030,7 @@ async function executeGeminiChatCompletion(params) {
       error: "GEMINI_API_KEY_UNCONFIGURED: M\xE1y ch\u1EE7 ch\u01B0a c\u1EA5u h\xECnh bi\u1EBFn m\xF4i tr\u01B0\u1EDDng GEMINI_API_KEY."
     };
   }
-  const rawModel = stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL) || "gemini-3.8-flash";
+  const rawModel = stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL).replace(/^gemini:/i, "").trim() || "gemini-4-hydrogen";
   const messages = [];
   if (params.systemInstruction && params.systemInstruction.trim()) {
     messages.push({ role: "system", content: params.systemInstruction.trim() });
@@ -4069,18 +4069,21 @@ ${params.jsonSchemaHint}` : params.prompt;
   }
   const rawText = await res.text();
   if (!res.ok) {
+    const rawSnippet = rawText.slice(0, 400);
+    console.error("[GeminiProvider Error]", rawModel, res.status, rawSnippet);
     let errDetail = rawText.slice(0, 320);
     try {
       const parsed = JSON.parse(rawText);
       errDetail = parsed?.error?.message || parsed?.message || parsed?.detail || errDetail;
     } catch {
     }
+    const detailWithRaw = rawSnippet && !errDetail.includes(rawSnippet.slice(0, 60)) ? `${errDetail} | raw: ${rawSnippet.slice(0, 180)}` : errDetail;
     if (res.status === 429) {
       return {
         ok: false,
         retryable: true,
         status: 429,
-        error: `Gemini 429 RESOURCE_EXHAUSTED (${rawModel}): ${errDetail}`
+        error: `Gemini 429 RESOURCE_EXHAUSTED (${rawModel}): ${detailWithRaw}`
       };
     }
     if (res.status === 401 || res.status === 403) {
@@ -4088,7 +4091,7 @@ ${params.jsonSchemaHint}` : params.prompt;
         ok: false,
         retryable: false,
         status: res.status,
-        error: `Gemini ${res.status} API_KEY_INVALID (${rawModel}): ${errDetail}`
+        error: `Gemini ${res.status} API_KEY_INVALID (${rawModel}): ${detailWithRaw}`
       };
     }
     if (res.status === 404) {
@@ -4096,7 +4099,7 @@ ${params.jsonSchemaHint}` : params.prompt;
         ok: false,
         retryable: true,
         status: 404,
-        error: `Gemini 404 NOT_FOUND (${rawModel}): ${errDetail}`
+        error: `Gemini 404 NOT_FOUND (${rawModel}): ${detailWithRaw}`
       };
     }
     if (res.status >= 500) {
@@ -4104,14 +4107,14 @@ ${params.jsonSchemaHint}` : params.prompt;
         ok: false,
         retryable: true,
         status: res.status,
-        error: `Gemini ${res.status} UNAVAILABLE (${rawModel}): ${errDetail}`
+        error: `Gemini ${res.status} UNAVAILABLE (${rawModel}): ${detailWithRaw}`
       };
     }
     return {
       ok: false,
       retryable: false,
       status: res.status,
-      error: `Gemini HTTP ${res.status} (${rawModel}): ${errDetail}`
+      error: `Gemini HTTP ${res.status} (${rawModel}): ${detailWithRaw}`
     };
   }
   let data;

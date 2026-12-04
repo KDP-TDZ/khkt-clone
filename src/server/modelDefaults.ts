@@ -12,8 +12,8 @@ export interface ModelCatalogItem {
 
 export const MODEL_CATALOG: ModelCatalogItem[] = [
   {
-    modelId: 'gemini:gemini-3.8-flash',
-    displayName: 'Google Gemini · Gemini 3.8 Flash (Mặc định · Kiểm định & OCR)',
+    modelId: 'gemini:gemini-4-hydrogen',
+    displayName: 'Google Gemini · Gemini 4 Hydrogen (Mặc định · Kiểm định & OCR)',
     provider: 'gemini',
     tier: 'free',
     strengths:
@@ -22,12 +22,12 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     supportsGoogleSearch: false,
   },
   {
-    modelId: 'gemini:gemini-2.5-flash',
-    displayName: 'Google Gemini · Gemini 2.5 Flash (Nhanh · Dự phòng)',
+    modelId: 'gemini:gemini-3.6-flash',
+    displayName: 'Google Gemini · Gemini 3.6 Flash (Nhanh · Dự phòng)',
     provider: 'gemini',
     tier: 'free',
     strengths:
-      'Tốc độ cao, ổn định — dự phòng chính hãng cho tạo câu hỏi trắc nghiệm, flashcard và các tác vụ nhanh.',
+      'Tốc độ cao, ổn định — dự phòng chính hãng cho kiểm định, tạo câu hỏi trắc nghiệm, flashcard và các tác vụ nhanh.',
     supportsMultimodal: true,
     supportsGoogleSearch: false,
   },
@@ -144,96 +144,96 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
 ];
 
 // Official 3-provider defaults: Google Gemini + Mistral + Groq
-export const UNIFIED_PRIMARY_MODEL = 'gemini:gemini-3.8-flash';
+export const UNIFIED_PRIMARY_MODEL = 'gemini:gemini-4-hydrogen';
 export const UNIFIED_VERIFY_MODEL = 'mistral:mistral-small-latest';
-export const UNIFIED_FALLBACK_MODEL = 'mistral:mistral-small-latest';
-export const UNIFIED_FAST_MODEL = 'gemini:gemini-2.5-flash';
+export const UNIFIED_FALLBACK_MODEL = 'gemini:gemini-3.6-flash';
+export const UNIFIED_FAST_MODEL = 'gemini:gemini-3.6-flash';
 
-export const TASK_MODELS_SCHEMA_VERSION = 'v8.0_gemini_mistral_groq';
+export const TASK_MODELS_SCHEMA_VERSION = 'v8.1_gemini4_hydrogen';
 
 /**
  * Default routing across official APIs (Google Gemini + Mistral + Groq):
- * - Knowledge verification & OCR: primary `gemini:gemini-3.8-flash`, fallback `mistral:mistral-small-latest`.
- * - Quiz generation & fast tasks: primary `groq:...`, fallback `gemini:gemini-2.5-flash`.
+ * - Knowledge verification & OCR: primary `gemini:gemini-4-hydrogen`, fallback `gemini:gemini-3.6-flash` (then Mistral/Groq).
+ * - Quiz generation & fast tasks: primary `groq:...`, fallback `gemini:gemini-3.6-flash`.
  * BearAPI is strictly optional and never required when BEARAPI_API_KEY is unset.
  */
 export const DEFAULT_TASK_MODELS: Record<AiTaskType, TaskModelConfig> = {
-  // === KIỂM ĐỊNH KIẾN THỨC & OCR: Gemini 3.8 Flash -> Mistral Small ===
+  // === KIỂM ĐỊNH KIẾN THỨC & OCR: Gemini 4 Hydrogen -> Gemini 3.6 Flash -> Mistral/Groq ===
   curriculum_extraction: {
-    defaultModel: 'gemini:gemini-3.8-flash',
-    fallbackModel: 'mistral:mistral-small-latest',
+    defaultModel: 'gemini:gemini-4-hydrogen',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
   knowledge_analysis: {
-    defaultModel: 'gemini:gemini-3.8-flash',
-    fallbackModel: 'mistral:mistral-small-latest',
+    defaultModel: 'gemini:gemini-4-hydrogen',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
   completeness_analysis: {
-    defaultModel: 'gemini:gemini-3.8-flash',
-    fallbackModel: 'mistral:mistral-small-latest',
+    defaultModel: 'gemini:gemini-4-hydrogen',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
   claim_validation: {
     defaultModel: 'mistral:mistral-small-latest',
-    fallbackModel: 'gemini:gemini-2.5-flash',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
 
-  // === TRẮC NGHIỆM & TÁC VỤ NHANH: Groq -> Gemini 2.5 Flash ===
+  // === TRẮC NGHIỆM & TÁC VỤ NHANH: Groq -> Gemini 3.6 Flash ===
   subject_classification: {
     defaultModel: 'groq:openai/gpt-oss-20b',
-    fallbackModel: 'gemini:gemini-2.5-flash',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
   quiz_blueprint: {
     defaultModel: 'groq:openai/gpt-oss-120b',
-    fallbackModel: 'gemini:gemini-2.5-flash',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
   quiz_generation: {
     defaultModel: 'groq:openai/gpt-oss-120b',
-    fallbackModel: 'gemini:gemini-2.5-flash',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
   quiz_validation: {
     defaultModel: 'groq:openai/gpt-oss-20b',
-    fallbackModel: 'gemini:gemini-2.5-flash',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
   answer_explanation: {
     defaultModel: 'groq:openai/gpt-oss-120b',
-    fallbackModel: 'gemini:gemini-2.5-flash',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
   flashcard_generation: {
     defaultModel: 'groq:openai/gpt-oss-20b',
-    fallbackModel: 'gemini:gemini-2.5-flash',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,
   },
   feedback_analysis: {
     defaultModel: 'groq:openai/gpt-oss-20b',
-    fallbackModel: 'gemini:gemini-2.5-flash',
+    fallbackModel: 'gemini:gemini-3.6-flash',
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION,

@@ -656,14 +656,14 @@ export const AuthenticatedShell: React.FC = () => {
         {/* Slim top bar */}
         <header className="sticky top-0 z-[45] no-print glass-nav bg-[#EAF4FF]/85 dark:bg-[#051226]/85 backdrop-blur-md border-b border-[#CFE3F5]/75 dark:border-cyan-300/15">
           <div className="w-full px-3.5 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0 lg:hidden">
+          <div className="flex items-center gap-2 shrink-0 lg:hidden">
             <HamburgerButton
               buttonRef={hamburgerBtnRef}
               open={mobileMenuOpen}
               controlsId={mobileNavDrawerId}
               onToggle={() => setMobileMenuOpen((v) => !v)}
             />
-            <span className="font-display text-[15px] font-bold tracking-tight text-[#0F1F38] dark:text-[#EAF2FF] whitespace-nowrap">
+            <span className="hidden sm:inline font-display text-[15px] font-bold tracking-tight text-[#0F1F38] dark:text-[#EAF2FF] whitespace-nowrap">
               {BRAND_CONFIG.name}
             </span>
           </div>
@@ -673,7 +673,7 @@ export const AuthenticatedShell: React.FC = () => {
             onClick={() => setCommandPaletteOpen(true)}
             aria-label="Tìm kiếm nhanh (Ctrl+K)"
             title="Tìm kiếm nhanh (Ctrl+K)"
-            className="hidden sm:flex items-center gap-2 h-10 w-full max-w-md px-4 rounded-full text-xs text-[#475B78] dark:text-[#A9BCD6] bg-white/90 dark:bg-[#0B1E3B]/85 hover:bg-white dark:hover:bg-cyan-300/10 border border-[#CFE3F5] dark:border-cyan-300/25 shadow-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300"
+            className="hidden sm:flex flex-1 min-w-0 items-center gap-2 h-10 w-full max-w-md px-4 rounded-full text-xs text-[#475B78] dark:text-[#A9BCD6] bg-white/90 dark:bg-[#0B1E3B]/85 hover:bg-white dark:hover:bg-cyan-300/10 border border-[#CFE3F5] dark:border-cyan-300/25 shadow-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] dark:focus-visible:ring-sky-300"
           >
             <Search className="size-3.5 shrink-0" />
             <span className="flex-1 text-left truncate">Tìm kiếm nhanh... (Ctrl + K)</span>
