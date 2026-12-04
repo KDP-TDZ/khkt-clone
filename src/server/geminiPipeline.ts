@@ -1635,21 +1635,37 @@ export class KnowledgeAnalysisService {
       groq: legacyFreeEnabled && isGroqConfigured(),
     };
     const forceSinglePass = false;
+    const bearConfigured = isBearApiConfigured();
+    const sanitizeModelId = (raw: string | undefined): string => {
+      const trimmed = (raw || '').trim();
+      if (!trimmed) return '';
+      if (!bearConfigured && isBearApiModelId(trimmed)) return '';
+      return trimmed;
+    };
+
     const configuredKnowledgeTask = effectiveConfig.taskModels?.knowledge_analysis;
-    const rawSlot1Primary = configuredKnowledgeTask?.defaultModel?.trim() || '';
-    const rawSlot1Fallback = configuredKnowledgeTask?.fallbackModel?.trim() || '';
+    const rawSlot1Primary = sanitizeModelId(configuredKnowledgeTask?.defaultModel);
+    const rawSlot1Fallback = sanitizeModelId(configuredKnowledgeTask?.fallbackModel);
+    const safeOverrideModel = sanitizeModelId(params.oneTimeOverrideModel);
+    const safeActiveModel = sanitizeModelId(effectiveConfig.activeModel);
+    const defaultFallbackForTrio = isMistralConfigured()
+      ? MISTRAL_PRIMARY_MODEL
+      : isGroqConfigured()
+        ? GROQ_GRADE_FALLBACK_MODEL
+        : MISTRAL_PRIMARY_MODEL;
     const resolvedPrimaryModel =
-      params.oneTimeOverrideModel?.trim() ||
+      safeOverrideModel ||
       rawSlot1Primary ||
-      effectiveConfig.activeModel ||
+      safeActiveModel ||
       GEMINI_PRIMARY_MODEL;
-    const configFallbackModel =
-      (effectiveConfig as SystemAiConfig & { fallbackModel?: string }).fallbackModel?.trim() || '';
+    const configFallbackModel = sanitizeModelId(
+      (effectiveConfig as SystemAiConfig & { fallbackModel?: string }).fallbackModel
+    );
     const resolvedFallbackModel =
-      !params.oneTimeOverrideModel?.trim() && rawSlot1Fallback
-        ? rawSlot1Fallback
-        : configFallbackModel || resolvedPrimaryModel;
-    const effectiveStrictModelLock = Boolean(params.oneTimeOverrideModel?.trim());
+      (!safeOverrideModel && rawSlot1Fallback) ||
+      configFallbackModel ||
+      (resolvedPrimaryModel === GEMINI_PRIMARY_MODEL ? defaultFallbackForTrio : GEMINI_PRIMARY_MODEL);
+    const effectiveStrictModelLock = Boolean(safeOverrideModel);
 
     const singlePassTextbookSlice =
       forceSinglePass && textbookSlice.length > SINGLEPASS_TEXTBOOK_MAX_CHARS

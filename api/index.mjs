@@ -1419,6 +1419,7 @@ var CF_VISION_MODEL = "cf:@cf/qwen/qwen3.8-27b";
 var GROQ_SCAN_VISION_MODEL = "groq:qwen/qwen3.8-27b";
 var GROQ_VERIFY_SLOT1_MODEL = "groq:openai/gpt-oss-20b";
 var GROQ_VERIFY_SLOT2_MODEL = "groq:qwen/qwen3.8-27b";
+var GROQ_GRADE_FALLBACK_MODEL = "groq:openai/gpt-oss-120b";
 var COVERAGE_STATUS_RANK = {
   COVERED: 4,
   PARTIALLY_COVERED: 3,
@@ -5397,23 +5398,31 @@ function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excl
   if (isBearApiConfigured()) {
     return pickBearApi();
   }
+  if (isBearApiModelId(normPreferred)) {
+    return defaultGeminiModelForTask(taskType);
+  }
   return normPreferred;
 }
 function resolveModelForTask(taskType, config, consumeOverride) {
+  const bearConfigured = isBearApiConfigured();
   const taskCfg = config.taskModels?.[taskType] || DEFAULT_TASK_MODELS[taskType];
-  const activeFallbackDefault = normalizeSupportedModelId(
-    config.activeModel || UNIFIED_PRIMARY_MODEL
-  );
-  let modelId = normalizeSupportedModelId(taskCfg.defaultModel || activeFallbackDefault);
+  const rawActive = normalizeSupportedModelId(config.activeModel || UNIFIED_PRIMARY_MODEL);
+  const activeFallbackDefault = !bearConfigured && isBearApiModelId(rawActive) ? UNIFIED_PRIMARY_MODEL : rawActive;
+  const rawDefault = normalizeSupportedModelId(taskCfg.defaultModel || activeFallbackDefault);
+  let modelId = !bearConfigured && isBearApiModelId(rawDefault) ? activeFallbackDefault : rawDefault;
   let usedOverride = false;
   if (taskCfg.oneTimeOverrideModel && taskCfg.oneTimeOverrideModel.trim()) {
-    modelId = normalizeSupportedModelId(taskCfg.oneTimeOverrideModel);
-    usedOverride = true;
-    consumeOverride?.();
+    const normalizedOverride = normalizeSupportedModelId(taskCfg.oneTimeOverrideModel);
+    if (bearConfigured || !isBearApiModelId(normalizedOverride)) {
+      modelId = normalizedOverride;
+      usedOverride = true;
+      consumeOverride?.();
+    }
   }
-  let fallbackModelId = normalizeSupportedModelId(
+  const rawFallback = normalizeSupportedModelId(
     taskCfg.fallbackModel || UNIFIED_FALLBACK_MODEL
   );
+  let fallbackModelId = !bearConfigured && isBearApiModelId(rawFallback) ? UNIFIED_FALLBACK_MODEL : rawFallback;
   if (!isModelProviderHealthy(modelId, taskType)) {
     if (isModelProviderHealthy(fallbackModelId, taskType)) {
       modelId = fallbackModelId;
@@ -5460,8 +5469,25 @@ async function executeRoutedAiTask(params) {
   const decision = resolveModelForTask(taskType, config, () => {
     overrideConsumed = true;
   });
+  const hasOfficialKeyConfigured = isGeminiConfigured() || isMistralConfigured() || isGroqConfigured() || isCloudflareConfigured();
+  const ignoreStaleBearModel = !isBearApiConfigured() && hasOfficialKeyConfigured;
   let requestedModel = preferredPrimaryModelId ? normalizeSupportedModelId(preferredPrimaryModelId) : decision.modelId;
   let fallbackModelId = preferredFallbackModelId ? normalizeSupportedModelId(preferredFallbackModelId) : decision.fallbackModelId;
+  if (ignoreStaleBearModel && isBearApiModelId(requestedModel)) {
+    requestedModel = pickConfiguredProviderModel(
+      taskType,
+      defaultGeminiModelForTask(taskType),
+      decision.modelId
+    );
+  }
+  if (ignoreStaleBearModel && isBearApiModelId(fallbackModelId)) {
+    fallbackModelId = pickConfiguredProviderModel(
+      taskType,
+      UNIFIED_FALLBACK_MODEL,
+      decision.fallbackModelId,
+      requestedModel
+    );
+  }
   if (!strictModelLock && !isModelProviderHealthy(requestedModel, taskType)) {
     requestedModel = pickConfiguredProviderModel(taskType, requestedModel, decision.modelId);
   }
@@ -10152,13 +10178,25 @@ ${readOnlyContext}
       groq: legacyFreeEnabled && isGroqConfigured()
     };
     const forceSinglePass = false;
+    const bearConfigured = isBearApiConfigured();
+    const sanitizeModelId = (raw) => {
+      const trimmed = (raw || "").trim();
+      if (!trimmed) return "";
+      if (!bearConfigured && isBearApiModelId(trimmed)) return "";
+      return trimmed;
+    };
     const configuredKnowledgeTask = effectiveConfig.taskModels?.knowledge_analysis;
-    const rawSlot1Primary = configuredKnowledgeTask?.defaultModel?.trim() || "";
-    const rawSlot1Fallback = configuredKnowledgeTask?.fallbackModel?.trim() || "";
-    const resolvedPrimaryModel = params.oneTimeOverrideModel?.trim() || rawSlot1Primary || effectiveConfig.activeModel || GEMINI_PRIMARY_MODEL;
-    const configFallbackModel = effectiveConfig.fallbackModel?.trim() || "";
-    const resolvedFallbackModel = !params.oneTimeOverrideModel?.trim() && rawSlot1Fallback ? rawSlot1Fallback : configFallbackModel || resolvedPrimaryModel;
-    const effectiveStrictModelLock = Boolean(params.oneTimeOverrideModel?.trim());
+    const rawSlot1Primary = sanitizeModelId(configuredKnowledgeTask?.defaultModel);
+    const rawSlot1Fallback = sanitizeModelId(configuredKnowledgeTask?.fallbackModel);
+    const safeOverrideModel = sanitizeModelId(params.oneTimeOverrideModel);
+    const safeActiveModel = sanitizeModelId(effectiveConfig.activeModel);
+    const defaultFallbackForTrio = isMistralConfigured() ? MISTRAL_PRIMARY_MODEL : isGroqConfigured() ? GROQ_GRADE_FALLBACK_MODEL : MISTRAL_PRIMARY_MODEL;
+    const resolvedPrimaryModel = safeOverrideModel || rawSlot1Primary || safeActiveModel || GEMINI_PRIMARY_MODEL;
+    const configFallbackModel = sanitizeModelId(
+      effectiveConfig.fallbackModel
+    );
+    const resolvedFallbackModel = !safeOverrideModel && rawSlot1Fallback || configFallbackModel || (resolvedPrimaryModel === GEMINI_PRIMARY_MODEL ? defaultFallbackForTrio : GEMINI_PRIMARY_MODEL);
+    const effectiveStrictModelLock = Boolean(safeOverrideModel);
     const singlePassTextbookSlice = forceSinglePass && textbookSlice.length > SINGLEPASS_TEXTBOOK_MAX_CHARS ? textbookSlice.slice(0, SINGLEPASS_TEXTBOOK_MAX_CHARS) : textbookSlice;
     const analysisPrompt = buildGradingPrompt(studentSlice, {
       clusterTextbookSlice: singlePassTextbookSlice

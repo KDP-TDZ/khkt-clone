@@ -583,6 +583,9 @@ function pickConfiguredProviderModel(
     return pickBearApi();
   }
 
+  if (isBearApiModelId(normPreferred)) {
+    return defaultGeminiModelForTask(taskType);
+  }
   return normPreferred;
 }
 
@@ -591,23 +594,31 @@ export function resolveModelForTask(
   config: SystemAiConfig,
   consumeOverride?: () => void
 ): ResolvedModelDecision {
+  const bearConfigured = isBearApiConfigured();
   const taskCfg = config.taskModels?.[taskType] || DEFAULT_TASK_MODELS[taskType];
-  const activeFallbackDefault = normalizeSupportedModelId(
-    config.activeModel || UNIFIED_PRIMARY_MODEL
-  );
+  const rawActive = normalizeSupportedModelId(config.activeModel || UNIFIED_PRIMARY_MODEL);
+  const activeFallbackDefault =
+    !bearConfigured && isBearApiModelId(rawActive) ? UNIFIED_PRIMARY_MODEL : rawActive;
 
-  let modelId = normalizeSupportedModelId(taskCfg.defaultModel || activeFallbackDefault);
+  const rawDefault = normalizeSupportedModelId(taskCfg.defaultModel || activeFallbackDefault);
+  let modelId =
+    !bearConfigured && isBearApiModelId(rawDefault) ? activeFallbackDefault : rawDefault;
   let usedOverride = false;
 
   if (taskCfg.oneTimeOverrideModel && taskCfg.oneTimeOverrideModel.trim()) {
-    modelId = normalizeSupportedModelId(taskCfg.oneTimeOverrideModel);
-    usedOverride = true;
-    consumeOverride?.();
+    const normalizedOverride = normalizeSupportedModelId(taskCfg.oneTimeOverrideModel);
+    if (bearConfigured || !isBearApiModelId(normalizedOverride)) {
+      modelId = normalizedOverride;
+      usedOverride = true;
+      consumeOverride?.();
+    }
   }
 
-  let fallbackModelId = normalizeSupportedModelId(
+  const rawFallback = normalizeSupportedModelId(
     taskCfg.fallbackModel || UNIFIED_FALLBACK_MODEL
   );
+  let fallbackModelId =
+    !bearConfigured && isBearApiModelId(rawFallback) ? UNIFIED_FALLBACK_MODEL : rawFallback;
 
   // Bidirectionally route to whichever configured & healthy provider key is available for this task
   if (!isModelProviderHealthy(modelId, taskType)) {
@@ -682,12 +693,35 @@ export async function executeRoutedAiTask<T>(params: {
     overrideConsumed = true;
   });
 
+  const hasOfficialKeyConfigured =
+    isGeminiConfigured() ||
+    isMistralConfigured() ||
+    isGroqConfigured() ||
+    isCloudflareConfigured();
+  const ignoreStaleBearModel = !isBearApiConfigured() && hasOfficialKeyConfigured;
+
   let requestedModel = preferredPrimaryModelId
     ? normalizeSupportedModelId(preferredPrimaryModelId)
     : decision.modelId;
   let fallbackModelId = preferredFallbackModelId
     ? normalizeSupportedModelId(preferredFallbackModelId)
     : decision.fallbackModelId;
+
+  if (ignoreStaleBearModel && isBearApiModelId(requestedModel)) {
+    requestedModel = pickConfiguredProviderModel(
+      taskType,
+      defaultGeminiModelForTask(taskType),
+      decision.modelId
+    );
+  }
+  if (ignoreStaleBearModel && isBearApiModelId(fallbackModelId)) {
+    fallbackModelId = pickConfiguredProviderModel(
+      taskType,
+      UNIFIED_FALLBACK_MODEL,
+      decision.fallbackModelId,
+      requestedModel
+    );
+  }
 
   if (!strictModelLock && !isModelProviderHealthy(requestedModel, taskType)) {
     requestedModel = pickConfiguredProviderModel(taskType, requestedModel, decision.modelId);
