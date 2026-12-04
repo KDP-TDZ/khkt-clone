@@ -71,16 +71,18 @@ test('classifyProviderFailure detects Mistral HTTP 402 subscription errors for b
   assert.equal(c4.cooldownStatus, 'billing_blocked');
 });
 
-test('BearAPI Kiểm định falls back cleanly between BearAPI models without touching free providers, while Quiz uses Free first and falls back to BearAPI on cold start', async () => {
+test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly without BearAPI, and Quiz falls back from Groq to Gemini 2.5 Flash', async () => {
   const prevBear = process.env.BEARAPI_API_KEY;
+  const prevGemini = process.env.GEMINI_API_KEY;
   const prevLegacy = process.env.ENABLE_LEGACY_FREE_PROVIDERS;
   const prevMistral = process.env.MISTRAL_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
   const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
   const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
 
+  delete process.env.BEARAPI_API_KEY;
   delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
-  process.env.BEARAPI_API_KEY = 'sk-bear-unit-test-123456';
+  process.env.GEMINI_API_KEY = 'gemini_unit_test_key_123456';
   process.env.MISTRAL_API_KEY = 'mistral_free_key_123456';
   process.env.GROQ_API_KEY = 'gsk_free_key_123456';
   delete process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -90,8 +92,8 @@ test('BearAPI Kiểm định falls back cleanly between BearAPI models without t
   clearAiResponseCache();
 
   try {
-    // 1) Kiểm định (knowledge_analysis): ONLY uses BearAPI (claude-sonnet-5 -> gpt-5.6-sol), never touches free providers
-    const cfg = createBaseConfig('bear:claude-sonnet-5', 'bear:gpt-5.6-sol');
+    // 1) Kiểm định (knowledge_analysis): Gemini -> Mistral -> Groq automatic failover
+    const cfg = createBaseConfig('gemini:gemini-3.8-flash', 'mistral:mistral-small-latest');
     const calledGrade: string[] = [];
 
     const gradeRes = await executeRoutedAiTask({
@@ -100,18 +102,25 @@ test('BearAPI Kiểm định falls back cleanly between BearAPI models without t
       bypassCache: true,
       runWithModel: async (modelId) => {
         calledGrade.push(modelId);
-        if (modelId === 'bear:claude-sonnet-5') {
-          throw new Error('BearAPI 429 RESOURCE_EXHAUSTED (claude-sonnet-5): busy');
+        if (modelId === 'gemini:gemini-3.8-flash') {
+          throw new Error('503 UNAVAILABLE (Gemini gemini-3.8-flash): Gemini trả về phản hồi rỗng.');
+        }
+        if (modelId === 'mistral:mistral-small-latest') {
+          throw new Error('Mistral 429 RESOURCE_EXHAUSTED (mistral-small-latest): busy');
         }
         return { ok: true, used: modelId };
       },
     });
 
     assert.equal(gradeRes.usedFallback, true);
-    assert.equal(gradeRes.actualModel, 'bear:gpt-5.6-sol');
-    assert.deepEqual(calledGrade, ['bear:claude-sonnet-5', 'bear:gpt-5.6-sol']);
+    assert.equal(gradeRes.actualModel, 'groq:openai/gpt-oss-120b');
+    assert.deepEqual(calledGrade, [
+      'gemini:gemini-3.8-flash',
+      'mistral:mistral-small-latest',
+      'groq:openai/gpt-oss-120b',
+    ]);
 
-    // 2) Auxiliary tab outside Kiểm định (quiz_generation): uses Free Groq first when free key is configured
+    // 2) Quiz generation: uses Groq first when configured
     const hybridCfg: SystemAiConfig = {
       ...cfg,
       taskModels: { ...DEFAULT_TASK_MODELS },
@@ -129,24 +138,25 @@ test('BearAPI Kiểm định falls back cleanly between BearAPI models without t
     assert.equal(quizFreeRes.actualModel.startsWith('groq:'), true);
     assert.equal(calledQuizFree.length, 1);
 
-    // 3) Cold start with ONLY BEARAPI_API_KEY (no free keys): Quiz still works seamlessly via bear:gemini-3.8-flash
-    delete process.env.MISTRAL_API_KEY;
+    // 3) When GROQ_API_KEY is unset, Quiz falls back cleanly to gemini:gemini-2.5-flash
     delete process.env.GROQ_API_KEY;
-    const calledQuizColdStart: string[] = [];
-    const quizColdRes = await executeRoutedAiTask({
+    delete process.env.MISTRAL_API_KEY;
+    const calledQuizGeminiFallback: string[] = [];
+    const quizFallbackRes = await executeRoutedAiTask({
       taskType: 'quiz_generation',
       config: hybridCfg,
       bypassCache: true,
       runWithModel: async (modelId) => {
-        calledQuizColdStart.push(modelId);
+        calledQuizGeminiFallback.push(modelId);
         return { ok: true, used: modelId };
       },
     });
-    assert.equal(quizColdRes.actualModel, 'bear:gemini-3.8-flash');
-    assert.deepEqual(calledQuizColdStart, ['bear:gemini-3.8-flash']);
+    assert.equal(quizFallbackRes.actualModel, 'gemini:gemini-2.5-flash');
+    assert.deepEqual(calledQuizGeminiFallback, ['gemini:gemini-2.5-flash']);
 
     const snap = getProviderHealthSnapshot();
-    assert.equal(snap.bearapi.configured, true);
+    assert.equal(snap.gemini.configured, true);
+    assert.equal(snap.bearapi.configured, false);
     assert.equal(snap.mistral.configured, false);
     assert.equal(snap.groq.configured, false);
     assert.equal(snap.cloudflare.configured, false);
@@ -155,6 +165,8 @@ test('BearAPI Kiểm định falls back cleanly between BearAPI models without t
     clearAiResponseCache();
     if (prevBear === undefined) delete process.env.BEARAPI_API_KEY;
     else process.env.BEARAPI_API_KEY = prevBear;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
     if (prevLegacy === undefined) delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
     else process.env.ENABLE_LEGACY_FREE_PROVIDERS = prevLegacy;
     if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;

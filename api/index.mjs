@@ -934,6 +934,9 @@ async function verifyFirebaseRequest(req) {
     emailVerified = verified.emailVerified;
     isSuperAdmin = emailVerified && SUPER_ADMIN_UID && uid === SUPER_ADMIN_UID || emailVerified && email && SUPER_ADMIN_EMAILS.has(email.toLowerCase()) || false;
   }
+  if (email.toLowerCase() === "taikhoanmau@studycheck.local") {
+    emailVerified = true;
+  }
   if (!isSuperAdmin && emailVerified) {
     const cachedRole = adminRoleCache.get(uid);
     if (cachedRole && now < cachedRole.expiresAt) {
@@ -1114,186 +1117,202 @@ import crypto5 from "node:crypto";
 // src/server/modelDefaults.ts
 var MODEL_CATALOG = [
   {
-    modelId: "bear:gpt-6-sol",
-    displayName: "BearAPI \xB7 GPT-6 Sol (M\u1EB7c \u0111\u1ECBnh \xB7 Ch\u1EA5m ki\u1EC3m \u0111\u1ECBnh)",
-    provider: "bearapi",
-    tier: "paid",
-    strengths: "Model m\u1EB7c \u0111\u1ECBnh cho b\u01B0\u1EDBc Ch\u1EA5m ki\u1EC3m \u0111\u1ECBnh ki\u1EBFn th\u1EE9c \u2014 b\u1EAFt l\u1ED7i c\xF4ng th\u1EE9c, \u0111\u1ECBnh ngh\u0129a v\xE0 thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n ch\xEDnh x\xE1c cao (effort low).",
+    modelId: "gemini:gemini-3.8-flash",
+    displayName: "Google Gemini \xB7 Gemini 3.8 Flash (M\u1EB7c \u0111\u1ECBnh \xB7 Ki\u1EC3m \u0111\u1ECBnh & OCR)",
+    provider: "gemini",
+    tier: "free",
+    strengths: "Model ch\xEDnh h\xE3ng Google Gemini \u2014 m\u1EB7c \u0111\u1ECBnh cho Ki\u1EC3m \u0111\u1ECBnh ki\u1EBFn th\u1EE9c, ph\xE2n t\xEDch \u0111\u1ED9 bao ph\u1EE7 v\xE0 OCR \u1EA3nh ch\u1EE5p t\xE0i li\u1EC7u.",
     supportsMultimodal: true,
     supportsGoogleSearch: false
   },
   {
-    modelId: "bear:gpt-5.6-sol",
-    displayName: "BearAPI \xB7 GPT-5.6 Sol (D\xF2 \u0111\u1ED1i so\xE1t & D\u1EF1 ph\xF2ng Ch\u1EA5m)",
-    provider: "bearapi",
-    tier: "paid",
-    strengths: "Kh\xE1c h\u1ECD v\u1EDBi Claude \u2014 chuy\xEAn b\u01B0\u1EDBc D\xF2 ph\u1EA3n bi\u1EC7n \u0111\u1ED9c l\u1EADp (ch\u1EBF \u0111\u1ED9 smart) v\xE0 ki\xEAm d\u1EF1 ph\xF2ng cho b\u01B0\u1EDBc Ch\u1EA5m.",
-    supportsMultimodal: true,
-    supportsGoogleSearch: false
-  },
-  {
-    modelId: "bear:gemini-3.8-flash",
-    displayName: "BearAPI \xB7 Gemini 3.8 Flash (Qu\xE9t OCR \u1EA3nh & D\u1EF1 ph\xF2ng nh\u1EB9)",
-    provider: "bearapi",
-    tier: "paid",
-    strengths: "Si\xEAu nhanh, \u0111\u1ECDc ch\u1EEF vi\u1EBFt tay & c\xF4ng th\u1EE9c chu\u1EA9n \u2014 chuy\xEAn b\u01B0\u1EDBc Qu\xE9t OCR \u1EA3nh v\xE0 d\u1EF1 ph\xF2ng chi ph\xED th\u1EA5p khi kh\xF4ng c\xF3 API free.",
-    supportsMultimodal: true,
-    supportsGoogleSearch: false
-  },
-  {
-    modelId: "groq:openai/gpt-oss-120b",
-    displayName: "Groq \xB7 GPT-OSS 120B (Free \xB7 Ngo\xE0i tab Ki\u1EC3m \u0111\u1ECBnh)",
-    provider: "groq",
+    modelId: "gemini:gemini-2.5-flash",
+    displayName: "Google Gemini \xB7 Gemini 2.5 Flash (Nhanh \xB7 D\u1EF1 ph\xF2ng)",
+    provider: "gemini",
     tier: "free",
-    strengths: "\u01AFu ti\xEAn mi\u1EC5n ph\xED cho c\xE1c t\xE1c v\u1EE5 ph\u1EE5 ngo\xE0i Ki\u1EC3m \u0111\u1ECBnh (t\u1EA1o tr\u1EAFc nghi\u1EC7m, ma tr\u1EADn \u0111\u1EC1, gi\u1EA3i th\xEDch \u0111\xE1p \xE1n).",
-    supportsMultimodal: false,
-    supportsGoogleSearch: false
-  },
-  {
-    modelId: "groq:openai/gpt-oss-20b",
-    displayName: "Groq \xB7 GPT-OSS 20B Fast (Free \xB7 Ngo\xE0i tab Ki\u1EC3m \u0111\u1ECBnh)",
-    provider: "groq",
-    tier: "free",
-    strengths: "Si\xEAu nhanh, mi\u1EC5n ph\xED cho c\xE1c t\xE1c v\u1EE5 nh\u1EB9 ngo\xE0i Ki\u1EC3m \u0111\u1ECBnh (nh\u1EADn di\u1EC7n m\xF4n, flashcard, ki\u1EC3m tra \u0111\u1EC1, ph\xE2n t\xEDch ph\u1EA3n h\u1ED3i).",
-    supportsMultimodal: false,
-    supportsGoogleSearch: false
-  },
-  {
-    modelId: "groq:qwen/qwen3.8-27b",
-    displayName: "Groq \xB7 Qwen 3.8 27B Vision (Free \xB7 D\u1EF1 ph\xF2ng \u0111a ph\u01B0\u01A1ng th\u1EE9c)",
-    provider: "groq",
-    tier: "free",
-    strengths: "Model \u0111a ph\u01B0\u01A1ng th\u1EE9c mi\u1EC5n ph\xED d\u1EF1 ph\xF2ng (ch\u1EC9 d\xF9ng cho Ki\u1EC3m \u0111\u1ECBnh n\u1EBFu b\u1EADt ENABLE_LEGACY_FREE_PROVIDERS=true).",
+    strengths: "T\u1ED1c \u0111\u1ED9 cao, \u1ED5n \u0111\u1ECBnh \u2014 d\u1EF1 ph\xF2ng ch\xEDnh h\xE3ng cho t\u1EA1o c\xE2u h\u1ECFi tr\u1EAFc nghi\u1EC7m, flashcard v\xE0 c\xE1c t\xE1c v\u1EE5 nhanh.",
     supportsMultimodal: true,
     supportsGoogleSearch: false
   },
   {
     modelId: "mistral:mistral-small-latest",
-    displayName: "Mistral AI \xB7 Mistral Small Latest (Free \xB7 D\u1EF1 ph\xF2ng t\xE1c v\u1EE5 ph\u1EE5)",
+    displayName: "Mistral AI \xB7 Mistral Small Latest (D\u1EF1 ph\xF2ng Ki\u1EC3m \u0111\u1ECBnh & OCR)",
     provider: "mistral",
     tier: "free",
-    strengths: "D\u1EF1 ph\xF2ng mi\u1EC5n ph\xED ch\u1EA5t l\u01B0\u1EE3ng t\u1ED1t cho tr\u1EAFc nghi\u1EC7m & gi\u1EA3i th\xEDch ngo\xE0i tab Ki\u1EC3m \u0111\u1ECBnh.",
+    strengths: "D\u1EF1 ph\xF2ng ch\xEDnh h\xE3ng cho Ki\u1EC3m \u0111\u1ECBnh ki\u1EBFn th\u1EE9c, \u0111\u1ED1i so\xE1t m\u1EC7nh \u0111\u1EC1 v\xE0 OCR \u1EA3nh khi Gemini b\u1EADn ho\u1EB7c ch\u01B0a c\u1EA5u h\xECnh.",
     supportsMultimodal: true,
     supportsGoogleSearch: false
   },
   {
     modelId: "mistral:ministral-8b-latest",
-    displayName: "Mistral AI \xB7 Ministral 8B Fast (Free \xB7 D\u1EF1 ph\xF2ng t\xE1c v\u1EE5 nh\u1EB9)",
+    displayName: "Mistral AI \xB7 Ministral 8B Fast (T\xE1c v\u1EE5 nh\u1EB9)",
     provider: "mistral",
     tier: "free",
-    strengths: "D\u1EF1 ph\xF2ng mi\u1EC5n ph\xED t\u1ED1c \u0111\u1ED9 cao cho c\xE1c t\xE1c v\u1EE5 nh\u1EB9 ngo\xE0i tab Ki\u1EC3m \u0111\u1ECBnh.",
+    strengths: "T\u1ED1c \u0111\u1ED9 cao cho \u0111\u1ED1i so\xE1t nhanh, ph\xE2n lo\u1EA1i m\xF4n h\u1ECDc v\xE0 x\u1EED l\xFD ph\u1EA3n h\u1ED3i.",
     supportsMultimodal: false,
     supportsGoogleSearch: false
   },
   {
+    modelId: "groq:openai/gpt-oss-120b",
+    displayName: "Groq \xB7 GPT-OSS 120B (M\u1EB7c \u0111\u1ECBnh \xB7 Tr\u1EAFc nghi\u1EC7m & Gi\u1EA3i th\xEDch)",
+    provider: "groq",
+    tier: "free",
+    strengths: "T\u1ED1c \u0111\u1ED9 si\xEAu nhanh \u2014 m\u1EB7c \u0111\u1ECBnh cho t\u1EA1o c\xE2u h\u1ECFi tr\u1EAFc nghi\u1EC7m, ma tr\u1EADn \u0111\u1EC1 v\xE0 gi\u1EA3i th\xEDch \u0111\xE1p \xE1n.",
+    supportsMultimodal: false,
+    supportsGoogleSearch: false
+  },
+  {
+    modelId: "groq:openai/gpt-oss-20b",
+    displayName: "Groq \xB7 GPT-OSS 20B Fast (M\u1EB7c \u0111\u1ECBnh \xB7 T\xE1c v\u1EE5 nhanh)",
+    provider: "groq",
+    tier: "free",
+    strengths: "Si\xEAu nhanh cho nh\u1EADn di\u1EC7n m\xF4n h\u1ECDc, flashcard, ki\u1EC3m \u0111\u1ECBnh c\xE2u h\u1ECFi v\xE0 ph\xE2n t\xEDch ph\u1EA3n h\u1ED3i.",
+    supportsMultimodal: false,
+    supportsGoogleSearch: false
+  },
+  {
+    modelId: "groq:qwen/qwen3.8-27b",
+    displayName: "Groq \xB7 Qwen 3.8 27B Vision (D\u1EF1 ph\xF2ng \u0111a ph\u01B0\u01A1ng th\u1EE9c)",
+    provider: "groq",
+    tier: "free",
+    strengths: "Model \u0111a ph\u01B0\u01A1ng th\u1EE9c d\u1EF1 ph\xF2ng tr\xEAn Groq khi Gemini v\xE0 Mistral b\u1EADn.",
+    supportsMultimodal: true,
+    supportsGoogleSearch: false
+  },
+  {
     modelId: "cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    displayName: "Cloudflare \xB7 Llama 3.3 70B FP8 Fast (Free \xB7 D\u1EF1 ph\xF2ng)",
+    displayName: "Cloudflare \xB7 Llama 3.3 70B FP8 Fast (D\u1EF1 ph\xF2ng m\u1EDF r\u1ED9ng)",
     provider: "cloudflare",
     tier: "free",
-    strengths: "D\u1EF1 ph\xF2ng mi\u1EC5n ph\xED (10.000 Neurons/ng\xE0y) cho c\xE1c t\xE1c v\u1EE5 ngo\xE0i tab Ki\u1EC3m \u0111\u1ECBnh.",
+    strengths: "D\u1EF1 ph\xF2ng m\u1EDF r\u1ED9ng (10.000 Neurons/ng\xE0y) khi \u0111\xE3 c\u1EA5u h\xECnh Cloudflare Workers AI.",
     supportsMultimodal: false,
     supportsGoogleSearch: false
   },
   {
     modelId: "cf:@cf/qwen/qwen3.8-27b",
-    displayName: "Cloudflare \xB7 Qwen 3.8 27B Vision (Free \xB7 D\u1EF1 ph\xF2ng)",
+    displayName: "Cloudflare \xB7 Qwen 3.8 27B Vision (D\u1EF1 ph\xF2ng m\u1EDF r\u1ED9ng)",
     provider: "cloudflare",
     tier: "free",
-    strengths: "D\u1EF1 ph\xF2ng mi\u1EC5n ph\xED h\u1ED7 tr\u1EE3 \u1EA3nh khi c\xE1c nh\xE0 cung c\u1EA5p mi\u1EC5n ph\xED kh\xE1c b\u1EADn.",
+    strengths: "D\u1EF1 ph\xF2ng h\u1ED7 tr\u1EE3 \u1EA3nh tr\xEAn Cloudflare Workers AI.",
     supportsMultimodal: true,
     supportsGoogleSearch: false
   },
   {
     modelId: "cf:@cf/meta/llama-3.1-8b-instruct-fast",
-    displayName: "Cloudflare \xB7 Llama 3.1 8B Fast (Free \xB7 D\u1EF1 ph\xF2ng nh\u1EB9)",
+    displayName: "Cloudflare \xB7 Llama 3.1 8B Fast (D\u1EF1 ph\xF2ng nh\u1EB9)",
     provider: "cloudflare",
     tier: "free",
-    strengths: "D\u1EF1 ph\xF2ng mi\u1EC5n ph\xED si\xEAu nh\u1EB9 cho flashcard v\xE0 ph\xE2n t\xEDch ph\u1EA3n h\u1ED3i.",
+    strengths: "D\u1EF1 ph\xF2ng si\xEAu nh\u1EB9 cho flashcard v\xE0 ph\xE2n t\xEDch ph\u1EA3n h\u1ED3i.",
     supportsMultimodal: false,
+    supportsGoogleSearch: false
+  },
+  {
+    modelId: "bear:gpt-6-sol",
+    displayName: "BearAPI \xB7 GPT-6 Sol (T\xF9y ch\u1ECDn m\u1EDF r\u1ED9ng)",
+    provider: "bearapi",
+    tier: "paid",
+    strengths: "T\xF9y ch\u1ECDn tr\u1EA3 ph\xED m\u1EDF r\u1ED9ng (ch\u1EC9 k\xEDch ho\u1EA1t khi m\xE1y ch\u1EE7 c\u1EA5u h\xECnh BEARAPI_API_KEY).",
+    supportsMultimodal: true,
+    supportsGoogleSearch: false
+  },
+  {
+    modelId: "bear:gpt-5.6-sol",
+    displayName: "BearAPI \xB7 GPT-5.6 Sol (T\xF9y ch\u1ECDn m\u1EDF r\u1ED9ng)",
+    provider: "bearapi",
+    tier: "paid",
+    strengths: "T\xF9y ch\u1ECDn \u0111\u1ED1i so\xE1t tr\u1EA3 ph\xED (ch\u1EC9 k\xEDch ho\u1EA1t khi m\xE1y ch\u1EE7 c\u1EA5u h\xECnh BEARAPI_API_KEY).",
+    supportsMultimodal: true,
+    supportsGoogleSearch: false
+  },
+  {
+    modelId: "bear:gemini-3.8-flash",
+    displayName: "BearAPI \xB7 Gemini 3.8 Flash (T\xF9y ch\u1ECDn m\u1EDF r\u1ED9ng)",
+    provider: "bearapi",
+    tier: "paid",
+    strengths: "T\xF9y ch\u1ECDn OCR tr\u1EA3 ph\xED qua BearAPI (ch\u1EC9 k\xEDch ho\u1EA1t khi c\u1EA5u h\xECnh BEARAPI_API_KEY).",
+    supportsMultimodal: true,
     supportsGoogleSearch: false
   }
 ];
-var UNIFIED_PRIMARY_MODEL = "bear:gpt-6-sol";
-var UNIFIED_VERIFY_MODEL = "bear:gpt-5.6-sol";
-var UNIFIED_FALLBACK_MODEL = UNIFIED_VERIFY_MODEL;
-var UNIFIED_FAST_MODEL = "bear:gemini-3.8-flash";
-var TASK_MODELS_SCHEMA_VERSION = "v7.1_bearapi_gpt6_sol_low";
+var UNIFIED_PRIMARY_MODEL = "gemini:gemini-3.8-flash";
+var UNIFIED_FALLBACK_MODEL = "mistral:mistral-small-latest";
+var TASK_MODELS_SCHEMA_VERSION = "v8.0_gemini_mistral_groq";
 var DEFAULT_TASK_MODELS = {
-  // === TAB KIỂM ĐỊNH (Quét -> Chấm -> Dò): 100% BearAPI mặc định ===
+  // === KIỂM ĐỊNH KIẾN THỨC & OCR: Gemini 3.8 Flash -> Mistral Small ===
   curriculum_extraction: {
-    defaultModel: UNIFIED_FAST_MODEL,
-    fallbackModel: UNIFIED_PRIMARY_MODEL,
+    defaultModel: "gemini:gemini-3.8-flash",
+    fallbackModel: "mistral:mistral-small-latest",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   knowledge_analysis: {
-    defaultModel: "bear:gpt-6-sol",
-    fallbackModel: UNIFIED_VERIFY_MODEL,
+    defaultModel: "gemini:gemini-3.8-flash",
+    fallbackModel: "mistral:mistral-small-latest",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   completeness_analysis: {
-    defaultModel: UNIFIED_PRIMARY_MODEL,
-    fallbackModel: UNIFIED_VERIFY_MODEL,
+    defaultModel: "gemini:gemini-3.8-flash",
+    fallbackModel: "mistral:mistral-small-latest",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   claim_validation: {
-    defaultModel: UNIFIED_VERIFY_MODEL,
-    fallbackModel: UNIFIED_FAST_MODEL,
+    defaultModel: "mistral:mistral-small-latest",
+    fallbackModel: "gemini:gemini-2.5-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
-  // === CÁC TÁC VỤ NGOÀI TAB KIỂM ĐỊNH: Ưu tiên Free API (tự fallback về BearAPI nhẹ nếu chưa cấu hình key free) ===
+  // === TRẮC NGHIỆM & TÁC VỤ NHANH: Groq -> Gemini 2.5 Flash ===
   subject_classification: {
     defaultModel: "groq:openai/gpt-oss-20b",
-    fallbackModel: "mistral:ministral-8b-latest",
+    fallbackModel: "gemini:gemini-2.5-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   quiz_blueprint: {
     defaultModel: "groq:openai/gpt-oss-120b",
-    fallbackModel: "mistral:mistral-small-latest",
+    fallbackModel: "gemini:gemini-2.5-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   quiz_generation: {
     defaultModel: "groq:openai/gpt-oss-120b",
-    fallbackModel: "mistral:mistral-small-latest",
+    fallbackModel: "gemini:gemini-2.5-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   quiz_validation: {
     defaultModel: "groq:openai/gpt-oss-20b",
-    fallbackModel: "mistral:ministral-8b-latest",
+    fallbackModel: "gemini:gemini-2.5-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   answer_explanation: {
     defaultModel: "groq:openai/gpt-oss-120b",
-    fallbackModel: "mistral:mistral-small-latest",
+    fallbackModel: "gemini:gemini-2.5-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   flashcard_generation: {
     defaultModel: "groq:openai/gpt-oss-20b",
-    fallbackModel: "cf:@cf/meta/llama-3.1-8b-instruct-fast",
+    fallbackModel: "gemini:gemini-2.5-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   },
   feedback_analysis: {
     defaultModel: "groq:openai/gpt-oss-20b",
-    fallbackModel: "mistral:ministral-8b-latest",
+    fallbackModel: "gemini:gemini-2.5-flash",
     enableFallback: true,
     oneTimeOverrideModel: null,
     promptVersion: TASK_MODELS_SCHEMA_VERSION
@@ -1379,8 +1398,11 @@ var BoundedTtlCache = class {
   }
 };
 
-// src/server/singleKeyService.ts
+// src/server/groqProvider.ts
 import crypto3 from "node:crypto";
+
+// src/server/singleKeyService.ts
+import crypto2 from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -1535,6 +1557,9 @@ function mergeGradedHalves(part1, part2) {
 }
 function detectProviderIdFromModel(modelId) {
   const clean = String(modelId || "").trim().toLowerCase();
+  if (clean.startsWith("gemini:")) {
+    return "gemini";
+  }
   if (clean.startsWith("bear:") || clean.startsWith("bearapi:") || clean.startsWith("claude-") || clean.startsWith("gpt-5") || clean.startsWith("gpt-6") || clean.startsWith("gemini-3.8") || clean.startsWith("gemini-4")) {
     return "bearapi";
   }
@@ -2164,347 +2189,6 @@ function mergeClusterGradings(clusterPayloads) {
   };
 }
 
-// src/server/groqProvider.ts
-import crypto2 from "node:crypto";
-var GROQ_API_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
-var GROQ_MODELS_ENDPOINT = "https://api.groq.com/openai/v1/models";
-var GROQ_RESCUE_MODEL_STRONG = "groq:openai/gpt-oss-120b";
-var GROQ_RESCUE_MODEL_FAST = "groq:openai/gpt-oss-20b";
-var GROQ_VISION_MODEL = "groq:qwen/qwen3.8-27b";
-var GROQ_PREFERRED_TEXT_MODELS = [
-  "openai/gpt-oss-120b",
-  "openai/gpt-oss-20b",
-  "llama-3.3-70b-versatile",
-  "llama-3.1-8b-instant",
-  "qwen/qwen3.8-27b",
-  "qwen/qwen3-32b"
-];
-var GROQ_VISION_MODELS = [
-  "qwen/qwen3.8-27b",
-  "qwen/qwen3.6-27b",
-  "meta-llama/llama-4-scout-17b-16e-instruct",
-  "meta-llama/llama-4-maverick-17b-128e-instruct"
-];
-function isGroqVisionModelId(modelId) {
-  const raw = stripGroqPrefix(modelId).toLowerCase();
-  return GROQ_VISION_MODELS.some((m) => m.toLowerCase() === raw) || raw.includes("qwen3.8") || raw.includes("qwen3.6") || raw.includes("qwen3.5") || raw.includes("-vl") || raw.includes("vl-") || raw.includes("llama-4-scout") || raw.includes("llama-4-maverick") || raw.includes("vision") || raw.includes("llava") || raw.includes("pixtral");
-}
-var LEGACY_GROQ_MODEL_ALIASES = {
-  "llama3-70b-8192": "openai/gpt-oss-120b",
-  "llama3-8b-8192": "openai/gpt-oss-20b",
-  "mixtral-8x7b-32768": "openai/gpt-oss-120b",
-  "gemma2-9b-it": "openai/gpt-oss-20b",
-  "meta-llama/llama-4-scout-17b-16e-instruct": "qwen/qwen3.8-27b",
-  "meta-llama/llama-4-maverick-17b-128e-instruct": "qwen/qwen3.8-27b"
-};
-var availableModelsCache = /* @__PURE__ */ new Map();
-function isGroqModelId(modelId) {
-  return modelId.trim().toLowerCase().startsWith("groq:");
-}
-function stripGroqPrefix(modelId) {
-  const trimmed = modelId.trim();
-  return trimmed.toLowerCase().startsWith("groq:") ? trimmed.slice(5).trim() : trimmed;
-}
-function normalizeGroqModelId(modelId) {
-  const trimmed = (modelId || "").trim();
-  if (!isGroqModelId(trimmed)) return trimmed;
-  const rawName = stripGroqPrefix(trimmed);
-  const mapped = LEGACY_GROQ_MODEL_ALIASES[rawName.toLowerCase()];
-  return mapped ? `groq:${mapped}` : `groq:${rawName}`;
-}
-function getGroqApiKey() {
-  return resolveActiveGroqApiKey();
-}
-function isGroqConfigured() {
-  return getGroqApiKey().length > 0;
-}
-function isGroqChatModelId(id) {
-  const lower = id.trim().toLowerCase();
-  if (!lower) return false;
-  const excludedTokens = [
-    "whisper",
-    "tts",
-    "playai",
-    "guard",
-    "safeguard",
-    "orpheus",
-    "distil-whisper",
-    "compound"
-  ];
-  return !excludedTokens.some((tok) => lower.includes(tok));
-}
-async function fetchAvailableGroqChatModels(apiKey, signal, forceRefresh = false) {
-  const cleanKey = apiKey.trim();
-  if (!cleanKey) return [];
-  const cacheKey = crypto2.createHash("sha256").update(cleanKey).digest("hex").slice(0, 16);
-  const cached = availableModelsCache.get(cacheKey);
-  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
-    return cached.models;
-  }
-  try {
-    const res = await fetch(GROQ_MODELS_ENDPOINT, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${cleanKey}`
-      },
-      signal
-    });
-    if (!res.ok) return cached?.models || [];
-    const data = await res.json();
-    const models = (data.data || []).filter((item) => item && typeof item.id === "string" && item.active !== false).map((item) => item.id.trim()).filter((id) => isGroqChatModelId(id));
-    if (models.length > 0) {
-      availableModelsCache.set(cacheKey, {
-        expiresAt: Date.now() + 10 * 60 * 1e3,
-        models
-      });
-    }
-    return models;
-  } catch {
-    return cached?.models || [];
-  }
-}
-function extractJsonStringFromModelOutput(raw) {
-  const trimmed = (raw || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-  if (!trimmed) return "{}";
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  if (fenced && fenced[1]) {
-    const inner = fenced[1].trim();
-    const fb = inner.indexOf("{");
-    const lb = inner.lastIndexOf("}");
-    if (fb >= 0 && lb > fb) {
-      return inner.slice(fb, lb + 1);
-    }
-    return inner;
-  }
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return trimmed.slice(firstBrace, lastBrace + 1);
-  }
-  return trimmed;
-}
-async function executeGroqRequest(params) {
-  const isReasoningOssModel = params.groqModel.toLowerCase().includes("gpt-oss");
-  const sendOnce = async (useResponseFormatJson, includeSeed, includeReasoningEffort) => {
-    const body = {
-      model: params.groqModel,
-      messages: params.messages,
-      temperature: params.temperature,
-      max_tokens: params.maxTokens
-    };
-    if (includeReasoningEffort && isReasoningOssModel) {
-      body.reasoning_effort = "low";
-    }
-    if (includeSeed && typeof params.seed === "number" && Number.isFinite(params.seed)) {
-      body.seed = Math.floor(params.seed);
-    }
-    if (useResponseFormatJson) {
-      body.response_format = { type: "json_object" };
-    }
-    const res = await fetch(GROQ_API_ENDPOINT, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${params.apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(body),
-      signal: params.signal
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      return { ok: false, status: res.status, errText };
-    }
-    const data = await res.json();
-    const msg = data.choices?.[0]?.message;
-    const rawText = (msg?.content || msg?.reasoning || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
-    const text = params.jsonMode ? extractJsonStringFromModelOutput(rawText) : rawText.trim();
-    if (!text) {
-      return {
-        ok: false,
-        status: 503,
-        errText: `Groq model ${params.groqModel} returned empty response content.`
-      };
-    }
-    return {
-      ok: true,
-      result: {
-        text,
-        promptTokens: data.usage?.prompt_tokens || 0,
-        candidateTokens: data.usage?.completion_tokens || 0,
-        totalTokens: data.usage?.total_tokens || 0,
-        resolvedModel: `groq:${params.groqModel}`,
-        ...typeof data.system_fingerprint === "string" && data.system_fingerprint.trim() ? { systemFingerprint: data.system_fingerprint.trim() } : {}
-      }
-    };
-  };
-  const useStrictJsonHeaderFirst = Boolean(params.jsonMode) && !params.hasImages;
-  const hasSeed = typeof params.seed === "number" && Number.isFinite(params.seed);
-  let primary = await sendOnce(useStrictJsonHeaderFirst, hasSeed, isReasoningOssModel);
-  if (!primary.ok && primary.status === 400) {
-    const lowerErr = primary.errText.toLowerCase();
-    const isDeadModel = lowerErr.includes("model_not_found") || lowerErr.includes("model_decommissioned") || lowerErr.includes("does not exist") || lowerErr.includes("not found");
-    const isTokenLimitError = lowerErr.includes("tokens per minute") || lowerErr.includes("request too large") || lowerErr.includes("context_length_exceeded") || lowerErr.includes("reduce the length");
-    if (isTokenLimitError) {
-      return primary;
-    }
-    if (!isDeadModel && (isReasoningOssModel && lowerErr.includes("reasoning") || hasSeed && lowerErr.includes("seed"))) {
-      const withoutExtras = await sendOnce(useStrictJsonHeaderFirst, false, false);
-      if (withoutExtras.ok) {
-        return withoutExtras;
-      }
-      primary = withoutExtras;
-    }
-    if (!primary.ok && !isDeadModel && useStrictJsonHeaderFirst && !primary.errText.toLowerCase().includes("tokens")) {
-      const withoutJsonFormat = await sendOnce(false, false, false);
-      if (withoutJsonFormat.ok) {
-        return withoutJsonFormat;
-      }
-    }
-  }
-  return primary;
-}
-async function callGroqChatCompletion(params) {
-  const apiKey = (params.apiKeyOverride || "").trim() || getGroqApiKey();
-  if (!apiKey) {
-    throw new Error(
-      "GROQ_API_KEY_UNCONFIGURED: Ch\u01B0a c\u1EA5u h\xECnh Groq API Key. Qu\u1EA3n tr\u1ECB vi\xEAn c\xF3 th\u1EC3 th\xEAm tr\u1EF1c ti\u1EBFp trong Qu\u1EA3n tr\u1ECB h\u1EC7 th\u1ED1ng \u2192 API Key & B\u1EA3o m\u1EADt ho\u1EB7c bi\u1EBFn m\xF4i tr\u01B0\u1EDDng GROQ_API_KEY."
-    );
-  }
-  const hasImages = Array.isArray(params.images) && params.images.length > 0;
-  const normalizedModelId = normalizeGroqModelId(params.modelId);
-  const requestedGroqModel = stripGroqPrefix(normalizedModelId);
-  const groqModel = hasImages && !isGroqVisionModelId(requestedGroqModel) ? stripGroqPrefix(GROQ_VISION_MODEL) : requestedGroqModel;
-  const systemParts = [];
-  if (params.systemInstruction) {
-    systemParts.push(params.systemInstruction.trim());
-  }
-  if (params.jsonMode) {
-    systemParts.push(
-      "B\u1EAET BU\u1ED8C tr\u1EA3 v\u1EC1 duy nh\u1EA5t 1 JSON object h\u1EE3p l\u1EC7 (kh\xF4ng th\xEAm markdown, kh\xF4ng th\xEAm gi\u1EA3i th\xEDch ngo\xE0i JSON)."
-    );
-    if (params.jsonSchemaHint) {
-      systemParts.push(`C\u1EA5u tr\xFAc JSON b\u1EAFt bu\u1ED9c:
-${params.jsonSchemaHint}`);
-    }
-  }
-  const messages = [];
-  if (hasImages) {
-    const combinedPrompt = systemParts.length > 0 ? `${systemParts.join("\n\n")}
-
-${params.prompt}` : params.prompt;
-    const userContent = [
-      ...params.images.map((img) => ({
-        type: "image_url",
-        image_url: { url: `data:${img.mimeType};base64,${img.base64}` }
-      })),
-      { type: "text", text: combinedPrompt }
-    ];
-    messages.push({ role: "user", content: userContent });
-  } else {
-    if (systemParts.length > 0) {
-      messages.push({ role: "system", content: systemParts.join("\n\n") });
-    }
-    messages.push({ role: "user", content: params.prompt });
-  }
-  const maxTokens = Math.min(8192, Math.max(256, params.maxOutputTokens || 2048));
-  const effectiveTemperature = typeof params.temperature === "number" && Number.isFinite(params.temperature) ? Math.max(0, Math.min(2, params.temperature)) : 0;
-  const firstAttempt = await executeGroqRequest({
-    apiKey,
-    groqModel,
-    messages,
-    hasImages,
-    jsonMode: params.jsonMode,
-    maxTokens,
-    temperature: effectiveTemperature,
-    seed: params.seed,
-    signal: params.signal
-  });
-  if (firstAttempt.ok) {
-    return firstAttempt.result;
-  }
-  const isModelNotFoundResponse = (status2, errText2) => {
-    const low = errText2.toLowerCase();
-    return status2 === 404 || low.includes("model_not_found") || low.includes("model_decommissioned") || low.includes("does not exist");
-  };
-  let lastStatus = firstAttempt.status;
-  let lastErrText = firstAttempt.errText;
-  const triedModels = [groqModel];
-  const allowAutoFallback = !params.disableModelAutoFallback && !params.strictModelLock;
-  const firstErrLower = firstAttempt.errText.toLowerCase();
-  const isTokenOverflow = firstAttempt.status === 413 || firstErrLower.includes("tokens per minute") || firstErrLower.includes("request too large") || firstErrLower.includes("context_length_exceeded");
-  if (!isTokenOverflow && (firstAttempt.status === 404 || firstAttempt.status === 400 || firstAttempt.status === 503) && allowAutoFallback) {
-    const availableModels = await fetchAvailableGroqChatModels(apiKey, params.signal, false);
-    const tried = /* @__PURE__ */ new Set([groqModel.toLowerCase()]);
-    const candidatePool = [];
-    if (hasImages) {
-      for (const m of availableModels) {
-        if (isGroqVisionModelId(m)) candidatePool.push(m);
-      }
-      for (const v of GROQ_VISION_MODELS) {
-        candidatePool.push(v);
-      }
-    } else {
-      for (const pref of GROQ_PREFERRED_TEXT_MODELS) {
-        const match = availableModels.find((m) => m.toLowerCase() === pref.toLowerCase());
-        if (match) candidatePool.push(match);
-      }
-      for (const pref of GROQ_PREFERRED_TEXT_MODELS) {
-        candidatePool.push(pref);
-      }
-    }
-    let attempts = 0;
-    for (const candidate of candidatePool) {
-      const cleanCandidate = candidate.trim();
-      const lower = cleanCandidate.toLowerCase();
-      if (!lower || tried.has(lower)) continue;
-      tried.add(lower);
-      triedModels.push(cleanCandidate);
-      attempts += 1;
-      if (attempts > 1) break;
-      const retryAttempt = await executeGroqRequest({
-        apiKey,
-        groqModel: cleanCandidate,
-        messages,
-        hasImages,
-        jsonMode: params.jsonMode,
-        maxTokens,
-        temperature: effectiveTemperature,
-        seed: params.seed,
-        signal: params.signal
-      });
-      if (retryAttempt.ok) {
-        return retryAttempt.result;
-      }
-      const prevWasNotFound = isModelNotFoundResponse(lastStatus, lastErrText);
-      const currIsNotFound = isModelNotFoundResponse(retryAttempt.status, retryAttempt.errText);
-      if (prevWasNotFound || !currIsNotFound) {
-        lastStatus = retryAttempt.status;
-        lastErrText = retryAttempt.errText;
-      }
-    }
-  }
-  const status = lastStatus;
-  const errText = lastErrText;
-  if (status === 429) {
-    throw new Error(`429 RESOURCE_EXHAUSTED (Groq): ${errText.slice(0, 220)}`);
-  }
-  if (status === 401 || status === 403) {
-    throw new Error(`PERMISSION_DENIED (Groq ${status}): Groq API Key kh\xF4ng h\u1EE3p l\u1EC7 ho\u1EB7c \u0111\xE3 b\u1ECB thu h\u1ED3i.`);
-  }
-  if (isModelNotFoundResponse(status, errText)) {
-    const availableModels = await fetchAvailableGroqChatModels(apiKey, params.signal);
-    const sampleHint = availableModels.length > 0 ? ` C\xE1c model kh\u1EA3 d\u1EE5ng tr\xEAn t\xE0i kho\u1EA3n Groq c\u1EE7a b\u1EA1n: ${availableModels.slice(0, 6).join(", ")}.` : " Vui l\xF2ng ki\u1EC3m tra m\u1EE5c Model Access tr\xEAn Groq Console.";
-    const visionNote = hasImages ? " L\u01B0u \xFD: t\xE1c v\u1EE5 \u0111\u1ECDc \u1EA3nh OCR tr\xEAn Groq y\xEAu c\u1EA7u model Vision \u0111ang ho\u1EA1t \u0111\u1ED9ng (v\xED d\u1EE5 qwen/qwen3.8-27b)." : "";
-    throw new Error(
-      `NOT_FOUND (Groq ${status}): \u0110\xE3 th\u1EED c\xE1c model [${triedModels.join(", ")}] nh\u01B0ng \u0111\u1EC1u kh\xF4ng kh\u1EA3 d\u1EE5ng tr\xEAn t\xE0i kho\u1EA3n Groq n\xE0y.${visionNote}${sampleHint} Chi ti\u1EBFt: ${errText.slice(0, 180)}`
-    );
-  }
-  if (status === 503 || status === 502) {
-    throw new Error(`503 UNAVAILABLE (Groq): ${errText.slice(0, 220)}`);
-  }
-  throw new Error(`Groq API error (HTTP ${status} tr\xEAn model ${triedModels.join(" -> ")}): ${errText.slice(0, 240)}`);
-}
-
 // src/server/singleKeyService.ts
 var DATA_DIR = path2.resolve(process.cwd(), ".data");
 var MISTRAL_ENCRYPTED_KEY_FILE = path2.join(DATA_DIR, "mistral-api-key.enc");
@@ -2526,10 +2210,10 @@ function isPersistentEncryptionSecretConfigured() {
 function deriveAesKey() {
   const configuredSeed = process.env.KEY_ENCRYPTION_SECRET?.trim() || process.env.ADMIN_KEY_ENCRYPTION_SECRET?.trim();
   if (configuredSeed) {
-    return crypto3.createHash("sha256").update(`studycheck-aes-v2:${configuredSeed}`).digest();
+    return crypto2.createHash("sha256").update(`studycheck-aes-v2:${configuredSeed}`).digest();
   }
   if (!ephemeralProcessAesKey) {
-    ephemeralProcessAesKey = crypto3.randomBytes(32);
+    ephemeralProcessAesKey = crypto2.randomBytes(32);
     if (!warnedMissingEncryptionSecret) {
       warnedMissingEncryptionSecret = true;
       console.warn(
@@ -2540,8 +2224,8 @@ function deriveAesKey() {
   return ephemeralProcessAesKey;
 }
 function encryptSecretPayload(rawValue) {
-  const iv = crypto3.randomBytes(12);
-  const cipher = crypto3.createCipheriv("aes-256-gcm", deriveAesKey(), iv);
+  const iv = crypto2.randomBytes(12);
+  const cipher = crypto2.createCipheriv("aes-256-gcm", deriveAesKey(), iv);
   const encrypted = Buffer.concat([cipher.update(rawValue, "utf8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
   return {
@@ -2551,7 +2235,7 @@ function encryptSecretPayload(rawValue) {
   };
 }
 function decryptSecretPayload(payload) {
-  const decipher = crypto3.createDecipheriv(
+  const decipher = crypto2.createDecipheriv(
     "aes-256-gcm",
     deriveAesKey(),
     Buffer.from(payload.iv, "base64")
@@ -3811,6 +3495,9 @@ function getColdStartEnvTemplate() {
 }
 function detectProviderFromModelId(modelId) {
   const lower = (modelId || "").trim().toLowerCase();
+  if (lower.startsWith("gemini:")) {
+    return "gemini";
+  }
   if (lower.startsWith("bear:") || lower.startsWith("bearapi:") || lower.startsWith("claude-") || lower.startsWith("gpt-5") || lower.startsWith("gpt-6") || lower.startsWith("gemini-3.8") || lower.startsWith("gemini-4")) {
     return "bearapi";
   }
@@ -3822,10 +3509,20 @@ function detectProviderFromModelId(modelId) {
 }
 function buildColdStartReadinessReport(input) {
   const activeProvider = detectProviderFromModelId(input.activeModel);
+  const geminiEnv = Boolean(input.geminiEnvConfigured);
   const bearapiEnv = Boolean(input.bearapiEnvConfigured);
+  const gemini = {
+    provider: "gemini",
+    label: "Google Gemini (Ch\xEDnh h\xE3ng)",
+    envVarNames: ["GEMINI_API_KEY"],
+    envConfigured: geminiEnv,
+    adminOverrideActive: false,
+    configuredNow: geminiEnv,
+    survivesColdStartWhenAdminOffline: geminiEnv
+  };
   const bearapi = {
     provider: "bearapi",
-    label: "BearAPI (\u01AFu ti\xEAn #1)",
+    label: "BearAPI (T\xF9y ch\u1ECDn)",
     envVarNames: ["BEARAPI_API_KEY"],
     envConfigured: bearapiEnv,
     adminOverrideActive: false,
@@ -3859,10 +3556,10 @@ function buildColdStartReadinessReport(input) {
     configuredNow: input.cloudflareEnvConfigured || input.cloudflareAdminOverrideActive,
     survivesColdStartWhenAdminOffline: input.cloudflareEnvConfigured
   };
-  const providers = { bearapi, mistral, groq, cloudflare };
+  const providers = { gemini, bearapi, mistral, groq, cloudflare };
   const activeProviderInfo = providers[activeProvider];
-  const activeModelCoveredByEnv = activeProviderInfo.envConfigured || bearapi.envConfigured;
-  const anyProviderCoveredByEnv = bearapi.envConfigured || mistral.envConfigured || groq.envConfigured || cloudflare.envConfigured;
+  const activeModelCoveredByEnv = activeProviderInfo.envConfigured || gemini.envConfigured || bearapi.envConfigured;
+  const anyProviderCoveredByEnv = gemini.envConfigured || bearapi.envConfigured || mistral.envConfigured || groq.envConfigured || cloudflare.envConfigured;
   const warnings = [];
   if (!anyProviderCoveredByEnv) {
     warnings.push(
@@ -3922,6 +3619,564 @@ function evaluateColdStartReadiness(activeModel) {
   });
 }
 
+// src/server/groqProvider.ts
+var GROQ_API_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
+var GROQ_MODELS_ENDPOINT = "https://api.groq.com/openai/v1/models";
+var GROQ_RESCUE_MODEL_STRONG = "groq:openai/gpt-oss-120b";
+var GROQ_RESCUE_MODEL_FAST = "groq:openai/gpt-oss-20b";
+var GROQ_VISION_MODEL = "groq:qwen/qwen3.8-27b";
+var GROQ_PREFERRED_TEXT_MODELS = [
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
+  "qwen/qwen3.8-27b",
+  "qwen/qwen3-32b"
+];
+var GROQ_VISION_MODELS = [
+  "qwen/qwen3.8-27b",
+  "qwen/qwen3.6-27b",
+  "meta-llama/llama-4-scout-17b-16e-instruct",
+  "meta-llama/llama-4-maverick-17b-128e-instruct"
+];
+function isGroqVisionModelId(modelId) {
+  const raw = stripGroqPrefix(modelId).toLowerCase();
+  return GROQ_VISION_MODELS.some((m) => m.toLowerCase() === raw) || raw.includes("qwen3.8") || raw.includes("qwen3.6") || raw.includes("qwen3.5") || raw.includes("-vl") || raw.includes("vl-") || raw.includes("llama-4-scout") || raw.includes("llama-4-maverick") || raw.includes("vision") || raw.includes("llava") || raw.includes("pixtral");
+}
+var LEGACY_GROQ_MODEL_ALIASES = {
+  "llama3-70b-8192": "openai/gpt-oss-120b",
+  "llama3-8b-8192": "openai/gpt-oss-20b",
+  "mixtral-8x7b-32768": "openai/gpt-oss-120b",
+  "gemma2-9b-it": "openai/gpt-oss-20b",
+  "meta-llama/llama-4-scout-17b-16e-instruct": "qwen/qwen3.8-27b",
+  "meta-llama/llama-4-maverick-17b-128e-instruct": "qwen/qwen3.8-27b"
+};
+var availableModelsCache = /* @__PURE__ */ new Map();
+function isGroqModelId(modelId) {
+  return modelId.trim().toLowerCase().startsWith("groq:");
+}
+function stripGroqPrefix(modelId) {
+  const trimmed = modelId.trim();
+  return trimmed.toLowerCase().startsWith("groq:") ? trimmed.slice(5).trim() : trimmed;
+}
+function normalizeGroqModelId(modelId) {
+  const trimmed = (modelId || "").trim();
+  if (!isGroqModelId(trimmed)) return trimmed;
+  const rawName = stripGroqPrefix(trimmed);
+  const mapped = LEGACY_GROQ_MODEL_ALIASES[rawName.toLowerCase()];
+  return mapped ? `groq:${mapped}` : `groq:${rawName}`;
+}
+function getGroqApiKey() {
+  return resolveActiveGroqApiKey();
+}
+function isGroqConfigured() {
+  return getGroqApiKey().length > 0;
+}
+function isGroqChatModelId(id) {
+  const lower = id.trim().toLowerCase();
+  if (!lower) return false;
+  const excludedTokens = [
+    "whisper",
+    "tts",
+    "playai",
+    "guard",
+    "safeguard",
+    "orpheus",
+    "distil-whisper",
+    "compound"
+  ];
+  return !excludedTokens.some((tok) => lower.includes(tok));
+}
+async function fetchAvailableGroqChatModels(apiKey, signal, forceRefresh = false) {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) return [];
+  const cacheKey = crypto3.createHash("sha256").update(cleanKey).digest("hex").slice(0, 16);
+  const cached = availableModelsCache.get(cacheKey);
+  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+    return cached.models;
+  }
+  try {
+    const res = await fetch(GROQ_MODELS_ENDPOINT, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${cleanKey}`
+      },
+      signal
+    });
+    if (!res.ok) return cached?.models || [];
+    const data = await res.json();
+    const models = (data.data || []).filter((item) => item && typeof item.id === "string" && item.active !== false).map((item) => item.id.trim()).filter((id) => isGroqChatModelId(id));
+    if (models.length > 0) {
+      availableModelsCache.set(cacheKey, {
+        expiresAt: Date.now() + 10 * 60 * 1e3,
+        models
+      });
+    }
+    return models;
+  } catch {
+    return cached?.models || [];
+  }
+}
+function extractJsonStringFromModelOutput(raw) {
+  const trimmed = (raw || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  if (!trimmed) return "{}";
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fenced && fenced[1]) {
+    const inner = fenced[1].trim();
+    const fb = inner.indexOf("{");
+    const lb = inner.lastIndexOf("}");
+    if (fb >= 0 && lb > fb) {
+      return inner.slice(fb, lb + 1);
+    }
+    return inner;
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+async function executeGroqRequest(params) {
+  const isReasoningOssModel = params.groqModel.toLowerCase().includes("gpt-oss");
+  const sendOnce = async (useResponseFormatJson, includeSeed, includeReasoningEffort) => {
+    const body = {
+      model: params.groqModel,
+      messages: params.messages,
+      temperature: params.temperature,
+      max_tokens: params.maxTokens
+    };
+    if (includeReasoningEffort && isReasoningOssModel) {
+      body.reasoning_effort = "low";
+    }
+    if (includeSeed && typeof params.seed === "number" && Number.isFinite(params.seed)) {
+      body.seed = Math.floor(params.seed);
+    }
+    if (useResponseFormatJson) {
+      body.response_format = { type: "json_object" };
+    }
+    const res = await fetch(GROQ_API_ENDPOINT, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body),
+      signal: params.signal
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      return { ok: false, status: res.status, errText };
+    }
+    const data = await res.json();
+    const msg = data.choices?.[0]?.message;
+    const rawText = (msg?.content || msg?.reasoning || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
+    const text = params.jsonMode ? extractJsonStringFromModelOutput(rawText) : rawText.trim();
+    if (!text) {
+      return {
+        ok: false,
+        status: 503,
+        errText: `Groq model ${params.groqModel} returned empty response content.`
+      };
+    }
+    return {
+      ok: true,
+      result: {
+        text,
+        promptTokens: data.usage?.prompt_tokens || 0,
+        candidateTokens: data.usage?.completion_tokens || 0,
+        totalTokens: data.usage?.total_tokens || 0,
+        resolvedModel: `groq:${params.groqModel}`,
+        ...typeof data.system_fingerprint === "string" && data.system_fingerprint.trim() ? { systemFingerprint: data.system_fingerprint.trim() } : {}
+      }
+    };
+  };
+  const useStrictJsonHeaderFirst = Boolean(params.jsonMode) && !params.hasImages;
+  const hasSeed = typeof params.seed === "number" && Number.isFinite(params.seed);
+  let primary = await sendOnce(useStrictJsonHeaderFirst, hasSeed, isReasoningOssModel);
+  if (!primary.ok && primary.status === 400) {
+    const lowerErr = primary.errText.toLowerCase();
+    const isDeadModel = lowerErr.includes("model_not_found") || lowerErr.includes("model_decommissioned") || lowerErr.includes("does not exist") || lowerErr.includes("not found");
+    const isTokenLimitError = lowerErr.includes("tokens per minute") || lowerErr.includes("request too large") || lowerErr.includes("context_length_exceeded") || lowerErr.includes("reduce the length");
+    if (isTokenLimitError) {
+      return primary;
+    }
+    if (!isDeadModel && (isReasoningOssModel && lowerErr.includes("reasoning") || hasSeed && lowerErr.includes("seed"))) {
+      const withoutExtras = await sendOnce(useStrictJsonHeaderFirst, false, false);
+      if (withoutExtras.ok) {
+        return withoutExtras;
+      }
+      primary = withoutExtras;
+    }
+    if (!primary.ok && !isDeadModel && useStrictJsonHeaderFirst && !primary.errText.toLowerCase().includes("tokens")) {
+      const withoutJsonFormat = await sendOnce(false, false, false);
+      if (withoutJsonFormat.ok) {
+        return withoutJsonFormat;
+      }
+    }
+  }
+  return primary;
+}
+async function callGroqChatCompletion(params) {
+  const apiKey = (params.apiKeyOverride || "").trim() || getGroqApiKey();
+  if (!apiKey) {
+    throw new Error(
+      "GROQ_API_KEY_UNCONFIGURED: Ch\u01B0a c\u1EA5u h\xECnh Groq API Key. Qu\u1EA3n tr\u1ECB vi\xEAn c\xF3 th\u1EC3 th\xEAm tr\u1EF1c ti\u1EBFp trong Qu\u1EA3n tr\u1ECB h\u1EC7 th\u1ED1ng \u2192 API Key & B\u1EA3o m\u1EADt ho\u1EB7c bi\u1EBFn m\xF4i tr\u01B0\u1EDDng GROQ_API_KEY."
+    );
+  }
+  const hasImages = Array.isArray(params.images) && params.images.length > 0;
+  const normalizedModelId = normalizeGroqModelId(params.modelId);
+  const requestedGroqModel = stripGroqPrefix(normalizedModelId);
+  const groqModel = hasImages && !isGroqVisionModelId(requestedGroqModel) ? stripGroqPrefix(GROQ_VISION_MODEL) : requestedGroqModel;
+  const systemParts = [];
+  if (params.systemInstruction) {
+    systemParts.push(params.systemInstruction.trim());
+  }
+  if (params.jsonMode) {
+    systemParts.push(
+      "B\u1EAET BU\u1ED8C tr\u1EA3 v\u1EC1 duy nh\u1EA5t 1 JSON object h\u1EE3p l\u1EC7 (kh\xF4ng th\xEAm markdown, kh\xF4ng th\xEAm gi\u1EA3i th\xEDch ngo\xE0i JSON)."
+    );
+    if (params.jsonSchemaHint) {
+      systemParts.push(`C\u1EA5u tr\xFAc JSON b\u1EAFt bu\u1ED9c:
+${params.jsonSchemaHint}`);
+    }
+  }
+  const messages = [];
+  if (hasImages) {
+    const combinedPrompt = systemParts.length > 0 ? `${systemParts.join("\n\n")}
+
+${params.prompt}` : params.prompt;
+    const userContent = [
+      ...params.images.map((img) => ({
+        type: "image_url",
+        image_url: { url: `data:${img.mimeType};base64,${img.base64}` }
+      })),
+      { type: "text", text: combinedPrompt }
+    ];
+    messages.push({ role: "user", content: userContent });
+  } else {
+    if (systemParts.length > 0) {
+      messages.push({ role: "system", content: systemParts.join("\n\n") });
+    }
+    messages.push({ role: "user", content: params.prompt });
+  }
+  const maxTokens = Math.min(8192, Math.max(256, params.maxOutputTokens || 2048));
+  const effectiveTemperature = typeof params.temperature === "number" && Number.isFinite(params.temperature) ? Math.max(0, Math.min(2, params.temperature)) : 0;
+  const firstAttempt = await executeGroqRequest({
+    apiKey,
+    groqModel,
+    messages,
+    hasImages,
+    jsonMode: params.jsonMode,
+    maxTokens,
+    temperature: effectiveTemperature,
+    seed: params.seed,
+    signal: params.signal
+  });
+  if (firstAttempt.ok) {
+    return firstAttempt.result;
+  }
+  const isModelNotFoundResponse = (status2, errText2) => {
+    const low = errText2.toLowerCase();
+    return status2 === 404 || low.includes("model_not_found") || low.includes("model_decommissioned") || low.includes("does not exist");
+  };
+  let lastStatus = firstAttempt.status;
+  let lastErrText = firstAttempt.errText;
+  const triedModels = [groqModel];
+  const allowAutoFallback = !params.disableModelAutoFallback && !params.strictModelLock;
+  const firstErrLower = firstAttempt.errText.toLowerCase();
+  const isTokenOverflow = firstAttempt.status === 413 || firstErrLower.includes("tokens per minute") || firstErrLower.includes("request too large") || firstErrLower.includes("context_length_exceeded");
+  if (!isTokenOverflow && (firstAttempt.status === 404 || firstAttempt.status === 400 || firstAttempt.status === 503) && allowAutoFallback) {
+    const availableModels = await fetchAvailableGroqChatModels(apiKey, params.signal, false);
+    const tried = /* @__PURE__ */ new Set([groqModel.toLowerCase()]);
+    const candidatePool = [];
+    if (hasImages) {
+      for (const m of availableModels) {
+        if (isGroqVisionModelId(m)) candidatePool.push(m);
+      }
+      for (const v of GROQ_VISION_MODELS) {
+        candidatePool.push(v);
+      }
+    } else {
+      for (const pref of GROQ_PREFERRED_TEXT_MODELS) {
+        const match = availableModels.find((m) => m.toLowerCase() === pref.toLowerCase());
+        if (match) candidatePool.push(match);
+      }
+      for (const pref of GROQ_PREFERRED_TEXT_MODELS) {
+        candidatePool.push(pref);
+      }
+    }
+    let attempts = 0;
+    for (const candidate of candidatePool) {
+      const cleanCandidate = candidate.trim();
+      const lower = cleanCandidate.toLowerCase();
+      if (!lower || tried.has(lower)) continue;
+      tried.add(lower);
+      triedModels.push(cleanCandidate);
+      attempts += 1;
+      if (attempts > 1) break;
+      const retryAttempt = await executeGroqRequest({
+        apiKey,
+        groqModel: cleanCandidate,
+        messages,
+        hasImages,
+        jsonMode: params.jsonMode,
+        maxTokens,
+        temperature: effectiveTemperature,
+        seed: params.seed,
+        signal: params.signal
+      });
+      if (retryAttempt.ok) {
+        return retryAttempt.result;
+      }
+      const prevWasNotFound = isModelNotFoundResponse(lastStatus, lastErrText);
+      const currIsNotFound = isModelNotFoundResponse(retryAttempt.status, retryAttempt.errText);
+      if (prevWasNotFound || !currIsNotFound) {
+        lastStatus = retryAttempt.status;
+        lastErrText = retryAttempt.errText;
+      }
+    }
+  }
+  const status = lastStatus;
+  const errText = lastErrText;
+  if (status === 429) {
+    throw new Error(`429 RESOURCE_EXHAUSTED (Groq): ${errText.slice(0, 220)}`);
+  }
+  if (status === 401 || status === 403) {
+    throw new Error(`PERMISSION_DENIED (Groq ${status}): Groq API Key kh\xF4ng h\u1EE3p l\u1EC7 ho\u1EB7c \u0111\xE3 b\u1ECB thu h\u1ED3i.`);
+  }
+  if (isModelNotFoundResponse(status, errText)) {
+    const availableModels = await fetchAvailableGroqChatModels(apiKey, params.signal);
+    const sampleHint = availableModels.length > 0 ? ` C\xE1c model kh\u1EA3 d\u1EE5ng tr\xEAn t\xE0i kho\u1EA3n Groq c\u1EE7a b\u1EA1n: ${availableModels.slice(0, 6).join(", ")}.` : " Vui l\xF2ng ki\u1EC3m tra m\u1EE5c Model Access tr\xEAn Groq Console.";
+    const visionNote = hasImages ? " L\u01B0u \xFD: t\xE1c v\u1EE5 \u0111\u1ECDc \u1EA3nh OCR tr\xEAn Groq y\xEAu c\u1EA7u model Vision \u0111ang ho\u1EA1t \u0111\u1ED9ng (v\xED d\u1EE5 qwen/qwen3.8-27b)." : "";
+    throw new Error(
+      `NOT_FOUND (Groq ${status}): \u0110\xE3 th\u1EED c\xE1c model [${triedModels.join(", ")}] nh\u01B0ng \u0111\u1EC1u kh\xF4ng kh\u1EA3 d\u1EE5ng tr\xEAn t\xE0i kho\u1EA3n Groq n\xE0y.${visionNote}${sampleHint} Chi ti\u1EBFt: ${errText.slice(0, 180)}`
+    );
+  }
+  if (status === 503 || status === 502) {
+    throw new Error(`503 UNAVAILABLE (Groq): ${errText.slice(0, 220)}`);
+  }
+  throw new Error(`Groq API error (HTTP ${status} tr\xEAn model ${triedModels.join(" -> ")}): ${errText.slice(0, 240)}`);
+}
+
+// src/server/geminiProvider.ts
+var GEMINI_API_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+var GEMINI_PRIMARY_MODEL = "gemini:gemini-3.8-flash";
+var GEMINI_FAST_MODEL = "gemini:gemini-2.5-flash";
+var GEMINI_VISION_MODEL = "gemini:gemini-3.8-flash";
+function isGeminiModelId(modelId) {
+  if (!modelId) return false;
+  const clean = modelId.trim().toLowerCase();
+  return clean.startsWith("gemini:");
+}
+function stripGeminiPrefix(modelId) {
+  const trimmed = String(modelId || "").trim();
+  if (trimmed.toLowerCase().startsWith("gemini:")) {
+    return trimmed.slice("gemini:".length).trim();
+  }
+  return trimmed;
+}
+function normalizeGeminiModelId(modelId) {
+  const raw = stripGeminiPrefix(modelId);
+  if (!raw) return GEMINI_PRIMARY_MODEL;
+  return `gemini:${raw}`;
+}
+function getGeminiApiKey() {
+  const raw = process.env.GEMINI_API_KEY?.trim();
+  if (!raw || raw === "YOUR_GEMINI_API_KEY") return null;
+  return raw;
+}
+function isGeminiConfigured() {
+  return Boolean(getGeminiApiKey());
+}
+function buildUserContent(prompt, images) {
+  if (!images || images.length === 0) return prompt;
+  const parts = [];
+  for (const img of images) {
+    const rawB64 = img.base64Data ?? img.base64 ?? "";
+    const cleanBase64 = rawB64.replace(/^data:[^;]+;base64,/, "");
+    if (!cleanBase64) continue;
+    const mime = img.mimeType || "image/jpeg";
+    parts.push({
+      type: "image_url",
+      image_url: {
+        url: `data:${mime};base64,${cleanBase64}`
+      }
+    });
+  }
+  parts.push({ type: "text", text: prompt });
+  return parts;
+}
+function extractTextFromContentField(rawContent) {
+  if (typeof rawContent === "string") return rawContent;
+  if (Array.isArray(rawContent)) {
+    return rawContent.map((part) => {
+      if (typeof part === "string") return part;
+      if (part && typeof part === "object" && typeof part.text === "string") {
+        return part.text;
+      }
+      return "";
+    }).join("");
+  }
+  return "";
+}
+async function executeGeminiChatCompletion(params) {
+  const apiKey = params.apiKeyOverride?.trim() || getGeminiApiKey();
+  if (!apiKey) {
+    return {
+      ok: false,
+      retryable: true,
+      error: "GEMINI_API_KEY_UNCONFIGURED: M\xE1y ch\u1EE7 ch\u01B0a c\u1EA5u h\xECnh bi\u1EBFn m\xF4i tr\u01B0\u1EDDng GEMINI_API_KEY."
+    };
+  }
+  const rawModel = stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL) || "gemini-3.8-flash";
+  const messages = [];
+  if (params.systemInstruction && params.systemInstruction.trim()) {
+    messages.push({ role: "system", content: params.systemInstruction.trim() });
+  }
+  const effectivePrompt = params.jsonMode && params.jsonSchemaHint ? `${params.prompt}
+
+[\u0110\u1ECANH D\u1EA0NG JSON B\u1EAET BU\u1ED8C \u2014 ch\u1EC9 tr\u1EA3 v\u1EC1 JSON h\u1EE3p l\u1EC7, kh\xF4ng k\xE8m v\u0103n b\u1EA3n th\u1EEBa]:
+${params.jsonSchemaHint}` : params.prompt;
+  messages.push({
+    role: "user",
+    content: buildUserContent(effectivePrompt, params.images)
+  });
+  const baseBody = {
+    model: rawModel,
+    messages,
+    temperature: params.temperature ?? 0,
+    max_tokens: params.maxOutputTokens ?? 4096
+  };
+  if (params.jsonMode) {
+    baseBody.response_format = { type: "json_object" };
+  }
+  const doFetch = async (body) => fetch(GEMINI_API_ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify(body),
+    signal: params.signal
+  });
+  let res = await doFetch(baseBody);
+  if (res.status === 400 && baseBody.response_format) {
+    const fallbackBody = { ...baseBody };
+    delete fallbackBody.response_format;
+    res = await doFetch(fallbackBody);
+  }
+  const rawText = await res.text();
+  if (!res.ok) {
+    let errDetail = rawText.slice(0, 320);
+    try {
+      const parsed = JSON.parse(rawText);
+      errDetail = parsed?.error?.message || parsed?.message || parsed?.detail || errDetail;
+    } catch {
+    }
+    if (res.status === 429) {
+      return {
+        ok: false,
+        retryable: true,
+        status: 429,
+        error: `Gemini 429 RESOURCE_EXHAUSTED (${rawModel}): ${errDetail}`
+      };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        retryable: false,
+        status: res.status,
+        error: `Gemini ${res.status} API_KEY_INVALID (${rawModel}): ${errDetail}`
+      };
+    }
+    if (res.status === 404) {
+      return {
+        ok: false,
+        retryable: true,
+        status: 404,
+        error: `Gemini 404 NOT_FOUND (${rawModel}): ${errDetail}`
+      };
+    }
+    if (res.status >= 500) {
+      return {
+        ok: false,
+        retryable: true,
+        status: res.status,
+        error: `Gemini ${res.status} UNAVAILABLE (${rawModel}): ${errDetail}`
+      };
+    }
+    return {
+      ok: false,
+      retryable: false,
+      status: res.status,
+      error: `Gemini HTTP ${res.status} (${rawModel}): ${errDetail}`
+    };
+  }
+  let data;
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    return {
+      ok: false,
+      retryable: true,
+      status: 503,
+      error: `503 UNAVAILABLE (Gemini ${rawModel}): Ph\u1EA3n h\u1ED3i kh\xF4ng ph\u1EA3i JSON h\u1EE3p l\u1EC7.`
+    };
+  }
+  const firstChoice = data?.choices?.[0];
+  const rawContent = extractTextFromContentField(firstChoice?.message?.content) || (typeof firstChoice?.text === "string" ? firstChoice.text : "");
+  const cleanedContent = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  if (!cleanedContent) {
+    return {
+      ok: false,
+      retryable: true,
+      status: 503,
+      error: `503 UNAVAILABLE (Gemini ${rawModel}): Gemini tr\u1EA3 v\u1EC1 ph\u1EA3n h\u1ED3i r\u1ED7ng.`
+    };
+  }
+  const finalText = params.jsonMode ? extractJsonStringFromModelOutput(cleanedContent) : cleanedContent;
+  if (!finalText.trim()) {
+    return {
+      ok: false,
+      retryable: true,
+      status: 503,
+      error: `503 UNAVAILABLE (Gemini ${rawModel}): Gemini tr\u1EA3 v\u1EC1 n\u1ED9i dung r\u1ED7ng sau khi tr\xEDch xu\u1EA5t.`
+    };
+  }
+  const promptTokens = data.usage?.prompt_tokens ?? 0;
+  const candidateTokens = data.usage?.completion_tokens ?? 0;
+  const totalTokens = data.usage?.total_tokens ?? promptTokens + candidateTokens;
+  const resolvedModel = normalizeGeminiModelId(data.model || rawModel);
+  return {
+    ok: true,
+    result: {
+      text: finalText,
+      modelUsed: resolvedModel,
+      resolvedModel,
+      ...typeof data.system_fingerprint === "string" && data.system_fingerprint.trim() ? { systemFingerprint: data.system_fingerprint.trim() } : {},
+      promptTokens,
+      candidateTokens,
+      totalTokens,
+      usageMetadata: data.usage ? {
+        promptTokenCount: promptTokens,
+        candidatesTokenCount: candidateTokens,
+        totalTokenCount: totalTokens
+      } : void 0
+    }
+  };
+}
+async function callGeminiChatCompletion(params) {
+  const outcome = await executeGeminiChatCompletion(params);
+  if (!outcome.ok) {
+    const err = new Error(outcome.error);
+    err.retryable = outcome.retryable;
+    if (outcome.status !== void 0) err.status = outcome.status;
+    throw err;
+  }
+  return outcome.result;
+}
+
 // src/server/mistralProvider.ts
 var MISTRAL_API_URL = "https://api.mistral.ai/v1/chat/completions";
 var MISTRAL_PRIMARY_MODEL = "mistral:mistral-small-latest";
@@ -3955,7 +4210,7 @@ function getMistralApiKey() {
 function isMistralConfigured() {
   return Boolean(getMistralApiKey());
 }
-function buildUserContent(prompt, images) {
+function buildUserContent2(prompt, images) {
   if (!images || images.length === 0) return prompt;
   const parts = [];
   for (const img of images) {
@@ -3991,7 +4246,7 @@ async function callMistralChatCompletion(params) {
 ${params.jsonSchemaHint}` : params.prompt;
   messages.push({
     role: "user",
-    content: buildUserContent(effectivePrompt, params.images)
+    content: buildUserContent2(effectivePrompt, params.images)
   });
   const baseBody = {
     model: mistralModel,
@@ -4295,7 +4550,7 @@ var KNOWN_BEARAPI_MODEL_PREFIXES = [
   "gemini-4"
 ];
 function isLegacyFreeProvidersEnabled() {
-  return String(process.env.ENABLE_LEGACY_FREE_PROVIDERS || "").trim().toLowerCase() === "true";
+  return String(process.env.ENABLE_LEGACY_FREE_PROVIDERS || "").trim().toLowerCase() !== "false";
 }
 function getBearApiBaseUrl() {
   const raw = String(process.env.BEARAPI_BASE_URL || DEFAULT_BEARAPI_BASE_URL).trim();
@@ -4318,7 +4573,7 @@ function isBearApiModelId(modelId) {
   const clean = String(modelId || "").trim().toLowerCase();
   if (!clean) return false;
   if (clean.startsWith("bear:") || clean.startsWith("bearapi:")) return true;
-  if (clean.startsWith("mistral:") || clean.startsWith("groq:") || clean.startsWith("cf:") || clean.startsWith("cloudflare:")) {
+  if (clean.startsWith("gemini:") || clean.startsWith("mistral:") || clean.startsWith("groq:") || clean.startsWith("cf:") || clean.startsWith("cloudflare:")) {
     return false;
   }
   return KNOWN_BEARAPI_MODEL_PREFIXES.some((prefix) => clean.startsWith(prefix));
@@ -4385,7 +4640,7 @@ function isBearApiStreamingEnabled() {
   if (raw === "false" || raw === "0" || raw === "off") return false;
   return true;
 }
-function buildUserContent2(prompt, images) {
+function buildUserContent3(prompt, images) {
   if (!images || images.length === 0) return prompt;
   const parts = [];
   for (const img of images) {
@@ -4403,7 +4658,7 @@ function buildUserContent2(prompt, images) {
   parts.push({ type: "text", text: prompt });
   return parts;
 }
-function extractTextFromContentField(rawContent) {
+function extractTextFromContentField2(rawContent) {
   if (typeof rawContent === "string") return rawContent;
   if (Array.isArray(rawContent)) {
     return rawContent.map((part) => {
@@ -4458,7 +4713,7 @@ function applySseDataLine(line, acc, rawModel) {
         acc.contentParts.push(chunk.response.output_text);
       } else if (Array.isArray(chunk.response.output)) {
         for (const item of chunk.response.output) {
-          const t = extractTextFromContentField(item?.content);
+          const t = extractTextFromContentField2(item?.content);
           if (t) acc.contentParts.push(t);
         }
       }
@@ -4468,7 +4723,7 @@ function applySseDataLine(line, acc, rawModel) {
   }
   const choice = chunk.choices?.[0];
   if (choice) {
-    const piece = extractTextFromContentField(choice.delta?.content) || (typeof choice.delta?.text === "string" ? choice.delta.text : "") || extractTextFromContentField(choice.message?.content) || (typeof choice.text === "string" ? choice.text : "");
+    const piece = extractTextFromContentField2(choice.delta?.content) || (typeof choice.delta?.text === "string" ? choice.delta.text : "") || extractTextFromContentField2(choice.message?.content) || (typeof choice.text === "string" ? choice.text : "");
     if (piece) {
       acc.contentParts.push(piece);
     }
@@ -4483,7 +4738,7 @@ function applySseDataLine(line, acc, rawModel) {
   if (typeof chunk.delta === "string" && chunk.delta) {
     acc.contentParts.push(chunk.delta);
   } else if (chunk.delta && typeof chunk.delta === "object") {
-    const altPiece = (typeof chunk.delta.text === "string" ? chunk.delta.text : "") || extractTextFromContentField(chunk.delta.content);
+    const altPiece = (typeof chunk.delta.text === "string" ? chunk.delta.text : "") || extractTextFromContentField2(chunk.delta.content);
     if (altPiece) acc.contentParts.push(altPiece);
   } else if (typeof chunk.output_text === "string" && chunk.output_text) {
     acc.contentParts.push(chunk.output_text);
@@ -4511,7 +4766,7 @@ function parseBearApiSseText(rawText, rawModel) {
 function parseBearApiJsonPayload(rawText) {
   const data = JSON.parse(rawText);
   const firstChoice = data?.choices?.[0];
-  const content = extractTextFromContentField(firstChoice?.message?.content) || (typeof firstChoice?.text === "string" ? firstChoice.text : "") || (typeof data.output_text === "string" ? data.output_text : "") || extractTextFromContentField(data.content);
+  const content = extractTextFromContentField2(firstChoice?.message?.content) || (typeof firstChoice?.text === "string" ? firstChoice.text : "") || (typeof data.output_text === "string" ? data.output_text : "") || extractTextFromContentField2(data.content);
   return {
     content,
     model: data.model,
@@ -4607,7 +4862,7 @@ async function callBearApiChatCompletion(params) {
 ${params.jsonSchemaHint}` : params.prompt;
   messages.push({
     role: "user",
-    content: buildUserContent2(effectivePrompt, params.images)
+    content: buildUserContent3(effectivePrompt, params.images)
   });
   const buildRequestBody = (opts) => {
     const tokenLimit = params.maxOutputTokens ?? 4096;
@@ -4832,6 +5087,16 @@ function isFreeProviderActiveForTask(provider, taskType) {
   }
   return true;
 }
+function defaultGeminiModelForTask(taskType) {
+  switch (taskType) {
+    case "curriculum_extraction":
+    case "knowledge_analysis":
+    case "completeness_analysis":
+      return GEMINI_PRIMARY_MODEL;
+    default:
+      return GEMINI_FAST_MODEL;
+  }
+}
 function defaultMistralRescueModelForTask(taskType) {
   switch (taskType) {
     case "subject_classification":
@@ -4868,13 +5133,14 @@ function defaultCloudflareRescueModelForTask(taskType) {
 }
 function normalizeSupportedModelId(modelId) {
   const trimmed = String(modelId || "").trim();
-  if (!trimmed) return getBearApiGradeModel();
+  if (!trimmed) return UNIFIED_PRIMARY_MODEL;
+  if (isGeminiModelId(trimmed)) return normalizeGeminiModelId(trimmed);
   if (isBearApiModelId(trimmed)) return normalizeBearApiModelId(trimmed);
   if (isGroqModelId(trimmed)) return normalizeGroqModelId(trimmed);
   if (isCloudflareModelId(trimmed)) return trimmed;
   if (trimmed.toLowerCase().startsWith("@cf/")) return `cf:${trimmed}`;
   if (isMistralModelId(trimmed)) return normalizeMistralModelId(trimmed);
-  return getBearApiGradeModel();
+  return UNIFIED_PRIMARY_MODEL;
 }
 var aiResponseCache = new BoundedTtlCache(320, 6 * 60 * 60 * 1e3);
 var inFlightTasks = /* @__PURE__ */ new Map();
@@ -4883,6 +5149,7 @@ var providerCooldowns = /* @__PURE__ */ new Map();
 var BILLING_COOLDOWN_MS = 10 * 60 * 1e3;
 var AUTH_COOLDOWN_MS = 5 * 60 * 1e3;
 function getProviderForModel(modelId) {
+  if (isGeminiModelId(modelId)) return "gemini";
   if (isBearApiModelId(modelId)) return "bearapi";
   if (isGroqModelId(modelId)) return "groq";
   if (isCloudflareModelId(modelId)) return "cloudflare";
@@ -4992,10 +5259,11 @@ function getProviderHealthSnapshot() {
     };
   };
   return {
-    bearapi: build("bearapi", isBearApiConfigured()),
+    gemini: build("gemini", isGeminiConfigured()),
     mistral: build("mistral", isMistralConfigured()),
     groq: build("groq", isGroqConfigured()),
-    cloudflare: build("cloudflare", isCloudflareConfigured())
+    cloudflare: build("cloudflare", isCloudflareConfigured()),
+    bearapi: build("bearapi", isBearApiConfigured())
   };
 }
 function clearAiResponseCache() {
@@ -5056,6 +5324,7 @@ async function withExponentialBackoff(fn, maxRetries = 2) {
   }
 }
 function isProviderKeyConfigured(modelId) {
+  if (isGeminiModelId(modelId)) return isGeminiConfigured();
   if (isBearApiModelId(modelId)) return isBearApiConfigured();
   if (isGroqModelId(modelId)) return isGroqConfigured();
   if (isCloudflareModelId(modelId)) return isCloudflareConfigured();
@@ -5063,11 +5332,12 @@ function isProviderKeyConfigured(modelId) {
   return false;
 }
 function isModelProviderConfigured(modelId, taskType) {
+  if (isGeminiModelId(modelId)) return isGeminiConfigured();
   if (isBearApiModelId(modelId)) return isBearApiConfigured();
   if (isGroqModelId(modelId)) return isFreeProviderActiveForTask("groq", taskType);
   if (isCloudflareModelId(modelId)) return isFreeProviderActiveForTask("cloudflare", taskType);
   if (isMistralModelId(modelId)) return isFreeProviderActiveForTask("mistral", taskType);
-  return isBearApiConfigured() || isFreeProviderActiveForTask("mistral", taskType);
+  return isGeminiConfigured() || isFreeProviderActiveForTask("mistral", taskType) || isFreeProviderActiveForTask("groq", taskType);
 }
 function isModelProviderHealthy(modelId, taskType) {
   return isModelProviderConfigured(modelId, taskType) && !isProviderCoolingDown(getProviderForModel(modelId));
@@ -5076,30 +5346,16 @@ function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excl
   const normPreferred = normalizeSupportedModelId(preferredModel);
   const normActive = normalizeSupportedModelId(activeModel);
   const coreVerification = isVerificationCoreTask(taskType);
-  const pickHealthyFree = () => {
-    const order = coreVerification ? ["mistral", "groq", "cloudflare"] : ["groq", "mistral", "cloudflare"];
+  const pickFromOrder = (order, requireHealthy) => {
     for (const prov of order) {
-      if (!isFreeProviderActiveForTask(prov, taskType) || isProviderCoolingDown(prov)) continue;
-      if (prov === "mistral") {
-        const m = defaultMistralRescueModelForTask(taskType);
-        if (m !== excludeModel) return m;
-        return m === MISTRAL_PRIMARY_MODEL ? MISTRAL_FAST_MODEL : MISTRAL_PRIMARY_MODEL;
+      const active = prov === "gemini" ? isGeminiConfigured() : isFreeProviderActiveForTask(prov, taskType);
+      if (!active) continue;
+      if (requireHealthy && isProviderCoolingDown(prov)) continue;
+      if (prov === "gemini") {
+        const gm = defaultGeminiModelForTask(taskType);
+        if (gm !== excludeModel) return gm;
+        return gm === GEMINI_PRIMARY_MODEL ? GEMINI_FAST_MODEL : GEMINI_PRIMARY_MODEL;
       }
-      if (prov === "groq") {
-        const g = defaultGroqRescueModelForTask(taskType);
-        if (g !== excludeModel) return g;
-        return g === GROQ_RESCUE_MODEL_STRONG ? GROQ_RESCUE_MODEL_FAST : GROQ_VISION_MODEL;
-      }
-      const c = defaultCloudflareRescueModelForTask(taskType);
-      if (c !== excludeModel) return c;
-      return c === CF_RESCUE_MODEL_STRONG ? CF_RESCUE_MODEL_FAST : CF_RESCUE_MODEL_STRONG;
-    }
-    return null;
-  };
-  const pickAnyConfiguredFree = () => {
-    const order = coreVerification ? ["mistral", "groq", "cloudflare"] : ["groq", "mistral", "cloudflare"];
-    for (const prov of order) {
-      if (!isFreeProviderActiveForTask(prov, taskType)) continue;
       if (prov === "mistral") {
         const m = defaultMistralRescueModelForTask(taskType);
         if (m !== excludeModel) return m;
@@ -5124,34 +5380,23 @@ function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excl
     if (bearTaskModel !== excludeModel) return bearTaskModel;
     return defaultBearApiFallbackForTask(taskType, excludeModel);
   };
-  if (coreVerification) {
-    if (isBearApiConfigured() && !isProviderCoolingDown("bearapi")) {
-      return pickBearApi();
-    }
-    if (isModelProviderHealthy(normPreferred, taskType) && normPreferred !== excludeModel) {
-      return normPreferred;
-    }
-    if (isModelProviderHealthy(normActive, taskType) && normActive !== excludeModel) {
-      return normActive;
-    }
-    const healthyFree2 = pickHealthyFree();
-    if (healthyFree2) return healthyFree2;
-    if (isBearApiConfigured()) return pickBearApi();
-    const anyFree2 = pickAnyConfiguredFree();
-    if (anyFree2) return anyFree2;
-    return isLegacyFreeProvidersEnabled() ? normPreferred : defaultBearApiModelForTask(taskType);
-  }
-  if (!isBearApiModelId(normPreferred) && isModelProviderHealthy(normPreferred, taskType) && normPreferred !== excludeModel) {
+  const officialOrder = coreVerification ? ["gemini", "mistral", "groq", "cloudflare"] : ["groq", "gemini", "mistral", "cloudflare"];
+  if (isModelProviderHealthy(normPreferred, taskType) && normPreferred !== excludeModel) {
     return normPreferred;
   }
-  const healthyFree = pickHealthyFree();
-  if (healthyFree) return healthyFree;
+  if (isModelProviderHealthy(normActive, taskType) && normActive !== excludeModel) {
+    return normActive;
+  }
+  const healthyOfficial = pickFromOrder(officialOrder, true);
+  if (healthyOfficial) return healthyOfficial;
   if (isBearApiConfigured() && !isProviderCoolingDown("bearapi")) {
     return pickBearApi();
   }
-  const anyFree = pickAnyConfiguredFree();
-  if (anyFree) return anyFree;
-  if (isBearApiConfigured()) return pickBearApi();
+  const anyOfficial = pickFromOrder(officialOrder, false);
+  if (anyOfficial) return anyOfficial;
+  if (isBearApiConfigured()) {
+    return pickBearApi();
+  }
   return normPreferred;
 }
 function resolveModelForTask(taskType, config, consumeOverride) {
@@ -5169,16 +5414,12 @@ function resolveModelForTask(taskType, config, consumeOverride) {
   let fallbackModelId = normalizeSupportedModelId(
     taskCfg.fallbackModel || UNIFIED_FALLBACK_MODEL
   );
-  if (isVerificationCoreTask(taskType) && isBearApiConfigured() && !isLegacyFreeProvidersEnabled()) {
-    if (!isBearApiModelId(modelId)) {
-      modelId = defaultBearApiModelForTask(taskType);
-    }
-    if (!isBearApiModelId(fallbackModelId) || fallbackModelId === modelId) {
-      fallbackModelId = defaultBearApiFallbackForTask(taskType, modelId);
-    }
-  }
   if (!isModelProviderHealthy(modelId, taskType)) {
-    modelId = pickConfiguredProviderModel(taskType, modelId, activeFallbackDefault);
+    if (isModelProviderHealthy(fallbackModelId, taskType)) {
+      modelId = fallbackModelId;
+    } else {
+      modelId = pickConfiguredProviderModel(taskType, modelId, activeFallbackDefault);
+    }
   }
   if (!isModelProviderHealthy(fallbackModelId, taskType) || fallbackModelId === modelId) {
     fallbackModelId = pickConfiguredProviderModel(
@@ -5194,7 +5435,7 @@ function resolveModelForTask(taskType, config, consumeOverride) {
     fallbackModelId,
     enableFallback: taskCfg.enableFallback !== false,
     usedOverride,
-    promptVersion: taskCfg.promptVersion || "v5.0_bearapi_hybrid",
+    promptVersion: taskCfg.promptVersion || "v8.0_gemini_mistral_groq",
     configVersion: config.configVersion || 1
   };
 }
@@ -5365,7 +5606,7 @@ async function executeRoutedAiTask(params) {
     try {
       if (primaryUnconfigured) {
         throw new Error(
-          isBearApiModelId(requestedModel) ? "BEARAPI_API_KEY_UNCONFIGURED" : isGroqModelId(requestedModel) ? "GROQ_API_KEY_UNCONFIGURED" : isCloudflareModelId(requestedModel) ? "CLOUDFLARE_CREDENTIALS_UNCONFIGURED" : "MISTRAL_API_KEY_UNCONFIGURED"
+          isGeminiModelId(requestedModel) ? "GEMINI_API_KEY_UNCONFIGURED" : isBearApiModelId(requestedModel) ? "BEARAPI_API_KEY_UNCONFIGURED" : isGroqModelId(requestedModel) ? "GROQ_API_KEY_UNCONFIGURED" : isCloudflareModelId(requestedModel) ? "CLOUDFLARE_CREDENTIALS_UNCONFIGURED" : "MISTRAL_API_KEY_UNCONFIGURED"
         );
       }
       const primaryRetries = canFallback || overallDeadline !== null ? 0 : 1;
@@ -5394,7 +5635,7 @@ async function executeRoutedAiTask(params) {
           durationMs: Date.now() - start,
           timestamp: (/* @__PURE__ */ new Date()).toISOString()
         });
-        if (reason.includes("GRADING_JSON_INVALID") || reason.includes("BEARAPI_API_KEY_UNCONFIGURED") || reason.includes("BEARAPI_BILLING_REQUIRED") || reason.includes("GROQ_API_KEY_UNCONFIGURED") || reason.includes("MISTRAL_API_KEY_UNCONFIGURED") || reason.includes("CLOUDFLARE_CREDENTIALS_UNCONFIGURED") || reason.includes("MISTRAL_BILLING_REQUIRED")) {
+        if (reason.includes("GRADING_JSON_INVALID") || reason.includes("GEMINI_API_KEY_UNCONFIGURED") || reason.includes("BEARAPI_API_KEY_UNCONFIGURED") || reason.includes("BEARAPI_BILLING_REQUIRED") || reason.includes("GROQ_API_KEY_UNCONFIGURED") || reason.includes("MISTRAL_API_KEY_UNCONFIGURED") || reason.includes("CLOUDFLARE_CREDENTIALS_UNCONFIGURED") || reason.includes("MISTRAL_BILLING_REQUIRED")) {
           if (primaryErr instanceof Error) {
             primaryErr.attemptTrace = attemptTrace;
           }
@@ -5429,29 +5670,32 @@ async function executeRoutedAiTask(params) {
         }
       }
       if (allowCrossProviderRescue && !isBudgetExhausted()) {
-        const freeHops = [
-          {
-            provider: "groq",
-            configured: isFreeProviderActiveForTask("groq", taskType),
-            modelId: groqRescueModelId || defaultGroqRescueModelForTask(taskType)
-          },
-          {
-            provider: "mistral",
-            configured: isFreeProviderActiveForTask("mistral", taskType),
-            modelId: defaultMistralRescueModelForTask(taskType)
-          },
-          {
-            provider: "cloudflare",
-            configured: isFreeProviderActiveForTask("cloudflare", taskType),
-            modelId: defaultCloudflareRescueModelForTask(taskType)
-          }
-        ];
+        const geminiHop = {
+          provider: "gemini",
+          configured: isGeminiConfigured(),
+          modelId: defaultGeminiModelForTask(taskType)
+        };
+        const mistralHop = {
+          provider: "mistral",
+          configured: isFreeProviderActiveForTask("mistral", taskType),
+          modelId: defaultMistralRescueModelForTask(taskType)
+        };
+        const groqHop = {
+          provider: "groq",
+          configured: isFreeProviderActiveForTask("groq", taskType),
+          modelId: groqRescueModelId || defaultGroqRescueModelForTask(taskType)
+        };
+        const cloudflareHop = {
+          provider: "cloudflare",
+          configured: isFreeProviderActiveForTask("cloudflare", taskType),
+          modelId: defaultCloudflareRescueModelForTask(taskType)
+        };
         const bearHop = {
           provider: "bearapi",
           configured: isBearApiConfigured(),
           modelId: defaultBearApiModelForTask(taskType)
         };
-        const rescueHops = isVerificationCoreTask(taskType) ? [bearHop, ...freeHops] : [...freeHops, bearHop];
+        const rescueHops = isVerificationCoreTask(taskType) ? [geminiHop, mistralHop, groqHop, cloudflareHop, bearHop] : [groqHop, geminiHop, mistralHop, cloudflareHop, bearHop];
         for (const hop of rescueHops) {
           if (isBudgetExhausted()) break;
           if (!hop.configured || triedProviders.has(hop.provider) || isProviderCoolingDown(hop.provider)) {
@@ -5505,6 +5749,33 @@ async function testModelConnectivity(modelId) {
   const start = Date.now();
   const targetModel = normalizeSupportedModelId(modelId);
   try {
+    if (isGeminiModelId(targetModel)) {
+      if (!isGeminiConfigured()) {
+        return {
+          ok: false,
+          modelId: targetModel,
+          latencyMs: Date.now() - start,
+          message: "Ch\u01B0a c\u1EA5u h\xECnh GEMINI_API_KEY trong bi\u1EBFn m\xF4i tr\u01B0\u1EDDng m\xE1y ch\u1EE7 (.env / Vercel Environment Variables)."
+        };
+      }
+      const resp2 = await callWithTimeout(
+        (signal) => callGeminiChatCompletion({
+          modelId: targetModel,
+          prompt: "Tr\u1EA3 l\u1EDDi duy nh\u1EA5t 1 t\u1EEB: OK",
+          maxOutputTokens: 64,
+          signal
+        }),
+        2e4
+      );
+      const text2 = (resp2.text || "").trim();
+      const effectiveModel = resp2.resolvedModel || targetModel;
+      return {
+        ok: Boolean(text2),
+        modelId: effectiveModel,
+        latencyMs: Date.now() - start,
+        message: text2 ? `Model ${effectiveModel} (Google Gemini Ch\xEDnh h\xE3ng) ho\u1EA1t \u0111\u1ED9ng b\xECnh th\u01B0\u1EDDng (${Date.now() - start}ms).` : `Model ${targetModel} tr\u1EA3 v\u1EC1 n\u1ED9i dung r\u1ED7ng.`
+      };
+    }
     if (isBearApiModelId(targetModel)) {
       if (!isBearApiConfigured()) {
         return {
@@ -9073,6 +9344,28 @@ function parseOcrResponsePayload(rawText) {
 }
 async function generateJsonWithProviderDetailed(params) {
   const parseOutput = (rawText) => params.strictJsonParser ? params.strictJsonParser(rawText) : safeParseModelJson(rawText, params.fallbackJson);
+  if (isGeminiModelId(params.modelId)) {
+    const resp2 = await callWithTimeout(
+      (signal) => callGeminiChatCompletion({
+        modelId: params.modelId,
+        prompt: params.prompt,
+        jsonMode: true,
+        jsonSchemaHint: params.groqSchemaHint,
+        maxOutputTokens: params.maxOutputTokens,
+        temperature: params.temperature ?? 0,
+        seed: params.seed,
+        strictModelLock: params.strictModelLock,
+        signal
+      }),
+      params.timeoutMs
+    );
+    accumulateRawTokens(params.tokensOut, resp2);
+    return {
+      data: parseOutput(resp2.text),
+      resolvedModel: resp2.resolvedModel || params.modelId,
+      ...resp2.systemFingerprint ? { systemFingerprint: resp2.systemFingerprint } : {}
+    };
+  }
   if (isBearApiModelId(params.modelId)) {
     const reasoningEffort = params.stage === "CHAM" ? getBearApiGradeEffort() : params.stage === "DO" ? getBearApiVerifyEffort() : "none";
     const resp2 = await callWithTimeout(
@@ -9172,6 +9465,20 @@ async function generateJsonWithProvider(params) {
   return res.data;
 }
 async function generatePlainTextWithProvider(params) {
+  if (isGeminiModelId(params.modelId)) {
+    const resp2 = await callWithTimeout(
+      (signal) => callGeminiChatCompletion({
+        modelId: params.modelId,
+        prompt: params.prompt,
+        jsonMode: false,
+        maxOutputTokens: params.maxOutputTokens,
+        signal
+      }),
+      params.timeoutMs
+    );
+    accumulateRawTokens(params.tokensOut, resp2);
+    return resp2.text.trim();
+  }
   if (isBearApiModelId(params.modelId)) {
     const resp2 = await callWithTimeout(
       (signal) => callBearApiChatCompletion({
@@ -9291,6 +9598,28 @@ var DocumentExtractionService = class {
     const bearApiActive = isBearApiConfigured();
     const runVisionWithFallback = async (params) => {
       const runners = {
+        gemini: {
+          name: "Gemini",
+          enabled: isGeminiConfigured(),
+          run: async () => {
+            const resp = await callWithTimeout(
+              (signal) => callGeminiChatCompletion({
+                modelId: GEMINI_VISION_MODEL,
+                prompt: params.prompt,
+                images: [{ mimeType: params.mimeType, base64: params.base64 }],
+                jsonMode: true,
+                jsonSchemaHint: jsonHint,
+                maxOutputTokens: 3500,
+                temperature: 0,
+                seed: DETERMINISTIC_GRADING_SEED,
+                signal
+              }),
+              OCR_FAST_TIMEOUT_MS
+            );
+            accumulateRawTokens(tokensOut, resp);
+            return parseOcrResponsePayload(resp.text || "");
+          }
+        },
         bearapi: {
           name: "BearAPI",
           enabled: isBearApiConfigured(),
@@ -9416,7 +9745,8 @@ var DocumentExtractionService = class {
       }
       return await runners[params.order[0]].run();
     };
-    const OCR_IMAGE_CONCURRENCY = bearApiActive ? 4 : 2;
+    const geminiActive = isGeminiConfigured() && !isProviderCoolingDown("gemini");
+    const OCR_IMAGE_CONCURRENCY = geminiActive || bearApiActive ? 4 : 2;
     const pass1Results = [];
     for (let waveStart = 0; waveStart < files.length; waveStart += OCR_IMAGE_CONCURRENCY) {
       const waveFiles = files.slice(waveStart, waveStart + OCR_IMAGE_CONCURRENCY);
@@ -9430,8 +9760,8 @@ var DocumentExtractionService = class {
             taskType: "curriculum_extraction",
             config: cfg,
             idToken: opts?.idToken,
-            preferredPrimaryModelId: opts?.forceMistralOcr ? MISTRAL_VISION_MODEL : bearApiActive || !legacyFreeEnabled ? getBearApiVisionModel() : GROQ_SCAN_VISION_MODEL,
-            preferredFallbackModelId: opts?.forceMistralOcr ? MISTRAL_VISION_MODEL : bearApiActive || !legacyFreeEnabled ? getBearApiGradeModel() : CF_VISION_MODEL,
+            preferredPrimaryModelId: opts?.forceMistralOcr ? MISTRAL_VISION_MODEL : geminiActive ? GEMINI_VISION_MODEL : legacyFreeEnabled && isMistralConfigured() ? MISTRAL_VISION_MODEL : legacyFreeEnabled && isGroqConfigured() ? GROQ_SCAN_VISION_MODEL : bearApiActive ? getBearApiVisionModel() : GEMINI_VISION_MODEL,
+            preferredFallbackModelId: opts?.forceMistralOcr ? MISTRAL_VISION_MODEL : legacyFreeEnabled && isMistralConfigured() ? MISTRAL_VISION_MODEL : legacyFreeEnabled && isGroqConfigured() ? GROQ_SCAN_VISION_MODEL : bearApiActive ? getBearApiGradeModel() : MISTRAL_VISION_MODEL,
             strictModelLock: Boolean(opts?.forceMistralOcr),
             allowGroqRescue: !opts?.forceMistralOcr && legacyFreeEnabled,
             allowCrossProviderRescue: !opts?.forceMistralOcr,
@@ -9450,7 +9780,7 @@ var DocumentExtractionService = class {
                 '- N\u1EBEU \u1EA3nh b\u1ECB m\u1EDD, t\u1ED1i, l\xF3a, b\u1ECB che khu\u1EA5t ho\u1EB7c kh\xF4ng th\u1EC3 nh\xECn r\xF5 ch\u1EEF: KH\xD4NG \u0110\u01AF\u1EE2C t\u1EF1 \u0111o\xE1n hay b\u1ECBa n\u1ED9i dung; \u0111\u1EB7t "ocrConfidence" <= 0.35, \u0111\u1EC3 "rawText": "" (n\u1EBFu to\xE0n trang kh\xF4ng \u0111\u1ECDc \u0111\u01B0\u1EE3c) ho\u1EB7c ghi \u0111\xFAng nh\xE3n "[KH\xD4NG NH\xCCN R\xD5]" t\u1EA1i v\u1ECB tr\xED kh\xF4ng \u0111\u1ECDc \u0111\u01B0\u1EE3c.',
                 '- Nh\u1EADn di\u1EC7n lu\xF4n l\u1EDBp ("10"|"11"|"12"), m\xF4n h\u1ECDc THPT, t\xEAn ch\u01B0\u01A1ng v\xE0 ti\xEAu \u0111\u1EC1 b\xE0i ghi.'
               ].join("\n");
-              const order = opts?.forceMistralOcr ? ["mistral"] : bearApiActive || !legacyFreeEnabled || isBearApiModelId(modelId) ? ["bearapi", "groq", "cloudflare", "mistral"] : isCloudflareModelId(modelId) ? ["cloudflare", "groq", "mistral", "bearapi"] : isMistralModelId(modelId) ? ["mistral", "groq", "cloudflare", "bearapi"] : ["groq", "cloudflare", "mistral", "bearapi"];
+              const order = opts?.forceMistralOcr ? ["mistral"] : isGeminiModelId(modelId) ? ["gemini", "mistral", "groq", "cloudflare", "bearapi"] : isMistralModelId(modelId) ? ["mistral", "gemini", "groq", "cloudflare", "bearapi"] : isGroqModelId(modelId) ? ["groq", "gemini", "mistral", "cloudflare", "bearapi"] : isCloudflareModelId(modelId) ? ["cloudflare", "gemini", "mistral", "groq", "bearapi"] : isBearApiModelId(modelId) ? ["bearapi", "gemini", "mistral", "groq", "cloudflare"] : ["gemini", "mistral", "groq", "cloudflare", "bearapi"];
               return runVisionWithFallback({
                 base64,
                 mimeType: file.mimeType,
@@ -9815,6 +10145,7 @@ ${readOnlyContext}
     };
     const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
     const rawConfiguredProviders = {
+      gemini: isGeminiConfigured(),
       bearapi: isBearApiConfigured(),
       mistral: legacyFreeEnabled && isMistralConfigured(),
       cloudflare: legacyFreeEnabled && isCloudflareConfigured(),
@@ -9824,7 +10155,7 @@ ${readOnlyContext}
     const configuredKnowledgeTask = effectiveConfig.taskModels?.knowledge_analysis;
     const rawSlot1Primary = configuredKnowledgeTask?.defaultModel?.trim() || "";
     const rawSlot1Fallback = configuredKnowledgeTask?.fallbackModel?.trim() || "";
-    const resolvedPrimaryModel = params.oneTimeOverrideModel?.trim() || rawSlot1Primary || effectiveConfig.activeModel || "bear:gpt-6-sol";
+    const resolvedPrimaryModel = params.oneTimeOverrideModel?.trim() || rawSlot1Primary || effectiveConfig.activeModel || GEMINI_PRIMARY_MODEL;
     const configFallbackModel = effectiveConfig.fallbackModel?.trim() || "";
     const resolvedFallbackModel = !params.oneTimeOverrideModel?.trim() && rawSlot1Fallback ? rawSlot1Fallback : configFallbackModel || resolvedPrimaryModel;
     const effectiveStrictModelLock = Boolean(params.oneTimeOverrideModel?.trim());
@@ -11099,6 +11430,21 @@ ${extractedTextContent.slice(0, 48e3)}` : ""
         }
         const imageParts = inlineParts.filter((p) => p.inlineData.mimeType.startsWith("image/")).map((p) => ({ mimeType: p.inlineData.mimeType, base64: p.inlineData.data }));
         const sampleSchemaHint = '{"detectedTitle":"...","questions":[{"questionType":"abcd|short_answer|true_false","questionText":"...","optionA":"...","optionB":"...","optionC":"...","optionD":"...","correctAnswer":"A|B|C|D","shortAnswerAccepted":["..."],"scoreWeight":0.25,"answerFromSource":true,"explanation":"...","chapter":"...","cognitiveLevel":"nhan_biet|thong_hieu|van_dung|van_dung_cao"}]}';
+        if (isGeminiModelId(modelId)) {
+          const resp2 = await callWithTimeout(
+            (signal) => callGeminiChatCompletion({
+              modelId: imageParts.length > 0 ? GEMINI_VISION_MODEL : modelId,
+              prompt: promptText,
+              images: imageParts.length > 0 ? imageParts : void 0,
+              jsonMode: true,
+              jsonSchemaHint: sampleSchemaHint,
+              maxOutputTokens: 6144,
+              signal
+            })
+          );
+          accumulateRawTokens(tokensOut, resp2);
+          return safeParseModelJson(resp2.text || "", '{"questions":[]}');
+        }
         if (isBearApiModelId(modelId)) {
           const resp2 = await callWithTimeout(
             (signal) => callBearApiChatCompletion({

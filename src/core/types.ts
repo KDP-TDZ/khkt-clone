@@ -184,7 +184,7 @@ export interface FixedRubric {
   totalRequiredWeight: number;
 }
 
-export type AiProviderId = 'bearapi' | 'mistral' | 'groq' | 'cloudflare';
+export type AiProviderId = 'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi';
 
 export interface AdaptiveApiPlanAudit {
   textLength: number;
@@ -894,6 +894,7 @@ export interface ColdStartReadinessReport {
   anyProviderCoveredByEnv: boolean;
   encryptionSecretConfigured: boolean;
   providers: {
+    gemini?: ColdStartProviderReadiness;
     bearapi?: ColdStartProviderReadiness;
     mistral: ColdStartProviderReadiness;
     groq: ColdStartProviderReadiness;

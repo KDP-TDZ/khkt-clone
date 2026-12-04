@@ -94,13 +94,12 @@ test('extractJsonStringFromModelOutput strips markdown fences and surrounding pr
   assert.equal(extractJsonStringFromModelOutput(''), '{}');
 });
 
-test('MODEL_CATALOG prioritizes BearAPI (#1) and retains legacy 3-provider free entries', () => {
-  assert.equal(MODEL_CATALOG[0].provider, 'bearapi');
-  assert.equal(MODEL_CATALOG[0].modelId, 'bear:gpt-6-sol');
+test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps optional BearAPI/Cloudflare entries', () => {
+  assert.equal(MODEL_CATALOG[0].provider, 'gemini');
+  assert.equal(MODEL_CATALOG[0].modelId, 'gemini:gemini-3.8-flash');
   const ids = MODEL_CATALOG.map((m) => m.modelId);
-  assert.ok(ids.includes('bear:gpt-6-sol'));
-  assert.ok(ids.includes('bear:gpt-5.6-sol'));
-  assert.ok(ids.includes('bear:gemini-3.8-flash'));
+  assert.ok(ids.includes('gemini:gemini-3.8-flash'));
+  assert.ok(ids.includes('gemini:gemini-2.5-flash'));
   assert.ok(ids.includes('mistral:mistral-small-latest'));
   assert.ok(ids.includes('mistral:ministral-8b-latest'));
   assert.ok(ids.includes('groq:openai/gpt-oss-120b'));
@@ -110,7 +109,15 @@ test('MODEL_CATALOG prioritizes BearAPI (#1) and retains legacy 3-provider free 
   assert.ok(ids.includes('cf:@cf/qwen/qwen3.8-27b'));
   assert.ok(ids.includes('cf:@cf/meta/llama-3.1-8b-instruct-fast'));
 
-  // Vision models exist on all 3 providers (Groq Qwen, Cloudflare Qwen, Mistral Small)
+  // Vision models exist on Gemini, Mistral, Groq, Cloudflare
+  assert.equal(
+    MODEL_CATALOG.find((m) => m.modelId === 'gemini:gemini-3.8-flash')?.supportsMultimodal,
+    true
+  );
+  assert.equal(
+    MODEL_CATALOG.find((m) => m.modelId === 'mistral:mistral-small-latest')?.supportsMultimodal,
+    true
+  );
   assert.equal(
     MODEL_CATALOG.find((m) => m.modelId === 'groq:qwen/qwen3.8-27b')?.supportsMultimodal,
     true
@@ -119,42 +126,23 @@ test('MODEL_CATALOG prioritizes BearAPI (#1) and retains legacy 3-provider free 
     MODEL_CATALOG.find((m) => m.modelId === 'cf:@cf/qwen/qwen3.8-27b')?.supportsMultimodal,
     true
   );
-  assert.equal(
-    MODEL_CATALOG.find((m) => m.modelId === 'mistral:mistral-small-latest')?.supportsMultimodal,
-    true
-  );
 
-  // Exactly 3 core BearAPI models (Quét -> Chấm -> Dò)
-  const bearModels = MODEL_CATALOG.filter((m) => m.provider === 'bearapi').map((m) => m.modelId);
-  assert.deepEqual(bearModels, [
-    'bear:gpt-6-sol',
-    'bear:gpt-5.6-sol',
-    'bear:gemini-3.8-flash',
-  ]);
-
-  // Core Kiểm định tasks (Quét -> Chấm -> Dò) default 100% to BearAPI
-  const verificationTasks = [
+  // Core Kiểm định & OCR tasks default to Gemini 3.8 Flash -> Mistral Small
+  const primaryVerificationTasks = [
     'curriculum_extraction',
     'knowledge_analysis',
     'completeness_analysis',
-    'claim_validation',
   ] as const;
-  for (const t of verificationTasks) {
-    const taskModel = DEFAULT_TASK_MODELS[t].defaultModel;
-    if (t === 'knowledge_analysis') {
-      assert.equal(taskModel, 'bear:gpt-6-sol');
-      assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, UNIFIED_VERIFY_MODEL);
-    } else {
-      assert.ok(taskModel.startsWith('bear:'));
-      assert.ok(DEFAULT_TASK_MODELS[t].fallbackModel.startsWith('bear:'));
-    }
-    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v7.1_bearapi_gpt6_sol_low');
+  for (const t of primaryVerificationTasks) {
+    assert.equal(DEFAULT_TASK_MODELS[t].defaultModel, 'gemini:gemini-3.8-flash');
+    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'mistral:mistral-small-latest');
+    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.0_gemini_mistral_groq');
     assert.equal(DEFAULT_TASK_MODELS[t].enableFallback, true);
   }
-  assert.equal(DEFAULT_TASK_MODELS.curriculum_extraction.defaultModel, 'bear:gemini-3.8-flash');
-  assert.equal(DEFAULT_TASK_MODELS.claim_validation.defaultModel, 'bear:gpt-5.6-sol');
+  assert.equal(DEFAULT_TASK_MODELS.claim_validation.defaultModel, UNIFIED_VERIFY_MODEL);
+  assert.equal(DEFAULT_TASK_MODELS.claim_validation.fallbackModel, 'gemini:gemini-2.5-flash');
 
-  // Auxiliary tabs outside Kiểm định default to Free providers (saving BearAPI credits)
+  // Quiz & fast tasks default to Groq -> Gemini 2.5 Flash (never BearAPI)
   const auxiliaryTasks = [
     'subject_classification',
     'quiz_blueprint',
@@ -165,8 +153,9 @@ test('MODEL_CATALOG prioritizes BearAPI (#1) and retains legacy 3-provider free 
     'feedback_analysis',
   ] as const;
   for (const t of auxiliaryTasks) {
-    assert.equal(DEFAULT_TASK_MODELS[t].defaultModel.startsWith('bear:'), false);
-    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v7.1_bearapi_gpt6_sol_low');
+    assert.equal(DEFAULT_TASK_MODELS[t].defaultModel.startsWith('groq:'), true);
+    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'gemini:gemini-2.5-flash');
+    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.0_gemini_mistral_groq');
     assert.equal(DEFAULT_TASK_MODELS[t].enableFallback, true);
   }
 });

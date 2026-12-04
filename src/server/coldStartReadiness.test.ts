@@ -157,20 +157,25 @@ test('getColdStartEnvTemplate lists BearAPI first and required env var names wit
   assert.equal(/GEMINI_API_KEY/i.test(tpl), false);
 });
 
-test('executeRoutedAiTask prioritizes BearAPI and ignores disabled free providers even when stale config specifies Mistral/Groq', async () => {
+test('executeRoutedAiTask routes cleanly across official Gemini + Mistral + Groq without requiring BearAPI', async () => {
   const prevBear = process.env.BEARAPI_API_KEY;
+  const prevGemini = process.env.GEMINI_API_KEY;
   const prevLegacy = process.env.ENABLE_LEGACY_FREE_PROVIDERS;
   const prevMistral = process.env.MISTRAL_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
 
   try {
+    delete process.env.BEARAPI_API_KEY;
     delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
-    process.env.BEARAPI_API_KEY = 'sk-bear-test-key-123456';
-    process.env.MISTRAL_API_KEY = 'mistral_stale_key_123456';
-    process.env.GROQ_API_KEY = 'gsk_stale_key_123456';
+    process.env.GEMINI_API_KEY = 'gemini_test_key_123456';
+    process.env.MISTRAL_API_KEY = 'mistral_test_key_123456';
+    process.env.GROQ_API_KEY = 'gsk_test_key_123456';
 
     const attemptedModels: string[] = [];
-    const cfg = makeTestConfig('mistral:mistral-small-latest', 'groq:openai/gpt-oss-120b');
+    const cfg: SystemAiConfig = {
+      ...makeTestConfig('gemini:gemini-3.8-flash', 'mistral:mistral-small-latest'),
+      taskModels: { ...DEFAULT_TASK_MODELS },
+    };
 
     const gradeRes = await executeRoutedAiTask({
       taskType: 'knowledge_analysis',
@@ -182,8 +187,8 @@ test('executeRoutedAiTask prioritizes BearAPI and ignores disabled free provider
       },
     });
 
-    const verifyRes = await executeRoutedAiTask({
-      taskType: 'claim_validation',
+    const quizRes = await executeRoutedAiTask({
+      taskType: 'quiz_generation',
       config: cfg,
       bypassCache: true,
       runWithModel: async (modelId) => {
@@ -192,12 +197,14 @@ test('executeRoutedAiTask prioritizes BearAPI and ignores disabled free provider
       },
     });
 
-    assert.equal(gradeRes.modelId, 'bear:gpt-6-sol');
-    assert.equal(verifyRes.modelId, 'bear:gpt-5.6-sol');
-    assert.equal(attemptedModels.every((m) => m.startsWith('bear:')), true);
+    assert.equal(gradeRes.modelId, 'gemini:gemini-3.8-flash');
+    assert.equal(quizRes.modelId.startsWith('groq:'), true);
+    assert.equal(attemptedModels.some((m) => m.startsWith('bear:')), false);
   } finally {
     if (prevBear === undefined) delete process.env.BEARAPI_API_KEY;
     else process.env.BEARAPI_API_KEY = prevBear;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
     if (prevLegacy === undefined) delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
     else process.env.ENABLE_LEGACY_FREE_PROVIDERS = prevLegacy;
     if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;

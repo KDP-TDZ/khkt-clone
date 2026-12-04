@@ -48,6 +48,7 @@ export interface AdaptiveTextPageLike {
 }
 
 export interface ConfiguredProvidersMap {
+  gemini?: boolean;
   bearapi?: boolean;
   mistral: boolean;
   groq: boolean;
@@ -717,6 +718,9 @@ export function selectSecondGraderModel(params: {
  */
 export function detectProviderIdFromModel(modelId: string): AiProviderId {
   const clean = String(modelId || '').trim().toLowerCase();
+  if (clean.startsWith('gemini:')) {
+    return 'gemini';
+  }
   if (
     clean.startsWith('bear:') ||
     clean.startsWith('bearapi:') ||

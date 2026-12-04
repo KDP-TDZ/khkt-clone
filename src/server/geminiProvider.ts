@@ -1,0 +1,318 @@
+import { extractJsonStringFromModelOutput } from './groqProvider.js';
+
+export const GEMINI_API_ENDPOINT =
+  'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+
+export const GEMINI_PRIMARY_MODEL = 'gemini:gemini-3.8-flash';
+export const GEMINI_FAST_MODEL = 'gemini:gemini-2.5-flash';
+export const GEMINI_VISION_MODEL = 'gemini:gemini-3.8-flash';
+
+export interface GeminiImageInput {
+  mimeType: string;
+  base64Data?: string;
+  base64?: string;
+}
+
+export interface GeminiCallParams {
+  modelId: string;
+  prompt: string;
+  systemInstruction?: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  jsonMode?: boolean;
+  jsonSchemaHint?: string;
+  strictModelLock?: boolean;
+  seed?: number;
+  images?: GeminiImageInput[];
+  signal?: AbortSignal;
+  apiKeyOverride?: string;
+}
+
+export interface GeminiCallResult {
+  text: string;
+  modelUsed: string;
+  resolvedModel: string;
+  promptTokens: number;
+  candidateTokens: number;
+  totalTokens: number;
+  systemFingerprint?: string;
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    totalTokenCount?: number;
+  };
+}
+
+export type GeminiExecutionOutcome =
+  | { ok: true; result: GeminiCallResult }
+  | { ok: false; retryable: boolean; status?: number; error: string };
+
+export function isGeminiModelId(modelId: string | null | undefined): boolean {
+  if (!modelId) return false;
+  const clean = modelId.trim().toLowerCase();
+  return clean.startsWith('gemini:');
+}
+
+export function stripGeminiPrefix(modelId: string): string {
+  const trimmed = String(modelId || '').trim();
+  if (trimmed.toLowerCase().startsWith('gemini:')) {
+    return trimmed.slice('gemini:'.length).trim();
+  }
+  return trimmed;
+}
+
+export function normalizeGeminiModelId(modelId: string): string {
+  const raw = stripGeminiPrefix(modelId);
+  if (!raw) return GEMINI_PRIMARY_MODEL;
+  return `gemini:${raw}`;
+}
+
+export function getGeminiApiKey(): string | null {
+  const raw = process.env.GEMINI_API_KEY?.trim();
+  if (!raw || raw === 'YOUR_GEMINI_API_KEY') return null;
+  return raw;
+}
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(getGeminiApiKey());
+}
+
+function buildUserContent(
+  prompt: string,
+  images?: GeminiImageInput[]
+): string | Array<Record<string, unknown>> {
+  if (!images || images.length === 0) return prompt;
+  const parts: Array<Record<string, unknown>> = [];
+  for (const img of images) {
+    const rawB64 = img.base64Data ?? img.base64 ?? '';
+    const cleanBase64 = rawB64.replace(/^data:[^;]+;base64,/, '');
+    if (!cleanBase64) continue;
+    const mime = img.mimeType || 'image/jpeg';
+    parts.push({
+      type: 'image_url',
+      image_url: {
+        url: `data:${mime};base64,${cleanBase64}`,
+      },
+    });
+  }
+  parts.push({ type: 'text', text: prompt });
+  return parts;
+}
+
+function extractTextFromContentField(rawContent: unknown): string {
+  if (typeof rawContent === 'string') return rawContent;
+  if (Array.isArray(rawContent)) {
+    return rawContent
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .join('');
+  }
+  return '';
+}
+
+export async function executeGeminiChatCompletion(
+  params: GeminiCallParams
+): Promise<GeminiExecutionOutcome> {
+  const apiKey = params.apiKeyOverride?.trim() || getGeminiApiKey();
+  if (!apiKey) {
+    return {
+      ok: false,
+      retryable: true,
+      error: 'GEMINI_API_KEY_UNCONFIGURED: Máy chủ chưa cấu hình biến môi trường GEMINI_API_KEY.',
+    };
+  }
+
+  const rawModel = stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL) || 'gemini-3.8-flash';
+  const messages: Array<{
+    role: 'system' | 'user';
+    content: string | Array<Record<string, unknown>>;
+  }> = [];
+
+  if (params.systemInstruction && params.systemInstruction.trim()) {
+    messages.push({ role: 'system', content: params.systemInstruction.trim() });
+  }
+
+  const effectivePrompt =
+    params.jsonMode && params.jsonSchemaHint
+      ? `${params.prompt}\n\n[ĐỊNH DẠNG JSON BẮT BUỘC — chỉ trả về JSON hợp lệ, không kèm văn bản thừa]:\n${params.jsonSchemaHint}`
+      : params.prompt;
+
+  messages.push({
+    role: 'user',
+    content: buildUserContent(effectivePrompt, params.images),
+  });
+
+  const baseBody: Record<string, unknown> = {
+    model: rawModel,
+    messages,
+    temperature: params.temperature ?? 0,
+    max_tokens: params.maxOutputTokens ?? 4096,
+  };
+
+  if (params.jsonMode) {
+    baseBody.response_format = { type: 'json_object' };
+  }
+
+  const doFetch = async (body: Record<string, unknown>) =>
+    fetch(GEMINI_API_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: params.signal,
+    });
+
+  let res = await doFetch(baseBody);
+
+  // Retry once without response_format if Google OpenAI-compatible endpoint rejects it on HTTP 400
+  if (res.status === 400 && baseBody.response_format) {
+    const fallbackBody = { ...baseBody };
+    delete fallbackBody.response_format;
+    res = await doFetch(fallbackBody);
+  }
+
+  const rawText = await res.text();
+  if (!res.ok) {
+    let errDetail = rawText.slice(0, 320);
+    try {
+      const parsed = JSON.parse(rawText);
+      errDetail = parsed?.error?.message || parsed?.message || parsed?.detail || errDetail;
+    } catch {
+      // keep raw snippet
+    }
+    if (res.status === 429) {
+      return {
+        ok: false,
+        retryable: true,
+        status: 429,
+        error: `Gemini 429 RESOURCE_EXHAUSTED (${rawModel}): ${errDetail}`,
+      };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        retryable: false,
+        status: res.status,
+        error: `Gemini ${res.status} API_KEY_INVALID (${rawModel}): ${errDetail}`,
+      };
+    }
+    if (res.status === 404) {
+      return {
+        ok: false,
+        retryable: true,
+        status: 404,
+        error: `Gemini 404 NOT_FOUND (${rawModel}): ${errDetail}`,
+      };
+    }
+    if (res.status >= 500) {
+      return {
+        ok: false,
+        retryable: true,
+        status: res.status,
+        error: `Gemini ${res.status} UNAVAILABLE (${rawModel}): ${errDetail}`,
+      };
+    }
+    return {
+      ok: false,
+      retryable: false,
+      status: res.status,
+      error: `Gemini HTTP ${res.status} (${rawModel}): ${errDetail}`,
+    };
+  }
+
+  let data: {
+    model?: string;
+    system_fingerprint?: string;
+    choices?: Array<{ message?: { content?: unknown }; text?: string }>;
+    usage?: {
+      prompt_tokens?: number;
+      completion_tokens?: number;
+      total_tokens?: number;
+    };
+  };
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    return {
+      ok: false,
+      retryable: true,
+      status: 503,
+      error: `503 UNAVAILABLE (Gemini ${rawModel}): Phản hồi không phải JSON hợp lệ.`,
+    };
+  }
+
+  const firstChoice = data?.choices?.[0];
+  const rawContent =
+    extractTextFromContentField(firstChoice?.message?.content) ||
+    (typeof firstChoice?.text === 'string' ? firstChoice.text : '');
+
+  const cleanedContent = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!cleanedContent) {
+    return {
+      ok: false,
+      retryable: true,
+      status: 503,
+      error: `503 UNAVAILABLE (Gemini ${rawModel}): Gemini trả về phản hồi rỗng.`,
+    };
+  }
+
+  const finalText = params.jsonMode
+    ? extractJsonStringFromModelOutput(cleanedContent)
+    : cleanedContent;
+
+  if (!finalText.trim()) {
+    return {
+      ok: false,
+      retryable: true,
+      status: 503,
+      error: `503 UNAVAILABLE (Gemini ${rawModel}): Gemini trả về nội dung rỗng sau khi trích xuất.`,
+    };
+  }
+
+  const promptTokens = data.usage?.prompt_tokens ?? 0;
+  const candidateTokens = data.usage?.completion_tokens ?? 0;
+  const totalTokens = data.usage?.total_tokens ?? promptTokens + candidateTokens;
+  const resolvedModel = normalizeGeminiModelId(data.model || rawModel);
+
+  return {
+    ok: true,
+    result: {
+      text: finalText,
+      modelUsed: resolvedModel,
+      resolvedModel,
+      ...(typeof data.system_fingerprint === 'string' && data.system_fingerprint.trim()
+        ? { systemFingerprint: data.system_fingerprint.trim() }
+        : {}),
+      promptTokens,
+      candidateTokens,
+      totalTokens,
+      usageMetadata: data.usage
+        ? {
+            promptTokenCount: promptTokens,
+            candidatesTokenCount: candidateTokens,
+            totalTokenCount: totalTokens,
+          }
+        : undefined,
+    },
+  };
+}
+
+export async function callGeminiChatCompletion(
+  params: GeminiCallParams
+): Promise<GeminiCallResult> {
+  const outcome = await executeGeminiChatCompletion(params);
+  if (!outcome.ok) {
+    const err = new Error(outcome.error) as Error & { retryable?: boolean; status?: number };
+    err.retryable = outcome.retryable;
+    if (outcome.status !== undefined) err.status = outcome.status;
+    throw err;
+  }
+  return outcome.result;
+}

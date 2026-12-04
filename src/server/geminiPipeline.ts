@@ -106,6 +106,13 @@ import {
   type RoutedAiTaskResult,
 } from './modelRouter.js';
 import {
+  callGeminiChatCompletion,
+  GEMINI_PRIMARY_MODEL,
+  GEMINI_VISION_MODEL,
+  isGeminiConfigured,
+  isGeminiModelId,
+} from './geminiProvider.js';
+import {
   callMistralChatCompletion,
   isMistralConfigured,
   isMistralModelId,
@@ -436,6 +443,30 @@ async function generateJsonWithProviderDetailed<T>(params: {
       ? params.strictJsonParser(rawText)
       : safeParseModelJson<T>(rawText, params.fallbackJson);
 
+  if (isGeminiModelId(params.modelId)) {
+    const resp = await callWithTimeout(
+      (signal) =>
+        callGeminiChatCompletion({
+          modelId: params.modelId,
+          prompt: params.prompt,
+          jsonMode: true,
+          jsonSchemaHint: params.groqSchemaHint,
+          maxOutputTokens: params.maxOutputTokens,
+          temperature: params.temperature ?? 0,
+          seed: params.seed,
+          strictModelLock: params.strictModelLock,
+          signal,
+        }),
+      params.timeoutMs
+    );
+    accumulateRawTokens(params.tokensOut, resp);
+    return {
+      data: parseOutput(resp.text),
+      resolvedModel: resp.resolvedModel || params.modelId,
+      ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
+    };
+  }
+
   if (isBearApiModelId(params.modelId)) {
     const reasoningEffort: BearApiReasoningEffort =
       params.stage === 'CHAM'
@@ -579,6 +610,22 @@ async function generatePlainTextWithProvider(params: {
   slot?: AdaptiveSlotNumber;
   tokensOut: TokenTelemetry;
 }): Promise<string> {
+  if (isGeminiModelId(params.modelId)) {
+    const resp = await callWithTimeout(
+      (signal) =>
+        callGeminiChatCompletion({
+          modelId: params.modelId,
+          prompt: params.prompt,
+          jsonMode: false,
+          maxOutputTokens: params.maxOutputTokens,
+          signal,
+        }),
+      params.timeoutMs
+    );
+    accumulateRawTokens(params.tokensOut, resp);
+    return resp.text.trim();
+  }
+
   if (isBearApiModelId(params.modelId)) {
     const resp = await callWithTimeout(
       (signal) =>
@@ -755,13 +802,36 @@ export class DocumentExtractionService {
       base64: string;
       mimeType: string;
       prompt: string;
-      order: Array<'bearapi' | 'groq' | 'cloudflare' | 'mistral'>;
+      order: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi'>;
       slot: AdaptiveSlotNumber;
     }): Promise<ParsedOcrPayload> => {
       const runners: Record<
-        'bearapi' | 'groq' | 'cloudflare' | 'mistral',
+        'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi',
         { name: string; enabled: boolean; run: () => Promise<ParsedOcrPayload> }
       > = {
+        gemini: {
+          name: 'Gemini',
+          enabled: isGeminiConfigured(),
+          run: async () => {
+            const resp = await callWithTimeout(
+              (signal) =>
+                callGeminiChatCompletion({
+                  modelId: GEMINI_VISION_MODEL,
+                  prompt: params.prompt,
+                  images: [{ mimeType: params.mimeType, base64: params.base64 }],
+                  jsonMode: true,
+                  jsonSchemaHint: jsonHint,
+                  maxOutputTokens: 3500,
+                  temperature: 0,
+                  seed: DETERMINISTIC_GRADING_SEED,
+                  signal,
+                }),
+              OCR_FAST_TIMEOUT_MS
+            );
+            accumulateRawTokens(tokensOut, resp);
+            return parseOcrResponsePayload(resp.text || '');
+          },
+        },
         bearapi: {
           name: 'BearAPI',
           enabled: isBearApiConfigured(),
@@ -901,8 +971,9 @@ export class DocumentExtractionService {
       return await runners[params.order[0]].run();
     };
 
-    // Priority #1 BearAPI Vision OCR (<= 4 images in parallel); legacy free providers disabled unless ENABLE_LEGACY_FREE_PROVIDERS=true
-    const OCR_IMAGE_CONCURRENCY = bearApiActive ? 4 : 2;
+    const geminiActive = isGeminiConfigured() && !isProviderCoolingDown('gemini');
+    // Official trio priority: Gemini -> Mistral -> Groq (BearAPI optional only if configured)
+    const OCR_IMAGE_CONCURRENCY = geminiActive || bearApiActive ? 4 : 2;
     const pass1Results: Array<{
       file: { buffer: Buffer; mimeType: string; originalName: string };
       base64: string;
@@ -928,14 +999,24 @@ export class DocumentExtractionService {
             idToken: opts?.idToken,
             preferredPrimaryModelId: opts?.forceMistralOcr
               ? MISTRAL_VISION_MODEL
-              : bearApiActive || !legacyFreeEnabled
-                ? getBearApiVisionModel()
-                : GROQ_SCAN_VISION_MODEL,
+              : geminiActive
+                ? GEMINI_VISION_MODEL
+                : legacyFreeEnabled && isMistralConfigured()
+                  ? MISTRAL_VISION_MODEL
+                  : legacyFreeEnabled && isGroqConfigured()
+                    ? GROQ_SCAN_VISION_MODEL
+                    : bearApiActive
+                      ? getBearApiVisionModel()
+                      : GEMINI_VISION_MODEL,
             preferredFallbackModelId: opts?.forceMistralOcr
               ? MISTRAL_VISION_MODEL
-              : bearApiActive || !legacyFreeEnabled
-                ? getBearApiGradeModel()
-                : ADAPTIVE_CF_VISION_MODEL,
+              : legacyFreeEnabled && isMistralConfigured()
+                ? MISTRAL_VISION_MODEL
+                : legacyFreeEnabled && isGroqConfigured()
+                  ? GROQ_SCAN_VISION_MODEL
+                  : bearApiActive
+                    ? getBearApiGradeModel()
+                    : MISTRAL_VISION_MODEL,
             strictModelLock: Boolean(opts?.forceMistralOcr),
             allowGroqRescue: !opts?.forceMistralOcr && legacyFreeEnabled,
             allowCrossProviderRescue: !opts?.forceMistralOcr,
@@ -955,15 +1036,19 @@ export class DocumentExtractionService {
                 '- Nhận diện luôn lớp ("10"|"11"|"12"), môn học THPT, tên chương và tiêu đề bài ghi.',
               ].join('\n');
 
-              const order: Array<'bearapi' | 'groq' | 'cloudflare' | 'mistral'> = opts?.forceMistralOcr
+              const order: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi'> = opts?.forceMistralOcr
                 ? ['mistral']
-                : bearApiActive || !legacyFreeEnabled || isBearApiModelId(modelId)
-                  ? ['bearapi', 'groq', 'cloudflare', 'mistral']
-                  : isCloudflareModelId(modelId)
-                    ? ['cloudflare', 'groq', 'mistral', 'bearapi']
-                    : isMistralModelId(modelId)
-                      ? ['mistral', 'groq', 'cloudflare', 'bearapi']
-                      : ['groq', 'cloudflare', 'mistral', 'bearapi'];
+                : isGeminiModelId(modelId)
+                  ? ['gemini', 'mistral', 'groq', 'cloudflare', 'bearapi']
+                  : isMistralModelId(modelId)
+                    ? ['mistral', 'gemini', 'groq', 'cloudflare', 'bearapi']
+                    : isGroqModelId(modelId)
+                      ? ['groq', 'gemini', 'mistral', 'cloudflare', 'bearapi']
+                      : isCloudflareModelId(modelId)
+                        ? ['cloudflare', 'gemini', 'mistral', 'groq', 'bearapi']
+                        : isBearApiModelId(modelId)
+                          ? ['bearapi', 'gemini', 'mistral', 'groq', 'cloudflare']
+                          : ['gemini', 'mistral', 'groq', 'cloudflare', 'bearapi'];
 
               return runVisionWithFallback({
                 base64,
@@ -1543,6 +1628,7 @@ export class KnowledgeAnalysisService {
 
     const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
     const rawConfiguredProviders = {
+      gemini: isGeminiConfigured(),
       bearapi: isBearApiConfigured(),
       mistral: legacyFreeEnabled && isMistralConfigured(),
       cloudflare: legacyFreeEnabled && isCloudflareConfigured(),
@@ -1556,7 +1642,7 @@ export class KnowledgeAnalysisService {
       params.oneTimeOverrideModel?.trim() ||
       rawSlot1Primary ||
       effectiveConfig.activeModel ||
-      'bear:gpt-6-sol';
+      GEMINI_PRIMARY_MODEL;
     const configFallbackModel =
       (effectiveConfig as SystemAiConfig & { fallbackModel?: string }).fallbackModel?.trim() || '';
     const resolvedFallbackModel =
@@ -3441,6 +3527,25 @@ export class ExamPipelineService {
 
         const sampleSchemaHint =
           '{"detectedTitle":"...","questions":[{"questionType":"abcd|short_answer|true_false","questionText":"...","optionA":"...","optionB":"...","optionC":"...","optionD":"...","correctAnswer":"A|B|C|D","shortAnswerAccepted":["..."],"scoreWeight":0.25,"answerFromSource":true,"explanation":"...","chapter":"...","cognitiveLevel":"nhan_biet|thong_hieu|van_dung|van_dung_cao"}]}';
+
+        if (isGeminiModelId(modelId)) {
+          const resp = await callWithTimeout((signal) =>
+            callGeminiChatCompletion({
+              modelId: imageParts.length > 0 ? GEMINI_VISION_MODEL : modelId,
+              prompt: promptText,
+              images: imageParts.length > 0 ? imageParts : undefined,
+              jsonMode: true,
+              jsonSchemaHint: sampleSchemaHint,
+              maxOutputTokens: 6144,
+              signal,
+            })
+          );
+          accumulateRawTokens(tokensOut, resp);
+          return safeParseModelJson<{
+            detectedTitle?: string;
+            questions: RawCopiedQuestion[];
+          }>(resp.text || '', '{"questions":[]}');
+        }
 
         if (isBearApiModelId(modelId)) {
           const resp = await callWithTimeout((signal) =>

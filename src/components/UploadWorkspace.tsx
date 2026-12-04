@@ -3,14 +3,17 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  BookOpenCheck,
   Camera,
+  Check,
   CheckCircle2,
   Clock,
+  FileText,
   FileUp,
   RefreshCw,
+  ScanText,
   Sparkles,
   Trash2,
-  Zap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { CalmDots, CalmProgressBar } from './CalmLoadingIndicator';
@@ -51,12 +54,7 @@ import {
 import { GlassSurface } from './LiquidGlass/GlassSurface';
 import { WaterRippleButton } from './LiquidGlass/WaterRippleButton';
 import { OcrReviewPanel } from './OcrReviewPanel';
-import { VerificationFiveStepBar } from './VerificationFiveStepBar';
-import {
-  computeLivePipelineProgressPct,
-  resolveStepFromAnalysisStage,
-  type VerificationStepId,
-} from '../core/verificationStepper';
+import { computeLivePipelineProgressPct } from '../core/verificationStepper';
 
 interface UploadWorkspaceProps {
   onAnalysisCompleted: (analysis: AnalysisRecord, localFile: File | null) => void;
@@ -80,13 +78,22 @@ interface OcrDraftCache {
 }
 
 const PIPELINE_STAGES: Array<{ id: AnalysisStage; label: string }> = [
-  { id: 'uploading', label: 'Đang chuẩn bị & kiểm tra tệp tải lên' },
-  { id: 'extracting', label: 'Trích xuất văn bản, công thức & tự nhận diện chủ đề' },
-  { id: 'retrieving_references', label: 'Tự động tìm sách giáo khoa & chuẩn chương trình' },
-  { id: 'verifying', label: 'Kiểm định từng câu, công thức & độ đầy đủ ký hiệu' },
-  { id: 'calculating', label: 'Tổng hợp kết quả đối chiếu & kiểm tra độ bao phủ chương' },
-  { id: 'generating_report', label: 'Hoàn tất & lưu báo cáo phân tích' },
+  { id: 'uploading', label: 'Chuẩn bị & kiểm tra tài liệu tải lên' },
+  { id: 'extracting', label: 'Trích xuất OCR văn bản & công thức' },
+  { id: 'retrieving_references', label: 'Truy xuất SGK chuẩn GDPT 2018' },
+  { id: 'verifying', label: 'Đối chiếu từng mệnh đề & công thức' },
+  { id: 'calculating', label: 'Tổng hợp mức độ chính xác & bao phủ' },
+  { id: 'generating_report', label: 'Tạo & lưu phiếu kết quả kiểm định' },
 ];
+
+const FOUR_STAGE_STEPS = [
+  { id: 1, title: 'Chọn tài liệu (≤ 4 trang)', shortDesc: 'Tải ảnh, PDF hoặc DOCX' },
+  { id: 2, title: 'Duyệt OCR', shortDesc: 'Trích xuất & rà soát văn bản' },
+  { id: 3, title: 'Đối chiếu SGK GDPT 2018', shortDesc: 'Kiểm định mệnh đề & công thức' },
+  { id: 4, title: 'Phiếu kết quả', shortDesc: 'Điểm số & gợi ý sửa chi tiết' },
+] as const;
+
+const GRADE_OPTIONS: GradeLevel[] = ['10', '11', '12'];
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.jpg', '.jpeg', '.png', '.webp'];
 
@@ -116,6 +123,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
   const [isDragOver, setIsDragOver] = useState(false);
   const [sgkPrefetchStatus, setSgkPrefetchStatus] = useState<'idle' | 'loading' | 'ready'>('idle');
   const [reviewOcrBeforeGrading, setReviewOcrBeforeGrading] = useState(false);
+  const [previewUrls, setPreviewUrls] = useState<Array<string | null>>([]);
 
   const suggestAbortRef = useRef<AbortController | null>(null);
   const filenameSuggestionCacheRef = useRef<
@@ -237,6 +245,16 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
     }, 1000);
     return () => window.clearInterval(timer);
   }, [step]);
+
+  useEffect(() => {
+    const urls = files.map((f) => (f.type.startsWith('image/') ? URL.createObjectURL(f) : null));
+    setPreviewUrls(urls);
+    return () => {
+      urls.forEach((u) => {
+        if (u) URL.revokeObjectURL(u);
+      });
+    };
+  }, [files]);
 
   const persistOcrDraft = (draft: OcrDraftCache | null) => {
     if (!user) return;
@@ -384,7 +402,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
       setSelectedSubject('auto');
       if (opts.triggeredByButton) {
         setAutoSuggestNote(
-          `Tên tệp "${fileNames[0]}" là ảnh chụp không chứa tên môn — đã đặt Lớp ${effectiveGrade} & để AI tự nhận diện từ nội dung trang vở.`
+          `Tên tệp "${fileNames[0]}" là ảnh chụp không chứa tên môn — đã đặt Lớp ${effectiveGrade} & để AI tự nhận diện từ nội dung tài liệu.`
         );
       }
       return;
@@ -438,7 +456,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
       const note =
         nextSubj !== 'auto'
           ? `AI gợi ý từ tên tệp "${fileNames[0]}": Lớp ${nextGrade} · ${SUBJECT_LABELS[nextSubj]}`
-          : `Tên tệp "${fileNames[0]}" chưa nêu rõ môn học — đã đặt Lớp ${nextGrade} & để AI tự nhận diện môn từ nội dung trang vở.`;
+          : `Tên tệp "${fileNames[0]}" chưa nêu rõ môn học — đã đặt Lớp ${nextGrade} & để AI tự nhận diện môn từ nội dung tài liệu.`;
 
       filenameSuggestionCacheRef.current.set(cacheKey, {
         grade: nextGrade,
@@ -1119,72 +1137,140 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
   };
 
   const activeStageIdx = PIPELINE_STAGES.findIndex((s) => s.id === activeStage);
-  const currentFiveStepId: VerificationStepId =
-    step === 'review_ocr'
+
+  const currentFourStage: 1 | 2 | 3 | 4 =
+    step === 'select'
+      ? 1
+      : step === 'review_ocr'
       ? 2
-      : resolveStepFromAnalysisStage(activeStage);
+      : activeStage === 'uploading' || activeStage === 'extracting'
+      ? 2
+      : activeStage === 'completed'
+      ? 4
+      : 3;
 
   const livePipelinePct =
-    step === 'review_ocr'
-      ? 45
+    step === 'select'
+      ? files.length > 0
+        ? 22
+        : 10
+      : step === 'review_ocr'
+      ? 50
       : computeLivePipelineProgressPct(activeStage, progressDetail);
 
-  return (
-    <div ref={workspaceRef} className="space-y-4 sm:space-y-6">
-      {/* 5-Step Progress Stepper Card — ONLY shown AFTER the user has uploaded & confirmed verification/OCR */}
-      {step === 'review_ocr' && ocrDraft && (
-        <VerificationFiveStepBar
-          activeStep={2}
-          customProgressPct={livePipelinePct}
-          interactiveSteps={[1, 2]}
-          statusSummaryText={`Đang rà soát ${ocrDraft.pages.length} trang OCR trước khi đối chiếu SGK`}
-          onSelectStep={(targetStep) => {
-            if (targetStep === 1) {
-              setStep('select');
-            }
-          }}
-        />
-      )}
+  const isDocFileSelected =
+    files.length === 1 &&
+    (files[0].type === 'application/pdf' ||
+      files[0].name.toLowerCase().endsWith('.pdf') ||
+      files[0].name.toLowerCase().endsWith('.docx'));
+  const selectedPageCount = files.length;
+  const pageUsagePct = Math.min(100, Math.round((selectedPageCount / Math.max(1, maxPages)) * 100));
 
-      {/* Resumable OCR Draft Banner (1-click direct grading) */}
+  return (
+    <div ref={workspaceRef} className="space-y-5 sm:space-y-6">
+      {/* 4-Stage Visual Progress Bar */}
+      <nav
+        aria-label="Tiến trình kiểm định tài liệu 4 chặng"
+        className="rounded-3xl bg-[#EAF4FF] dark:bg-[#051226] border-[1.5px] border-sky-200/90 dark:border-sky-400/35 p-3.5 sm:p-5"
+      >
+        <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+          {FOUR_STAGE_STEPS.map((stage) => {
+            const isCompleted = stage.id < currentFourStage;
+            const isCurrent = stage.id === currentFourStage;
+            const isClickable = stage.id === 1 && step === 'review_ocr';
+            return (
+              <li key={stage.id}>
+                <button
+                  type="button"
+                  disabled={!isClickable}
+                  onClick={() => {
+                    if (isClickable) setStep('select');
+                  }}
+                  className={`w-full text-left rounded-2xl px-3.5 py-3 border-[1.5px] transition-colors flex items-start gap-3 ${
+                    isCurrent
+                      ? 'bg-[#FFFFFF] dark:bg-[#0B1E3B] border-sky-500 dark:border-sky-400 shadow-[0_6px_18px_-8px_rgba(2,132,199,0.35)]'
+                      : isCompleted
+                      ? 'bg-[#FFFFFF]/90 dark:bg-[#0B1E3B]/85 border-emerald-300/90 dark:border-emerald-500/45'
+                      : 'bg-[#FFFFFF]/65 dark:bg-[#0B1E3B]/55 border-sky-200/90 dark:border-sky-400/25 opacity-80'
+                  } ${isClickable ? 'cursor-pointer hover:border-sky-500' : 'cursor-default'}`}
+                >
+                  <span
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center text-sm font-bold shrink-0 mt-0.5 ${
+                      isCompleted
+                        ? 'bg-emerald-500 text-white'
+                        : isCurrent
+                        ? 'bg-sky-600 dark:bg-sky-500 text-white'
+                        : 'bg-[#EAF4FF] dark:bg-[#051226] text-sky-700 dark:text-sky-300 border border-sky-200/90 dark:border-sky-400/35'
+                    }`}
+                  >
+                    {isCompleted ? <Check className="w-4 h-4 stroke-[2.5]" /> : stage.id}
+                  </span>
+                  <div className="min-w-0">
+                    <p
+                      className={`text-sm font-bold leading-snug ${
+                        isCurrent
+                          ? 'text-[#0F1E3A] dark:text-[#EFF6FF]'
+                          : isCompleted
+                          ? 'text-emerald-800 dark:text-emerald-300'
+                          : 'text-[#3B5278] dark:text-[#B4CBE8]'
+                      }`}
+                    >
+                      {stage.id}. {stage.title}
+                    </p>
+                    <p className="text-sm text-[#475B78] dark:text-[#9BB6D9] leading-snug mt-0.5">
+                      {stage.shortDesc}
+                    </p>
+                  </div>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      </nav>
+
+      {/* Resumable OCR Draft Banner */}
       {step === 'select' && ocrDraft && (
-        <GlassSurface className="rounded-3xl p-4 sm:p-5 border border-sky-200/80 dark:border-sky-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs space-y-0.5">
-            <p className="font-semibold text-[#16243E] dark:text-[#E6EFFC]">
-              Tài liệu đã đọc OCR chưa chấm xong: {ocrDraft.documentTitle}
+        <div className="rounded-3xl p-4 sm:p-5 bg-[#FFFFFF] dark:bg-[#0B1E3B] border-[1.5px] border-sky-200/90 dark:border-sky-400/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 shadow-xs">
+          <div className="space-y-1">
+            <p className="text-sm font-bold text-[#0F1E3A] dark:text-[#EFF6FF] flex items-center gap-2">
+              <ScanText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+              <span>Bản OCR đã lưu: {ocrDraft.documentTitle}</span>
             </p>
-            <p className="text-slate-600 dark:text-slate-300">
+            <p className="text-sm text-[#475B78] dark:text-[#B4CBE8]">
               {ocrDraft.pages.length} trang · Lưu lúc{' '}
-              {new Date(ocrDraft.savedAt).toLocaleString('vi-VN')} (Bấm để chấm thẳng không cần đọc lại OCR)
+              {new Date(ocrDraft.savedAt).toLocaleString('vi-VN')} — có thể đối chiếu thẳng theo chuẩn SGK GDPT 2018.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => persistOcrDraft(null)}
-              className="glass-control px-3.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-200 cursor-pointer"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border-[1.5px] border-sky-200/90 dark:border-sky-400/35 bg-[#EAF4FF] dark:bg-[#051226] text-sm font-medium text-[#3B5278] dark:text-[#B4CBE8] hover:border-sky-400 cursor-pointer"
             >
               Bỏ nháp
             </button>
             <button
               type="button"
               onClick={() => setStep('review_ocr')}
-              className="glass-control px-3.5 py-1.5 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border-[1.5px] border-sky-300 dark:border-sky-400/50 bg-[#FFFFFF] dark:bg-[#0B1E3B] text-sm font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40 cursor-pointer"
             >
-              Xem / sửa OCR
+              Duyệt / sửa OCR
             </button>
             <WaterRippleButton size="sm" disabled={!aiEnabled} onClick={() => void handleGradeSavedDraftNow()}>
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Chấm điểm ngay
+              <CheckCircle2 className="w-4 h-4" />
+              Đối chiếu SGK ngay
             </WaterRippleButton>
           </div>
-        </GlassSurface>
+        </div>
       )}
 
       {error && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/50 px-4 py-3 text-xs text-rose-800 dark:text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div
+          role="alert"
+          className="rounded-2xl border-[1.5px] border-rose-300 dark:border-rose-500/50 bg-rose-50 dark:bg-rose-950/60 px-4 py-3.5 text-sm text-rose-900 dark:text-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
           {lastFailedAction && (
@@ -1195,9 +1281,9 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
                   ? handleGradeSavedDraftNow()
                   : handleStartOneClickGrading()
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold shrink-0 cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-4 h-4" />
               Thử lại ngay
             </button>
           )}
@@ -1205,163 +1291,46 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
       )}
 
       {warning && (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
-          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+        <div className="rounded-2xl border-[1.5px] border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-amber-950/45 px-4 py-3.5 text-sm text-amber-950 dark:text-amber-100 flex items-start gap-2.5">
+          <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <span>{warning}</span>
         </div>
       )}
 
-      {/* STEP 1: Select File / Camera & 1-Click Grade */}
+      {/* STEP 1: Select Document / Camera & Configure Grade + Subject */}
       {step === 'select' && (
-        <GlassSurface className="upload-step-panel rounded-3xl p-4 sm:p-8 space-y-5 sm:space-y-6">
-          <div>
-            <h1 className="font-display text-[clamp(1.25rem,3.8vw,1.5rem)] font-bold text-[#16243E] dark:text-[#E6EFFC] leading-[1.25]">
-              Tải tài liệu để kiểm định & chấm điểm ngay
-            </h1>
-            <p className="text-sm text-[#475B78] dark:text-[#B4C7E2] mt-1.5 leading-[1.6] prose-measure">
-              Hỗ trợ nhiều ảnh chụp trang vở (JPG, PNG, WEBP) và PDF, DOCX. Ảnh tối đa{' '}
-              <span className="font-mono font-medium">{uploadLimits.maxImageMb}MB/ảnh</span> (tự nén
-              thông minh) · PDF/DOCX tối đa{' '}
-              <span className="font-mono font-medium">{uploadLimits.maxDocumentMb}MB/file</span> · Tối đa{' '}
-              <span className="font-mono font-medium">{maxPages} trang</span>.
-            </p>
-          </div>
+        <GlassSurface className="upload-step-panel rounded-3xl bg-[#FFFFFF] dark:bg-[#0B1E3B] border-[1.5px] border-sky-200/90 dark:border-sky-400/35 p-5 sm:p-8 space-y-6">
+          {/* Header */}
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+            <div className="space-y-1.5 max-w-2xl">
+              <h1 className="font-display text-[clamp(1.35rem,3.4vw,1.75rem)] font-bold text-[#0F1E3A] dark:text-[#EFF6FF] leading-tight">
+                Kiểm định tài liệu tự học, đề cương và bài làm
+              </h1>
+              <p className="text-sm text-[#475B78] dark:text-[#B4CBE8] leading-relaxed">
+                Tải lên ảnh chụp bài làm (JPG, PNG, WEBP) hoặc tệp PDF, DOCX để trích xuất OCR và đối chiếu theo chuẩn SGK GDPT 2018. Tối đa{' '}
+                <span className="font-semibold text-[#0F1E3A] dark:text-[#EFF6FF]">{maxPages} trang/lần</span>{' '}
+                (ảnh ≤ {uploadLimits.maxImageMb}MB tự nén, PDF/DOCX ≤ {uploadLimits.maxDocumentMb}MB).
+              </p>
+            </div>
 
-          {/* Pre-Upload Grade & Subject Dropdowns + AI Filename 'Tự động' Button (Right Above Dropzone) */}
-          <div className="glass-panel-subtle relative overflow-hidden rounded-2xl p-3.5 sm:p-4 border border-sky-200/70 dark:border-slate-700/70 space-y-3">
-            {/* Smooth Top Progress Bar when AI is suggesting Grade & Subject */}
-            {suggestingFromFileName && (
-              <div
-                aria-hidden="true"
-                className="absolute inset-x-0 top-0 h-1 bg-sky-100/80 dark:bg-slate-800 overflow-hidden"
-              >
+            {/* Live Page Counter Pill */}
+            <div className="shrink-0 rounded-2xl bg-[#EAF4FF] dark:bg-[#051226] border-[1.5px] border-sky-200/90 dark:border-sky-400/35 px-4 py-2.5 min-w-[148px]">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-sm font-medium text-[#3B5278] dark:text-[#B4CBE8]">Dung lượng trang</span>
+                <span className="font-mono text-base font-bold text-sky-700 dark:text-sky-300 tabular-nums">
+                  {selectedPageCount} / {maxPages} trang
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full rounded-full bg-sky-200/80 dark:bg-sky-950 overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-[#2563EB] via-[#3B82F6] to-[#60A5FA] transition-all duration-300 ease-out"
-                  style={{ width: `${Math.max(15, suggestProgressPct)}%` }}
+                  className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-all duration-300"
+                  style={{ width: `${pageUsagePct}%` }}
                 />
               </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC]">
-                <Zap className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span>Chọn nhanh Khối lớp & Môn học trước khi gửi (tăng tốc tìm SGK)</span>
-              </div>
-              {suggestingFromFileName ? (
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#1746A2] dark:text-[#93C5FD]">
-                  <span>Đang nhận diện từ tên tệp ({suggestProgressPct}%)</span>
-                  <CalmDots className="text-[#2563EB] dark:text-[#60A5FA]" />
-                </span>
-              ) : hasManualScope ? (
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    Chế độ nhanh: Lớp {selectedGrade} · {SUBJECT_LABELS[selectedSubject]}
-                    {sgkPrefetchStatus === 'ready' ? ' (Đã nạp sẵn SGK)' : ''}
-                  </span>
-                </span>
-              ) : (
-                <span className="text-[11px] text-[#475B78] dark:text-[#B4C7E2]">
-                  Lớp {selectedGrade} · AI tự nhận diện môn học
-                </span>
-              )}
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-              {/* Grade Dropdown */}
-              <div className="sm:col-span-4 space-y-1">
-                <label
-                  htmlFor="upload-grade-select"
-                  className="block text-[11px] font-semibold text-[#475B78] dark:text-[#B4C7E2]"
-                >
-                  Khối lớp
-                </label>
-                <div className="relative">
-                  <select
-                    id="upload-grade-select"
-                    aria-label="Chọn khối lớp"
-                    disabled={suggestingFromFileName}
-                    value={selectedGrade}
-                    onChange={(e) => {
-                      suggestAbortRef.current?.abort();
-                      setSuggestingFromFileName(false);
-                      setSelectedGrade(e.target.value as GradeLevel);
-                      setGradeTouched(true);
-                      setAutoSuggestNote(null);
-                    }}
-                    className={`w-full min-h-[40px] rounded-xl border border-sky-200/80 dark:border-slate-700 bg-white/90 dark:bg-slate-900/80 px-3 py-2 text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] focus:outline-none focus:ring-2 focus:ring-sky-500/40 cursor-pointer transition-opacity ${
-                      suggestingFromFileName ? 'opacity-70' : ''
-                    }`}
-                  >
-                    <option value="10">Khối Lớp 10 (GDPT 2018)</option>
-                    <option value="11">Khối Lớp 11 (GDPT 2018)</option>
-                    <option value="12">Khối Lớp 12 (GDPT 2018)</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Subject Dropdown */}
-              <div className="sm:col-span-5 space-y-1">
-                <label
-                  htmlFor="upload-subject-select"
-                  className="block text-[11px] font-semibold text-[#475B78] dark:text-[#B4C7E2]"
-                >
-                  Môn học
-                </label>
-                <div className="relative">
-                  <select
-                    id="upload-subject-select"
-                    aria-label="Chọn môn học"
-                    disabled={suggestingFromFileName}
-                    value={selectedSubject}
-                    onChange={(e) => {
-                      suggestAbortRef.current?.abort();
-                      setSuggestingFromFileName(false);
-                      setSelectedSubject(e.target.value as 'auto' | SubjectId);
-                      setAutoSuggestNote(null);
-                    }}
-                    className={`w-full min-h-[40px] rounded-xl border border-sky-200/80 dark:border-slate-700 bg-white/90 dark:bg-slate-900/80 px-3 py-2 text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] focus:outline-none focus:ring-2 focus:ring-sky-500/40 cursor-pointer transition-opacity ${
-                      suggestingFromFileName ? 'opacity-70' : ''
-                    }`}
-                  >
-                    <option value="auto">Tự động nhận diện môn học (AI)</option>
-                    {(Object.keys(SUBJECT_LABELS) as SubjectId[]).map((subj) => (
-                      <option key={subj} value={subj}>
-                        {SUBJECT_LABELS[subj]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* 'Tự động' AI Filename Suggestion Button */}
-              <div className="sm:col-span-3">
-                <button
-                  type="button"
-                  disabled={suggestingFromFileName}
-                  onClick={handleAutoSuggestFromFileName}
-                  title="Để AI tự động gợi ý Khối lớp & Môn học dựa trên tên tệp"
-                  className="w-full min-h-[40px] glass-control inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] hover:border-sky-400 dark:hover:border-sky-500 transition-colors cursor-pointer disabled:opacity-70"
-                >
-                  {suggestingFromFileName ? (
-                    <CalmDots className="text-[#2563EB] dark:text-[#60A5FA]" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                  )}
-                  <span>{suggestingFromFileName ? 'Đang gợi ý' : 'Tự động'}</span>
-                </button>
-              </div>
-            </div>
-
-            {autoSuggestNote && (
-              <p className="text-[11px] font-medium text-sky-700 dark:text-sky-300 flex items-center gap-1.5 pt-0.5">
-                <Sparkles className="w-3 h-3 shrink-0" />
-                <span>{autoSuggestNote}</span>
-              </p>
-            )}
           </div>
 
-          {/* Drag-and-Drop Zone with Smooth AI Suggestion Skeleton Loading & Progress Bar */}
+          {/* Spacious Drag-and-Drop Zone */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -1374,61 +1343,53 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
               validateAndSetFiles(e.dataTransfer.files);
             }}
             aria-busy={suggestingFromFileName}
-            className={`glass-panel-subtle relative overflow-hidden rounded-2xl border-2 border-dashed p-5 sm:p-8 text-center transition-all duration-200 ${
+            className={`relative overflow-hidden rounded-3xl border-2 border-dashed px-5 py-8 sm:px-10 sm:py-11 text-center transition-colors duration-200 ${
               suggestingFromFileName
-                ? 'border-sky-400 dark:border-sky-500 ring-2 ring-sky-400/20'
+                ? 'bg-[#EAF4FF] dark:bg-[#051226] border-sky-500 ring-2 ring-sky-400/25'
                 : isDragOver
-                ? 'border-sky-500 bg-sky-50/60 dark:bg-sky-950/30 scale-[0.998]'
-                : 'border-sky-300/80 dark:border-sky-700/70 hover:border-sky-500'
+                ? 'bg-[#EAF4FF] dark:bg-[#051226] border-sky-500 dark:border-sky-400'
+                : 'bg-[#EAF4FF]/70 dark:bg-[#051226]/75 border-sky-300 dark:border-sky-400/45 hover:border-sky-500 dark:hover:border-sky-300'
             }`}
           >
-            {/* Smooth Animated Progress Bar & Skeleton Overlay inside Dropzone while AI suggests Grade/Subject */}
             {suggestingFromFileName && (
               <div
                 role="status"
                 aria-live="polite"
-                className="mb-5 mx-auto max-w-md rounded-2xl border border-[#BFDBFE] dark:border-[#1E293B] bg-white dark:bg-[#111B30] p-3.5 shadow-xs space-y-2.5 text-left"
+                className="mb-6 mx-auto max-w-md rounded-2xl border-[1.5px] border-sky-200/90 dark:border-sky-400/35 bg-[#FFFFFF] dark:bg-[#0B1E3B] p-4 shadow-xs space-y-2.5 text-left"
               >
-                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#172033] dark:text-[#E6EFFC]">
+                <div className="flex items-center justify-between gap-2 text-sm font-semibold text-[#0F1E3A] dark:text-[#EFF6FF]">
                   <span className="inline-flex items-center gap-2">
-                    <Sparkles className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
-                    <span>Đang phân tích tên tệp & gợi ý phạm vi SGK</span>
+                    <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span>Đang gợi ý Khối lớp & Môn học từ tên tệp</span>
                   </span>
-                  <span className="font-mono text-[11px] text-[#2563EB] dark:text-[#60A5FA] tabular-nums">
+                  <span className="font-mono text-sm text-sky-600 dark:text-sky-400 tabular-nums">
                     {suggestProgressPct}%
                   </span>
                 </div>
-
-                {/* Smooth Progress Bar */}
-                <div className="h-1.5 w-full rounded-full bg-[#E6ECF5] dark:bg-[#1E293B] overflow-hidden">
+                <div className="h-2 w-full rounded-full bg-[#EAF4FF] dark:bg-[#051226] overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-[#2563EB] dark:bg-[#3B82F6] transition-all duration-300 ease-out"
+                    className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-all duration-300 ease-out"
                     style={{ width: `${Math.max(18, suggestProgressPct)}%` }}
                   />
-                </div>
-
-                {/* Calm Shimmer Placeholders */}
-                <div className="grid grid-cols-2 gap-2 pt-0.5">
-                  <div className="h-7 rounded-xl sc-skeleton" />
-                  <div className="h-7 rounded-xl sc-skeleton" />
                 </div>
               </div>
             )}
 
-            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-sky-100/80 dark:bg-sky-900/50 border border-sky-200/80 dark:border-sky-700/60 flex items-center justify-center mx-auto mb-3">
-              <FileUp className="w-6 h-6 sm:w-7 sm:h-7 text-sky-600 dark:text-sky-400" />
+            <div className="w-16 h-16 rounded-2xl bg-[#FFFFFF] dark:bg-[#0B1E3B] border-[1.5px] border-sky-200/90 dark:border-sky-400/35 flex items-center justify-center mx-auto mb-4 shadow-xs">
+              <FileUp className="w-8 h-8 text-sky-600 dark:text-sky-400" />
             </div>
-            <p className="text-sm font-semibold text-[#16243E] dark:text-[#E6EFFC]">
-              Kéo thả tệp vào đây hoặc chọn từ thiết bị
+
+            <p className="text-base sm:text-lg font-bold text-[#0F1E3A] dark:text-[#EFF6FF]">
+              Kéo thả tài liệu tự học, đề cương hoặc bài làm vào đây
             </p>
-            <p className="text-xs text-[#475B78] dark:text-[#B4C7E2] mt-1 leading-[1.6]">
-              Có thể chọn nhiều ảnh cùng lúc để ghép thành tài liệu nhiều trang theo đúng thứ tự.
+            <p className="text-sm text-[#475B78] dark:text-[#B4CBE8] mt-1.5 max-w-xl mx-auto leading-relaxed">
+              Chọn tối đa {maxPages} ảnh chụp theo thứ tự trang, hoặc 1 tệp PDF / DOCX. Hệ thống tự nén ảnh để gửi nhanh và giữ nét chữ rõ ràng.
             </p>
 
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-              <label className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-sky-600 text-white text-xs font-semibold cursor-pointer hover:from-sky-400 hover:to-sky-500 shadow-[0_6px_18px_-4px_rgba(2,132,199,0.45)] transition-all">
-                <FileUp className="w-4 h-4" />
-                Chọn tệp (PDF / DOCX / Ảnh)
+            <div className="mt-6 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
+              <label className="min-h-[48px] inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-2xl bg-sky-600 hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-[#051226] text-sm font-bold cursor-pointer shadow-[0_8px_20px_-6px_rgba(2,132,199,0.5)] transition-colors">
+                <FileUp className="w-5 h-5 shrink-0" />
+                <span>Chọn tài liệu từ thiết bị</span>
                 <input
                   type="file"
                   multiple
@@ -1441,9 +1402,9 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
                 />
               </label>
 
-              <label className="glass-control inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-[#16243E] dark:text-[#E6EFFC] text-xs font-semibold cursor-pointer">
-                <Camera className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                Chụp trang vở bằng Camera
+              <label className="min-h-[48px] inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-2xl bg-[#FFFFFF] dark:bg-[#0B1E3B] border-[1.5px] border-sky-300 dark:border-sky-400/45 text-[#0F1E3A] dark:text-[#EFF6FF] hover:border-sky-500 dark:hover:border-sky-300 text-sm font-bold cursor-pointer transition-colors">
+                <Camera className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span>Chụp bằng Camera</span>
                 <input
                   type="file"
                   accept="image/*"
@@ -1458,104 +1419,275 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
             </div>
           </div>
 
+          {/* Selected Pages Preview List (Reorder / Remove) */}
           {files.length > 0 && (
-            <div className="space-y-3">
-              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                Tài liệu đã chọn ({files.length} tệp)
-              </p>
-              <div className="space-y-2">
-                {files.map((file, idx) => (
-                  <div
-                    key={`${file.name}_${idx}`}
-                    className="glass-panel-subtle rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[#16243E] dark:text-[#E6EFFC] truncate">
-                        Trang {idx + 1}: {file.name}
-                      </p>
-                      <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                        {(file.size / 1024 / 1024).toFixed(2)} MB · {file.type || 'document'}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {files.length > 1 && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            onClick={() => moveFile(idx, -1)}
-                            className="glass-control p-1.5 rounded-lg text-slate-700 dark:text-slate-200 disabled:opacity-35 cursor-pointer"
-                            aria-label="Đưa lên trước"
-                          >
-                            <ArrowUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={idx === files.length - 1}
-                            onClick={() => moveFile(idx, 1)}
-                            className="glass-control p-1.5 rounded-lg text-slate-700 dark:text-slate-200 disabled:opacity-35 cursor-pointer"
-                            aria-label="Đưa xuống sau"
-                          >
-                            <ArrowDown className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => removeFile(idx)}
-                        className="p-1.5 rounded-lg border border-rose-200/80 dark:border-rose-800/70 bg-rose-50/70 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100/80 dark:hover:bg-rose-950/70 cursor-pointer"
-                        aria-label="Xóa tệp"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+            <div className="rounded-3xl bg-[#EAF4FF]/65 dark:bg-[#051226]/70 border-[1.5px] border-sky-200/90 dark:border-sky-400/35 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-bold text-[#0F1E3A] dark:text-[#EFF6FF]">
+                  Danh sách trang đã chọn ({selectedPageCount} / {maxPages} trang)
+                </p>
+                {!isDocFileSelected && files.length < maxPages && (
+                  <label className="inline-flex items-center gap-1.5 text-sm font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer">
+                    <FileUp className="w-4 h-4" />
+                    <span>Thêm trang ảnh</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files) validateAndSetFiles(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                )}
               </div>
 
-              <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={reviewOcrBeforeGrading}
-                    onChange={(e) => setReviewOcrBeforeGrading(e.target.checked)}
-                    className="h-4 w-4 accent-sky-600 rounded"
-                  />
-                  <span>Rà soát & chỉnh sửa văn bản OCR trước khi AI chấm điểm</span>
-                </label>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {files.map((file, idx) => {
+                  const thumb = previewUrls[idx];
+                  return (
+                    <div
+                      key={`${file.name}_${idx}`}
+                      className="rounded-2xl bg-[#FFFFFF] dark:bg-[#0B1E3B] border-[1.5px] border-sky-200/90 dark:border-sky-400/35 p-3 flex items-center gap-3.5"
+                    >
+                      <div className="w-14 h-16 rounded-xl overflow-hidden bg-[#EAF4FF] dark:bg-[#051226] border border-sky-200/90 dark:border-sky-400/30 flex items-center justify-center shrink-0">
+                        {thumb ? (
+                          <img
+                            src={thumb}
+                            alt={`Xem trước trang ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <FileText className="w-6 h-6 text-sky-600 dark:text-sky-400" />
+                        )}
+                      </div>
 
-                <WaterRippleButton
-                  size="lg"
-                  disabled={!aiEnabled}
-                  onClick={handleStartOneClickGrading}
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {reviewOcrBeforeGrading ? 'Trích xuất OCR & Rà soát' : 'Kiểm định & Chấm điểm ngay'}
-                </WaterRippleButton>
+                      <div className="min-w-0 flex-1">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#EAF4FF] dark:bg-[#051226] text-xs font-bold text-sky-700 dark:text-sky-300 mb-1">
+                          Trang {idx + 1}
+                        </span>
+                        <p className="text-sm font-semibold text-[#0F1E3A] dark:text-[#EFF6FF] truncate">
+                          {file.name}
+                        </p>
+                        <p className="text-sm text-[#475B78] dark:text-[#9BB6D9] font-mono">
+                          {(file.size / 1024 / 1024).toFixed(2)} MB
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {files.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => moveFile(idx, -1)}
+                              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl border-[1.5px] border-sky-200/90 dark:border-sky-400/35 bg-[#EAF4FF] dark:bg-[#051226] text-[#0F1E3A] dark:text-[#EFF6FF] disabled:opacity-35 cursor-pointer hover:border-sky-500"
+                              aria-label={`Đưa trang ${idx + 1} lên trước`}
+                              title="Đưa lên trước"
+                            >
+                              <ArrowUp className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === files.length - 1}
+                              onClick={() => moveFile(idx, 1)}
+                              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl border-[1.5px] border-sky-200/90 dark:border-sky-400/35 bg-[#EAF4FF] dark:bg-[#051226] text-[#0F1E3A] dark:text-[#EFF6FF] disabled:opacity-35 cursor-pointer hover:border-sky-500"
+                              aria-label={`Đưa trang ${idx + 1} xuống sau`}
+                              title="Đưa xuống sau"
+                            >
+                              <ArrowDown className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => removeFile(idx)}
+                          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl border-[1.5px] border-rose-200 dark:border-rose-500/45 bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/80 cursor-pointer"
+                          aria-label={`Xóa trang ${idx + 1}`}
+                          title="Xóa trang này"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
 
+          {/* Pill Selectors: Grade (10 / 11 / 12) & Subject */}
+          <div className="rounded-3xl bg-[#EAF4FF]/65 dark:bg-[#051226]/70 border-[1.5px] border-sky-200/90 dark:border-sky-400/35 p-4 sm:p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-[#0F1E3A] dark:text-[#EFF6FF]">
+                <BookOpenCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span>Phạm vi đối chiếu theo chuẩn SGK GDPT 2018</span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {hasManualScope && sgkPrefetchStatus === 'ready' && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-500/45 text-sm font-semibold text-emerald-800 dark:text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Đã nạp sẵn SGK Lớp {selectedGrade}</span>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={suggestingFromFileName}
+                  onClick={handleAutoSuggestFromFileName}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#FFFFFF] dark:bg-[#0B1E3B] border-[1.5px] border-sky-300 dark:border-sky-400/45 text-sm font-semibold text-sky-700 dark:text-sky-300 hover:border-sky-500 cursor-pointer disabled:opacity-70"
+                >
+                  {suggestingFromFileName ? (
+                    <CalmDots className="text-sky-600 dark:text-sky-400" />
+                  ) : (
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{suggestingFromFileName ? 'Đang gợi ý' : 'Tự động từ tên tệp'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Grade Pills (10 / 11 / 12) */}
+            <div className="space-y-2">
+              <p className="text-sm font-semibold text-[#3B5278] dark:text-[#B4CBE8]">Khối lớp</p>
+              <div className="flex flex-wrap gap-2.5" role="radiogroup" aria-label="Chọn khối lớp">
+                {GRADE_OPTIONS.map((grade) => {
+                  const active = selectedGrade === grade;
+                  return (
+                    <button
+                      key={grade}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={suggestingFromFileName}
+                      onClick={() => {
+                        suggestAbortRef.current?.abort();
+                        setSuggestingFromFileName(false);
+                        setSelectedGrade(grade);
+                        setGradeTouched(true);
+                        setAutoSuggestNote(null);
+                      }}
+                      className={`min-h-[44px] px-5 py-2 rounded-full text-sm font-bold border-[1.5px] transition-colors cursor-pointer disabled:opacity-60 ${
+                        active
+                          ? 'bg-sky-600 dark:bg-sky-500 border-sky-600 dark:border-sky-400 text-white dark:text-[#051226] shadow-xs'
+                          : 'bg-[#FFFFFF] dark:bg-[#0B1E3B] border-sky-200/90 dark:border-sky-400/35 text-[#0F1E3A] dark:text-[#EFF6FF] hover:border-sky-500'
+                      }`}
+                    >
+                      Lớp {grade}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Subject Pills */}
+            <div className="space-y-2">
+              <p className="text-sm font-semibold text-[#3B5278] dark:text-[#B4CBE8]">Môn học</p>
+              <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Chọn môn học">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedSubject === 'auto'}
+                  disabled={suggestingFromFileName}
+                  onClick={() => {
+                    suggestAbortRef.current?.abort();
+                    setSuggestingFromFileName(false);
+                    setSelectedSubject('auto');
+                    setAutoSuggestNote(null);
+                  }}
+                  className={`min-h-[42px] px-4 py-2 rounded-full text-sm font-semibold border-[1.5px] transition-colors cursor-pointer disabled:opacity-60 ${
+                    selectedSubject === 'auto'
+                      ? 'bg-sky-600 dark:bg-sky-500 border-sky-600 dark:border-sky-400 text-white dark:text-[#051226] shadow-xs'
+                      : 'bg-[#FFFFFF] dark:bg-[#0B1E3B] border-sky-200/90 dark:border-sky-400/35 text-[#0F1E3A] dark:text-[#EFF6FF] hover:border-sky-500'
+                  }`}
+                >
+                  Tự động nhận diện
+                </button>
+                {(Object.keys(SUBJECT_LABELS) as SubjectId[]).map((subj) => {
+                  const active = selectedSubject === subj;
+                  return (
+                    <button
+                      key={subj}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={suggestingFromFileName}
+                      onClick={() => {
+                        suggestAbortRef.current?.abort();
+                        setSuggestingFromFileName(false);
+                        setSelectedSubject(subj);
+                        setAutoSuggestNote(null);
+                      }}
+                      className={`min-h-[42px] px-4 py-2 rounded-full text-sm font-semibold border-[1.5px] transition-colors cursor-pointer disabled:opacity-60 ${
+                        active
+                          ? 'bg-sky-600 dark:bg-sky-500 border-sky-600 dark:border-sky-400 text-white dark:text-[#051226] shadow-xs'
+                          : 'bg-[#FFFFFF] dark:bg-[#0B1E3B] border-sky-200/90 dark:border-sky-400/35 text-[#0F1E3A] dark:text-[#EFF6FF] hover:border-sky-500'
+                      }`}
+                    >
+                      {SUBJECT_LABELS[subj]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {autoSuggestNote && (
+              <p className="text-sm font-medium text-sky-700 dark:text-sky-300 flex items-center gap-2 pt-0.5">
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>{autoSuggestNote}</span>
+              </p>
+            )}
+          </div>
+
+          {/* Action Footer */}
+          {files.length > 0 && (
+            <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-t border-sky-200/90 dark:border-sky-400/30">
+              <label className="inline-flex items-center gap-2.5 text-sm text-[#0F1E3A] dark:text-[#EFF6FF] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={reviewOcrBeforeGrading}
+                  onChange={(e) => setReviewOcrBeforeGrading(e.target.checked)}
+                  className="h-4 w-4 accent-sky-600 rounded"
+                />
+                <span>Duyệt & chỉnh sửa văn bản OCR trước khi đối chiếu SGK</span>
+              </label>
+
+              <WaterRippleButton
+                size="lg"
+                disabled={!aiEnabled}
+                onClick={handleStartOneClickGrading}
+              >
+                <CheckCircle2 className="w-5 h-5" />
+                {reviewOcrBeforeGrading
+                  ? 'Trích xuất OCR & rà soát'
+                  : 'Đối chiếu theo chuẩn SGK GDPT 2018'}
+              </WaterRippleButton>
+            </div>
+          )}
+
+          {/* Recent Jobs */}
           {recentJobs.length > 0 && (
-            <div className="pt-4 border-t border-sky-200/60 dark:border-slate-700/70">
-              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">
+            <div className="pt-4 border-t border-sky-200/90 dark:border-sky-400/30">
+              <p className="text-sm font-semibold text-[#3B5278] dark:text-[#B4CBE8] mb-2.5">
                 Tiến trình xử lý gần đây
               </p>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {recentJobs.map((job) => (
                   <div
                     key={job.jobId}
-                    className="glass-panel-subtle rounded-2xl p-3 text-[11px]"
+                    className="rounded-2xl bg-[#EAF4FF]/65 dark:bg-[#051226]/70 border-[1.5px] border-sky-200/90 dark:border-sky-400/30 p-3.5 text-sm"
                   >
-                    <p className="font-semibold text-[#16243E] dark:text-[#E6EFFC] truncate">
-                      {job.jobType === 'ocr_extract' ? 'Trích xuất OCR' : 'Kiểm định kiến thức'} ·{' '}
+                    <p className="font-semibold text-[#0F1E3A] dark:text-[#EFF6FF] truncate">
+                      {job.jobType === 'ocr_extract' ? 'Trích xuất OCR' : 'Đối chiếu SGK'} ·{' '}
                       {job.status === 'completed'
                         ? 'Hoàn tất'
                         : job.status === 'failed'
                         ? 'Lỗi'
                         : 'Đang xử lý'}
                     </p>
-                    <p className="text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    <p className="text-[#475B78] dark:text-[#9BB6D9] truncate mt-0.5">
                       {job.resultSummary || job.error || job.currentStage}
                     </p>
                   </div>
@@ -1566,7 +1698,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
         </GlassSurface>
       )}
 
-      {/* STEP 1.5: Optional / Low-Confidence OCR Review & Edit */}
+      {/* STEP 2: Optional / Low-Confidence OCR Review & Edit */}
       {step === 'review_ocr' && ocrDraft && (
         <div className="upload-step-panel">
           <OcrReviewPanel
@@ -1599,95 +1731,79 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
         </div>
       )}
 
-      {/* STEP 2: Automatic End-to-End OCR & Grading Progress (Compact Live Verification Console) */}
+      {/* STEP 3: Live OCR & GDPT 2018 Textbook Verification Progress */}
       {step === 'processing' && (
-        <div className="upload-step-panel">
-          <VerificationFiveStepBar
-            activeStep={currentFiveStepId}
-            customProgressPct={livePipelinePct}
-            indeterminate
-            statusSummaryText={
-              statusLabel || PIPELINE_STAGES[Math.max(0, activeStageIdx)]?.label
-            }
-          >
-            <div className="space-y-4">
-              {/* Compact Live Status Header: Active Stage, Page Progress & Elapsed Timer */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0D1628] border border-[#E6ECF5] dark:border-[#1E293B] px-4 py-3.5">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#1746A2] dark:text-[#93C5FD]">
-                      <CalmDots className="text-[#2563EB] dark:text-[#60A5FA]" />
-                      <span>
-                        Chặng {Math.max(1, activeStageIdx + 1)}/{PIPELINE_STAGES.length}
-                      </span>
-                    </span>
-                    {progressDetail && progressDetail.total > 0 && (
-                      <>
-                        <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-                        <span className="font-mono font-semibold text-[#2563EB] dark:text-[#60A5FA] tabular-nums">
-                          Mục {progressDetail.current}/{progressDetail.total}
-                        </span>
-                      </>
-                    )}
-                    {files[0] && (
-                      <>
-                        <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-                        <span className="text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
-                          {files[0].name}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  <h2 className="upload-status-label font-display text-sm sm:text-base font-bold text-[#172033] dark:text-[#E6EFFC] leading-snug">
-                    {statusLabel || PIPELINE_STAGES[Math.max(0, activeStageIdx)]?.label}
-                  </h2>
-                </div>
-
-                <div className="flex items-center gap-3 shrink-0 self-start sm:self-center">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#111B30] border border-[#E6ECF5] dark:border-[#1E293B] font-mono text-xs font-semibold text-[#172033] dark:text-[#E6EFFC] tabular-nums">
-                    <Clock className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
-                    <span>{elapsedSeconds}s</span>
+        <div className="upload-step-panel rounded-3xl bg-[#FFFFFF] dark:bg-[#0B1E3B] border-[1.5px] border-sky-200/90 dark:border-sky-400/35 p-5 sm:p-7 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-[#EAF4FF] dark:bg-[#051226] border-[1.5px] border-sky-200/90 dark:border-sky-400/35 px-4 py-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="inline-flex items-center gap-2 font-bold text-sky-700 dark:text-sky-300">
+                  <CalmDots className="text-sky-600 dark:text-sky-400" />
+                  <span>
+                    Bước {Math.max(1, activeStageIdx + 1)}/{PIPELINE_STAGES.length}
                   </span>
-                </div>
+                </span>
+                {progressDetail && progressDetail.total > 0 && (
+                  <span className="font-mono font-semibold text-sky-700 dark:text-sky-300 tabular-nums">
+                    ({progressDetail.current}/{progressDetail.total})
+                  </span>
+                )}
+                {files[0] && (
+                  <span className="text-[#475B78] dark:text-[#9BB6D9] truncate max-w-[260px]">
+                    {files[0].name}
+                  </span>
+                )}
               </div>
-
-              {/* Compact Horizontal 5-Stage Pipeline Strip */}
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                {PIPELINE_STAGES.map((st, idx) => {
-                  const isDone = idx < activeStageIdx;
-                  const isCurrent = idx === activeStageIdx;
-                  return (
-                    <div
-                      key={st.id}
-                      className={`flex items-center justify-between sm:justify-start gap-2 rounded-xl px-3 py-2 text-xs border transition-colors ${
-                        isCurrent
-                          ? 'bg-[#EAF2FF] dark:bg-[#2563EB]/20 border-[#BFDBFE] dark:border-[#3B82F6]/45 text-[#1746A2] dark:text-[#93C5FD] font-semibold'
-                          : isDone
-                          ? 'bg-emerald-50/75 dark:bg-emerald-950/35 border-emerald-200/80 dark:border-emerald-800/60 text-[#059669] dark:text-emerald-300'
-                          : 'bg-white dark:bg-[#111B30] border-[#E6ECF5] dark:border-[#1E293B] text-[#525E75] dark:text-[#94A3B8]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono text-[11px] font-bold shrink-0 tabular-nums">
-                          {isDone ? '✓' : isCurrent ? '●' : `${idx + 1}.`}
-                        </span>
-                        <span className="truncate">{st.label}</span>
-                      </div>
-                      {isCurrent && progressDetail && progressDetail.total > 1 && (
-                        <span className="font-mono text-[11px] shrink-0 text-[#2563EB] dark:text-[#60A5FA] tabular-nums sm:hidden">
-                          {progressDetail.current}/{progressDetail.total}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              <p className="text-[11px] text-center text-[#525E75] dark:text-[#94A3B8]">
-                Giữ tab trình duyệt mở — hệ thống sẽ tự chuyển sang màn hình đối chiếu & sửa lỗi ngay khi hoàn tất.
-              </p>
+              <h2 className="upload-status-label font-display text-base sm:text-lg font-bold text-[#0F1E3A] dark:text-[#EFF6FF] leading-snug">
+                {statusLabel || PIPELINE_STAGES[Math.max(0, activeStageIdx)]?.label}
+              </h2>
             </div>
-          </VerificationFiveStepBar>
+
+            <div className="flex items-center gap-3 shrink-0 self-start sm:self-center">
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FFFFFF] dark:bg-[#0B1E3B] border-[1.5px] border-sky-200/90 dark:border-sky-400/35 font-mono text-sm font-bold text-[#0F1E3A] dark:text-[#EFF6FF] tabular-nums">
+                <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                <span>{elapsedSeconds}s</span>
+              </span>
+            </div>
+          </div>
+
+          <div ref={progressFillRef} className="space-y-2">
+            <div className="h-2 w-full rounded-full bg-[#EAF4FF] dark:bg-[#051226] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-sky-600 dark:bg-sky-400 transition-all duration-300 ease-out"
+                style={{ width: `${Math.max(8, Math.min(100, livePipelinePct))}%` }}
+              />
+            </div>
+            <CalmProgressBar label={statusLabel || 'Đang kiểm định tài liệu'} />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {PIPELINE_STAGES.map((st, idx) => {
+              const isDone = idx < activeStageIdx;
+              const isCurrent = idx === activeStageIdx;
+              return (
+                <div
+                  key={st.id}
+                  className={`flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 text-sm border-[1.5px] transition-colors ${
+                    isCurrent
+                      ? 'bg-[#EAF4FF] dark:bg-[#051226] border-sky-500 dark:border-sky-400 text-[#0F1E3A] dark:text-[#EFF6FF] font-semibold'
+                      : isDone
+                      ? 'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-300/90 dark:border-emerald-500/45 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-[#FFFFFF] dark:bg-[#0B1E3B] border-sky-200/70 dark:border-sky-400/25 text-[#475B78] dark:text-[#9BB6D9]'
+                  }`}
+                >
+                  <span className="font-mono text-sm font-bold shrink-0 tabular-nums">
+                    {isDone ? '✓' : isCurrent ? '●' : `${idx + 1}.`}
+                  </span>
+                  <span className="truncate">{st.label}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          <p className="text-sm text-center text-[#475B78] dark:text-[#B4CBE8]">
+            Giữ tab trình duyệt mở — phiếu kết quả đối chiếu theo chuẩn SGK GDPT 2018 sẽ hiển thị ngay khi hoàn tất.
+          </p>
         </div>
       )}
     </div>

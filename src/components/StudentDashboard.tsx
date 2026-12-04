@@ -356,7 +356,57 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   ];
 
   return (
-    <div className={`space-y-6 ${INK}`}>
+    <div className={`relative isolate space-y-6 ${INK}`}>
+      {/* Aurora radial-gradient glows behind Hero Banner & Bento gap */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -inset-x-6 -top-8 bottom-0 -z-10 overflow-hidden"
+      >
+        <div
+          className="hidden dark:block absolute -left-20 -top-10 h-[360px] w-[540px] rounded-full blur-3xl"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(2,132,199,0.20) 0%, rgba(2,132,199,0.06) 52%, transparent 74%)',
+          }}
+        />
+        <div
+          className="hidden dark:block absolute right-[-6%] top-[150px] h-[340px] w-[520px] rounded-full blur-3xl"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(13,148,136,0.18) 0%, rgba(2,132,199,0.08) 50%, transparent 74%)',
+          }}
+        />
+        <div
+          className="hidden dark:block absolute left-[24%] top-[230px] h-[280px] w-[560px] rounded-full blur-3xl"
+          style={{
+            background:
+              'radial-gradient(ellipse, rgba(2,132,199,0.16) 0%, rgba(13,148,136,0.12) 48%, transparent 74%)',
+          }}
+        />
+
+        <div
+          className="dark:hidden absolute -left-20 -top-10 h-[360px] w-[540px] rounded-full blur-3xl"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(56,189,248,0.24) 0%, rgba(14,165,233,0.08) 52%, transparent 74%)',
+          }}
+        />
+        <div
+          className="dark:hidden absolute right-[-6%] top-[150px] h-[340px] w-[520px] rounded-full blur-3xl"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(45,212,191,0.20) 0%, rgba(56,189,248,0.08) 50%, transparent 74%)',
+          }}
+        />
+        <div
+          className="dark:hidden absolute left-[24%] top-[230px] h-[280px] w-[560px] rounded-full blur-3xl"
+          style={{
+            background:
+              'radial-gradient(ellipse, rgba(125,211,252,0.24) 0%, rgba(94,234,212,0.14) 48%, transparent 74%)',
+          }}
+        />
+      </div>
+
       {/* Hero Banner — Static 3D Robot background image with soft side gradients */}
       <section
         aria-labelledby="dash-greeting"
@@ -433,7 +483,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 type="button"
                 onClick={openProfileEditor}
                 aria-expanded={editingProfile}
-                className={`inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl text-xs font-semibold text-[#1E3A5F] bg-white/75 hover:bg-white dark:text-sky-100 dark:bg-white/10 dark:hover:bg-white/15 cursor-pointer whitespace-nowrap transition-colors ${FOCUS}`}
+                className={`inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl text-sm font-semibold text-[#1E3A5F] bg-white/75 hover:bg-white dark:text-sky-100 dark:bg-white/10 dark:hover:bg-white/15 cursor-pointer whitespace-nowrap transition-colors ${FOCUS}`}
               >
                 <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
                 Hồ sơ học tập
@@ -588,7 +638,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           />
         </div>
 
-        <h2 id="dash-space" className={`font-display text-lg font-bold flex items-center gap-2 ${INK}`}>
+        <h2 id="dash-space" className={`font-display text-lg sm:text-xl font-extrabold flex items-center gap-2 ${INK}`}>
           <span
             aria-hidden="true"
             className="inline-block w-1.5 h-5 rounded-full bg-gradient-to-b from-[#0EA5E9] to-[#0D9488] dark:from-cyan-300 dark:to-teal-300"
@@ -630,9 +680,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               <div className="relative z-10">
                 <p className="font-display text-3xl font-extrabold tabular-nums leading-none">
                   {completed.length}
-                  <span className={`ml-1.5 text-xs font-semibold ${MUTED}`}>hoàn tất</span>
+                  <span className={`ml-1.5 text-sm font-semibold ${MUTED}`}>hoàn tất</span>
                 </p>
-                <p className={`text-xs mt-1 tabular-nums ${MUTED}`}>
+                <p className={`text-sm mt-1 tabular-nums ${MUTED}`}>
                   {avgAccuracy === null
                     ? 'Tài liệu đã kiểm định'
                     : `Điểm chính xác TB ${avgAccuracy}%`}
@@ -641,7 +691,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
               <div className="relative z-10 space-y-1.5">
                 <AreaWaveSparkline values={sparkValues} />
-                <span className="inline-flex items-center gap-1.5 font-display text-base font-bold text-[#0284C7] dark:text-cyan-300">
+                <span className="inline-flex items-center gap-1.5 font-display text-base sm:text-[17px] font-bold text-[#0284C7] dark:text-cyan-300">
                   Tài liệu kiểm định
                   <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </span>
@@ -669,14 +719,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <span className="size-9 rounded-xl bg-white/90 border border-teal-200/80 dark:bg-teal-400/20 dark:border-teal-400/30 flex items-center justify-center shrink-0">
                   <ClipboardCheck className="w-4.5 h-4.5 text-[#0D9488] dark:text-teal-300" aria-hidden="true" />
                 </span>
-                <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-teal-600 text-white shadow-sm">
+                <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-teal-600 text-white shadow-sm">
                   GDPT 2018 &gt;
                 </span>
               </div>
 
               <div className="relative z-10">
                 <p className="text-sm font-bold leading-[1.4]">ABCD · Đúng/Sai · Trả lời ngắn</p>
-                <p className={`text-xs mt-0.5 ${MUTED}`}>Đề chuẩn Bộ GD&amp;ĐT</p>
+                <p className={`text-sm mt-0.5 ${MUTED}`}>Đề chuẩn Bộ GD&amp;ĐT</p>
                 <div
                   className="mt-2.5 h-2 w-full rounded-full bg-teal-950/10 dark:bg-white/10 shadow-[0_0_12px_rgba(20,184,166,0.45)]"
                   aria-hidden="true"
@@ -685,7 +735,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </div>
               </div>
 
-              <span className="relative z-10 inline-flex items-center gap-1.5 font-display text-base font-bold text-[#0F766E] dark:text-teal-300">
+              <span className="relative z-10 inline-flex items-center gap-1.5 font-display text-base sm:text-[17px] font-bold text-[#0F766E] dark:text-teal-300">
                 Trung tâm Đề kiểm tra
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </span>
@@ -710,13 +760,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     <Repeat className="w-4.5 h-4.5 text-[#D97706] dark:text-amber-300" aria-hidden="true" />
                   )}
                 </span>
-                <span className="px-2.5 py-1 rounded-full text-[10px] font-bold tabular-nums bg-white/90 text-[#B45309] border border-amber-300/80 dark:bg-amber-300/20 dark:text-amber-200 dark:border-amber-300/35">
+                <span className="px-2.5 py-1 rounded-full text-xs font-bold tabular-nums bg-white/90 text-[#B45309] border border-amber-300/80 dark:bg-amber-300/20 dark:text-amber-200 dark:border-amber-300/35">
                   1-3-7d
                 </span>
               </div>
 
               <div className="relative z-10">
-                <p className={`text-[11px] font-semibold ${MUTED}`}>Sổ tay Lỗi sai · SM-2</p>
+                <p className={`text-sm font-semibold ${MUTED}`}>Sổ tay Lỗi sai · SM-2</p>
                 <p
                   className={`mt-1 font-display text-3xl font-extrabold tabular-nums leading-none ${
                     dueTodayCount === 0
@@ -727,12 +777,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   {dueTodayCount}
                   <span className={`text-sm font-semibold ${MUTED}`}> / {practiceItems.length}</span>
                 </p>
-                <p className={`text-xs mt-1 ${MUTED}`}>
+                <p className={`text-sm mt-1 ${MUTED}`}>
                   {dueTodayCount === 0 ? 'Đã ôn xong hôm nay' : 'câu đến hạn ôn'} · {practiceItems.length} câu lưu
                 </p>
               </div>
 
-              <span className="relative z-10 inline-flex items-center gap-1.5 font-display text-base font-bold text-[#B45309] dark:text-amber-300">
+              <span className="relative z-10 inline-flex items-center gap-1.5 font-display text-base sm:text-[17px] font-bold text-[#B45309] dark:text-amber-300">
                 Ngân hàng ôn tập
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </span>
@@ -754,14 +804,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     <span className="inline-flex size-8 rounded-xl bg-white/20 items-center justify-center">
                       <CloudUpload className="w-4.5 h-4.5 text-white" aria-hidden="true" />
                     </span>
-                    <p className="font-display text-base font-bold leading-snug">
+                    <p className="font-display text-base sm:text-[17px] font-bold leading-snug">
                       Tải tài liệu mới
                     </p>
-                    <p className="text-[11.5px] leading-[1.45] text-sky-50/95">
+                    <p className="text-sm leading-[1.45] text-sky-50/95">
                       OCR tự động &amp; đối chiếu từng phần theo sách giáo khoa chuẩn.
                     </p>
                   </div>
-                  <span className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#0369A1] text-xs font-bold shadow-sm">
+                  <span className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#0369A1] text-sm font-bold shadow-sm">
                     Tải tài liệu ngay
                     <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </span>
@@ -777,14 +827,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <section aria-labelledby="dash-recent" className={`${CARD} lg:col-span-7 p-5 sm:p-6`}>
           <div className="flex items-center justify-between gap-3 mb-3">
-            <h2 id="dash-recent" className={`font-display text-lg font-bold ${INK}`}>
+            <h2 id="dash-recent" className={`font-display text-lg sm:text-xl font-extrabold ${INK}`}>
               Phân tích gần đây
             </h2>
             {analyses.length > 0 && (
               <button
                 type="button"
                 onClick={() => onNavigate('history')}
-                className={`inline-flex items-center gap-1 text-xs font-semibold text-[#0369A1] dark:text-cyan-300 hover:underline cursor-pointer rounded ${FOCUS}`}
+                className={`inline-flex items-center gap-1 text-sm font-semibold text-[#0369A1] dark:text-cyan-300 hover:underline cursor-pointer rounded ${FOCUS}`}
               >
                 Xem toàn bộ lịch sử
                 <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -836,7 +886,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               </span>
               <div className="relative z-10 flex-1 min-w-0">
                 <p className="text-sm font-semibold">Chưa có tài liệu nào được kiểm định</p>
-                <p className={`text-xs mt-1 leading-[1.6] ${MUTED}`}>
+                <p className={`text-sm mt-1 leading-[1.6] ${MUTED}`}>
                   Tải tài liệu tự học đầu tiên để nhận kết quả đối chiếu với sách giáo khoa.
                 </p>
               </div>
@@ -862,7 +912,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     >
                       <div className="min-w-0">
                         <p className={`text-sm font-semibold truncate ${INK}`}>{item.documentTitle}</p>
-                        <p className={`text-xs mt-0.5 tabular-nums ${MUTED}`}>
+                        <p className={`text-sm mt-0.5 tabular-nums ${MUTED}`}>
                           {SUBJECT_LABELS[item.subject]} ·{' '}
                           {new Date(item.createdAt).toLocaleDateString('vi-VN')}
                         </p>
@@ -892,14 +942,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           className={`${CARD} lg:col-span-5 p-5 sm:p-6 flex flex-col justify-between gap-3.5`}
         >
           <div className="flex items-center justify-between gap-2">
-            <h2 id="dash-shortcuts" className={`font-display text-lg font-bold flex items-center gap-2 ${INK}`}>
+            <h2 id="dash-shortcuts" className={`font-display text-lg sm:text-xl font-extrabold flex items-center gap-2 ${INK}`}>
               <Sparkles className="w-4 h-4 text-[#D97706] dark:text-amber-300" aria-hidden="true" />
               Lối tắt &amp; Xếp hạng
             </h2>
             <button
               type="button"
               onClick={() => onNavigate('leaderboard')}
-              className={`inline-flex items-center gap-1 text-xs font-semibold text-[#0284C7] dark:text-cyan-300 hover:underline cursor-pointer rounded ${FOCUS}`}
+              className={`inline-flex items-center gap-1 text-sm font-semibold text-[#0284C7] dark:text-cyan-300 hover:underline cursor-pointer rounded ${FOCUS}`}
             >
               Đua Top
               <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -920,7 +970,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   <span className={`block text-sm font-semibold truncate ${INK}`}>
                     Đua Top Khối &amp; Trường
                   </span>
-                  <span className={`block text-xs mt-0.5 truncate ${MUTED}`}>
+                  <span className={`block text-sm mt-0.5 truncate ${MUTED}`}>
                     Khối {studentGrade} · Xếp hạng trường
                   </span>
                 </span>
@@ -942,7 +992,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   <span className={`block text-sm font-semibold truncate ${INK}`}>
                     Thống kê kiến thức đã học
                   </span>
-                  <span className={`block text-xs mt-0.5 truncate ${MUTED}`}>
+                  <span className={`block text-sm mt-0.5 truncate ${MUTED}`}>
                     Bản đồ chương học &amp; tiến bộ
                   </span>
                 </span>

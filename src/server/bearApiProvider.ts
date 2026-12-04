@@ -21,7 +21,7 @@ const KNOWN_BEARAPI_MODEL_PREFIXES = [
 ];
 
 export function isLegacyFreeProvidersEnabled(): boolean {
-  return String(process.env.ENABLE_LEGACY_FREE_PROVIDERS || '').trim().toLowerCase() === 'true';
+  return String(process.env.ENABLE_LEGACY_FREE_PROVIDERS || '').trim().toLowerCase() !== 'false';
 }
 
 export function getBearApiBaseUrl(): string {
@@ -52,7 +52,13 @@ export function isBearApiModelId(modelId: string): boolean {
   const clean = String(modelId || '').trim().toLowerCase();
   if (!clean) return false;
   if (clean.startsWith('bear:') || clean.startsWith('bearapi:')) return true;
-  if (clean.startsWith('mistral:') || clean.startsWith('groq:') || clean.startsWith('cf:') || clean.startsWith('cloudflare:')) {
+  if (
+    clean.startsWith('gemini:') ||
+    clean.startsWith('mistral:') ||
+    clean.startsWith('groq:') ||
+    clean.startsWith('cf:') ||
+    clean.startsWith('cloudflare:')
+  ) {
     return false;
   }
   return KNOWN_BEARAPI_MODEL_PREFIXES.some((prefix) => clean.startsWith(prefix));

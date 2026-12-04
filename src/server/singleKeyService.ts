@@ -1642,6 +1642,9 @@ export function getColdStartEnvTemplate(): string {
 
 export function detectProviderFromModelId(modelId: string): AiProviderId {
   const lower = (modelId || '').trim().toLowerCase();
+  if (lower.startsWith('gemini:')) {
+    return 'gemini';
+  }
   if (
     lower.startsWith('bear:') ||
     lower.startsWith('bearapi:') ||
@@ -1664,6 +1667,7 @@ export interface ColdStartReadinessInput {
   activeModel: string;
   runtimePlatform: 'vercel' | 'render' | 'standard';
   encryptionSecretConfigured: boolean;
+  geminiEnvConfigured?: boolean;
   bearapiEnvConfigured?: boolean;
   mistralEnvConfigured: boolean;
   mistralAdminOverrideActive: boolean;
@@ -1677,11 +1681,22 @@ export function buildColdStartReadinessReport(
   input: ColdStartReadinessInput
 ): ColdStartReadinessReport {
   const activeProvider = detectProviderFromModelId(input.activeModel);
+  const geminiEnv = Boolean(input.geminiEnvConfigured);
   const bearapiEnv = Boolean(input.bearapiEnvConfigured);
+
+  const gemini: ColdStartProviderReadiness = {
+    provider: 'gemini',
+    label: 'Google Gemini (Chính hãng)',
+    envVarNames: ['GEMINI_API_KEY'],
+    envConfigured: geminiEnv,
+    adminOverrideActive: false,
+    configuredNow: geminiEnv,
+    survivesColdStartWhenAdminOffline: geminiEnv,
+  };
 
   const bearapi: ColdStartProviderReadiness = {
     provider: 'bearapi',
-    label: 'BearAPI (Ưu tiên #1)',
+    label: 'BearAPI (Tùy chọn)',
     envVarNames: ['BEARAPI_API_KEY'],
     envConfigured: bearapiEnv,
     adminOverrideActive: false,
@@ -1719,11 +1734,16 @@ export function buildColdStartReadinessReport(
     survivesColdStartWhenAdminOffline: input.cloudflareEnvConfigured,
   };
 
-  const providers = { bearapi, mistral, groq, cloudflare };
+  const providers = { gemini, bearapi, mistral, groq, cloudflare };
   const activeProviderInfo = providers[activeProvider];
-  const activeModelCoveredByEnv = activeProviderInfo.envConfigured || bearapi.envConfigured;
+  const activeModelCoveredByEnv =
+    activeProviderInfo.envConfigured || gemini.envConfigured || bearapi.envConfigured;
   const anyProviderCoveredByEnv =
-    bearapi.envConfigured || mistral.envConfigured || groq.envConfigured || cloudflare.envConfigured;
+    gemini.envConfigured ||
+    bearapi.envConfigured ||
+    mistral.envConfigured ||
+    groq.envConfigured ||
+    cloudflare.envConfigured;
 
   const warnings: string[] = [];
 

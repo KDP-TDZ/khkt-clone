@@ -750,7 +750,7 @@ export const AuthenticatedShell: React.FC = () => {
         onSelectAnalysis={(analysisId) => handleNavigate('history', analysisId)}
       />
 
-      <main id="main-content" tabIndex={-1} className="relative z-0 focus:outline-none flex-1 min-w-0 w-full mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-24 md:pb-12">
+      <main id="main-content" tabIndex={-1} className="relative z-0 focus:outline-none flex-1 min-w-0 w-full mx-auto max-w-[1560px] px-4 sm:px-6 pt-6 sm:pt-8 pb-24 md:pb-12">
         {renderActiveWorkspaceView()}
       </main>
       </div>
