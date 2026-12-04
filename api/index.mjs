@@ -4047,7 +4047,8 @@ ${params.jsonSchemaHint}` : params.prompt;
     model: rawModel,
     messages,
     temperature: params.temperature ?? 0,
-    max_tokens: params.maxOutputTokens ?? 4096
+    max_tokens: Math.max(params.maxOutputTokens || params.maxTokens || 8192, 12288),
+    reasoning_effort: "low"
   };
   if (params.jsonMode) {
     baseBody.response_format = { type: "json_object" };
@@ -4062,9 +4063,16 @@ ${params.jsonSchemaHint}` : params.prompt;
     signal: params.signal
   });
   let res = await doFetch(baseBody);
-  if (res.status === 400 && baseBody.response_format) {
+  if (res.status === 400 && (baseBody.response_format || baseBody.reasoning_effort)) {
+    const firstErr = await res.text();
+    const lowerErr = firstErr.toLowerCase();
     const fallbackBody = { ...baseBody };
-    delete fallbackBody.response_format;
+    if (lowerErr.includes("reasoning")) {
+      delete fallbackBody.reasoning_effort;
+    }
+    if (lowerErr.includes("response_format") || lowerErr.includes("json_object") || !lowerErr.includes("reasoning")) {
+      delete fallbackBody.response_format;
+    }
     res = await doFetch(fallbackBody);
   }
   const rawText = await res.text();
@@ -4129,6 +4137,9 @@ ${params.jsonSchemaHint}` : params.prompt;
     };
   }
   const firstChoice = data?.choices?.[0];
+  if (firstChoice?.finish_reason === "length") {
+    console.warn("[GeminiProvider] Truncated response", rawModel);
+  }
   const rawContent = extractTextFromContentField(firstChoice?.message?.content) || (typeof firstChoice?.text === "string" ? firstChoice.text : "");
   const cleanedContent = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   if (!cleanedContent) {

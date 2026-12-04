@@ -19,6 +19,7 @@ export interface GeminiCallParams {
   systemInstruction?: string;
   temperature?: number;
   maxOutputTokens?: number;
+  maxTokens?: number;
   jsonMode?: boolean;
   jsonSchemaHint?: string;
   strictModelLock?: boolean;
@@ -154,7 +155,8 @@ export async function executeGeminiChatCompletion(
     model: rawModel,
     messages,
     temperature: params.temperature ?? 0,
-    max_tokens: params.maxOutputTokens ?? 4096,
+    max_tokens: Math.max(params.maxOutputTokens || params.maxTokens || 8192, 12288),
+    reasoning_effort: 'low',
   };
 
   if (params.jsonMode) {
@@ -174,10 +176,17 @@ export async function executeGeminiChatCompletion(
 
   let res = await doFetch(baseBody);
 
-  // Retry once without response_format if Google OpenAI-compatible endpoint rejects it on HTTP 400
-  if (res.status === 400 && baseBody.response_format) {
+  // Retry once without optional fields if Google OpenAI-compatible endpoint rejects them on HTTP 400
+  if (res.status === 400 && (baseBody.response_format || baseBody.reasoning_effort)) {
+    const firstErr = await res.text();
+    const lowerErr = firstErr.toLowerCase();
     const fallbackBody = { ...baseBody };
-    delete fallbackBody.response_format;
+    if (lowerErr.includes('reasoning')) {
+      delete fallbackBody.reasoning_effort;
+    }
+    if (lowerErr.includes('response_format') || lowerErr.includes('json_object') || !lowerErr.includes('reasoning')) {
+      delete fallbackBody.response_format;
+    }
     res = await doFetch(fallbackBody);
   }
 
@@ -239,7 +248,11 @@ export async function executeGeminiChatCompletion(
   let data: {
     model?: string;
     system_fingerprint?: string;
-    choices?: Array<{ message?: { content?: unknown }; text?: string }>;
+    choices?: Array<{
+      message?: { content?: unknown };
+      text?: string;
+      finish_reason?: string | null;
+    }>;
     usage?: {
       prompt_tokens?: number;
       completion_tokens?: number;
@@ -258,6 +271,9 @@ export async function executeGeminiChatCompletion(
   }
 
   const firstChoice = data?.choices?.[0];
+  if (firstChoice?.finish_reason === 'length') {
+    console.warn('[GeminiProvider] Truncated response', rawModel);
+  }
   const rawContent =
     extractTextFromContentField(firstChoice?.message?.content) ||
     (typeof firstChoice?.text === 'string' ? firstChoice.text : '');
