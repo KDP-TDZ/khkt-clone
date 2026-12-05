@@ -1074,8 +1074,8 @@ function sanitizeExamForFirestore(
   });
 }
 
-const EXAM_LIST_CACHE_TTL_MS = 10 * 60 * 1000;
-const EXAM_LIST_SESSION_TTL_MS = 5 * 60 * 1000;
+const EXAM_LIST_CACHE_TTL_MS = 30 * 60 * 1000;
+const EXAM_LIST_SESSION_TTL_MS = 30 * 60 * 1000;
 const EXAM_LIST_SESSION_PREFIX = 'studycheck_exam_list_v1_';
 const examListCache = new Map<
   string,
@@ -1140,7 +1140,7 @@ export async function listExams(
     );
 
   try {
-    const PAGE_SIZE = 60;
+    const PAGE_SIZE = 200;
     const allDocs: import('../core/types').ExamDocument[] = [];
     let cursor: QueryDocumentSnapshot | null = null;
     let usedDirectFallback = false;
@@ -1169,8 +1169,8 @@ export async function listExams(
       } catch (pageErr) {
         if (pageIdx === 0) {
           const fallbackQuery = onlyPublished
-            ? query(collection(db, 'exams'), where('published', '==', true), limit(180))
-            : query(collection(db, 'exams'), limit(180));
+            ? query(collection(db, 'exams'), where('published', '==', true), limit(600))
+            : query(collection(db, 'exams'), limit(600));
           const fallbackSnap = await getDocs(fallbackQuery);
           for (const d of fallbackSnap.docs) {
             allDocs.push(d.data() as import('../core/types').ExamDocument);

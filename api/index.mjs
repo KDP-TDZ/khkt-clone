@@ -9920,7 +9920,7 @@ var DocumentExtractionService = class {
       return await runners[params.order[0]].run();
     };
     const geminiActive = isGeminiConfigured() && !isProviderCoolingDown("gemini");
-    const OCR_IMAGE_CONCURRENCY = geminiActive || bearApiActive ? 4 : 2;
+    const OCR_IMAGE_CONCURRENCY = 4;
     const pass1Results = [];
     for (let waveStart = 0; waveStart < files.length; waveStart += OCR_IMAGE_CONCURRENCY) {
       const waveFiles = files.slice(waveStart, waveStart + OCR_IMAGE_CONCURRENCY);
@@ -10451,6 +10451,7 @@ ${readOnlyContext}
     const maxGradeOutputTokens = formattedStudentBlocks.length <= 2800 && fixedRubric.criteria.length <= 10 ? 3072 : 4096;
     let primaryRoutedResult;
     let rawEval;
+    let anyGradeUsedFallback = false;
     const gradeModelsUsed = [];
     const gradeProvidersUsed = [];
     if (gradingClusters.length >= 2 && !forceSinglePass) {
@@ -10524,6 +10525,7 @@ ${h.chunk.content}`
           if (outcome.status === "fulfilled") {
             const { res } = outcome.value;
             if (!primaryRoutedResult) primaryRoutedResult = res;
+            if (res.usedFallback) anyGradeUsedFallback = true;
             gradeModelsUsed.push(res.actualModel);
             gradeProvidersUsed.push(detectProviderIdFromModel(res.actualModel));
             const fencedClaims = filterClaimsToAssignedCluster(
@@ -10588,6 +10590,7 @@ ${h.chunk.content}`
                   overallTimeoutMs: followUpOverallTimeout
                 });
                 if (!primaryRoutedResult) primaryRoutedResult = jobRes;
+                if (jobRes.usedFallback) anyGradeUsedFallback = true;
                 gradeModelsUsed.push(jobRes.actualModel);
                 gradeProvidersUsed.push(detectProviderIdFromModel(jobRes.actualModel));
                 const jobFencedClaims = filterClaimsToAssignedCluster(
@@ -10638,6 +10641,7 @@ ${h.chunk.content}`
         overallTimeoutMs: Math.min(21e4, Math.max(45e3, remainingBudgetMs(8e3)))
       });
       primaryRoutedResult = singleGradeRes;
+      if (singleGradeRes.usedFallback) anyGradeUsedFallback = true;
       rawEval = singleGradeRes.data.data;
       gradeModelsUsed.push(singleGradeRes.actualModel);
       gradeProvidersUsed.push(detectProviderIdFromModel(singleGradeRes.actualModel));
@@ -10891,7 +10895,10 @@ ${textbookSlice.slice(0, 1500)}` : ""
     const uncertainClaimCount = initialClaims.filter(
       (c) => c.evaluationStatus === "UNVERIFIED" || c.evaluationStatus === "AMBIGUOUS"
     ).length;
-    if (indexedAllClaims.length > 0 && shouldRunVerifier) {
+    const primaryUsedFallback = anyGradeUsedFallback || Boolean(primaryRoutedResult.usedFallback);
+    const primarySucceededWithGemini = !primaryUsedFallback && initialClaims.length > 0 && gradeModelsUsed.length > 0 && gradeModelsUsed.every((m) => isGeminiModelId(m));
+    const shouldExecuteVerifySlice = process.env.BEARAPI_VERIFY_MODE !== "off" && !primarySucceededWithGemini && (primaryUsedFallback || initialClaims.length === 0);
+    if (shouldExecuteVerifySlice && indexedAllClaims.length > 0) {
       const slot1Provider = gradeProvidersUsed[0] || "groq";
       const v1 = await runVerifySlice({
         indexedClaims: indexedAllClaims,
@@ -10904,6 +10911,8 @@ ${textbookSlice.slice(0, 1500)}` : ""
         if (v1.modelUsed) verifyModelsUsed.push(v1.modelUsed);
         collectedAdjustments.push(...v1.adjustments);
       }
+    } else if (primarySucceededWithGemini) {
+      verifyExecutedApiCount = 0;
     }
     const reconciliation = validateAndApplyVerifierAdjustments(
       initialClaims,

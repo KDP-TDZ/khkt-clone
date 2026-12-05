@@ -1086,7 +1086,7 @@ export class DocumentExtractionService {
 
     const geminiActive = isGeminiConfigured() && !isProviderCoolingDown('gemini');
     // Official trio priority: Gemini -> Mistral -> Groq (BearAPI optional only if configured)
-    const OCR_IMAGE_CONCURRENCY = geminiActive || bearApiActive ? 4 : 2;
+    const OCR_IMAGE_CONCURRENCY = 4;
     const pass1Results: Array<{
       file: { buffer: Buffer; mimeType: string; originalName: string };
       base64: string;
@@ -1947,6 +1947,7 @@ export class KnowledgeAnalysisService {
     //   blockId scope fence and parallel targeted compensation retry within the hard wall-clock budget.
     let primaryRoutedResult!: RoutedAiTaskResult<ProviderJsonResult<RawKnowledgeEvalResult>>;
     let rawEval: RawKnowledgeEvalResult;
+    let anyGradeUsedFallback = false;
     const gradeModelsUsed: string[] = [];
     const gradeProvidersUsed: AiProviderId[] = [];
 
@@ -2068,6 +2069,7 @@ export class KnowledgeAnalysisService {
           if (outcome.status === 'fulfilled') {
             const { res } = outcome.value;
             if (!primaryRoutedResult) primaryRoutedResult = res;
+            if (res.usedFallback) anyGradeUsedFallback = true;
             gradeModelsUsed.push(res.actualModel);
             gradeProvidersUsed.push(detectProviderIdFromModel(res.actualModel));
 
@@ -2139,6 +2141,7 @@ export class KnowledgeAnalysisService {
                   overallTimeoutMs: followUpOverallTimeout,
                 });
                 if (!primaryRoutedResult) primaryRoutedResult = jobRes;
+                if (jobRes.usedFallback) anyGradeUsedFallback = true;
                 gradeModelsUsed.push(jobRes.actualModel);
                 gradeProvidersUsed.push(detectProviderIdFromModel(jobRes.actualModel));
                 const jobFencedClaims = filterClaimsToAssignedCluster(
@@ -2197,6 +2200,7 @@ export class KnowledgeAnalysisService {
         overallTimeoutMs: Math.min(210_000, Math.max(45_000, remainingBudgetMs(8_000))),
       });
       primaryRoutedResult = singleGradeRes;
+      if (singleGradeRes.usedFallback) anyGradeUsedFallback = true;
       rawEval = singleGradeRes.data.data;
       gradeModelsUsed.push(singleGradeRes.actualModel);
       gradeProvidersUsed.push(detectProviderIdFromModel(singleGradeRes.actualModel));
@@ -2537,8 +2541,20 @@ export class KnowledgeAnalysisService {
       (c) => c.evaluationStatus === 'UNVERIFIED' || c.evaluationStatus === 'AMBIGUOUS'
     ).length;
 
-    // 1-API Verifier checking the unified grading output against the full document context
-    if (indexedAllClaims.length > 0 && shouldRunVerifier) {
+    // 1-API Verifier checking the unified grading output against the full document context.
+    // Skip sequential verification when primary Gemini grading succeeded cleanly without fallback.
+    const primaryUsedFallback = anyGradeUsedFallback || Boolean(primaryRoutedResult.usedFallback);
+    const primarySucceededWithGemini =
+      !primaryUsedFallback &&
+      initialClaims.length > 0 &&
+      gradeModelsUsed.length > 0 &&
+      gradeModelsUsed.every((m) => isGeminiModelId(m));
+    const shouldExecuteVerifySlice =
+      process.env.BEARAPI_VERIFY_MODE !== 'off' &&
+      !primarySucceededWithGemini &&
+      (primaryUsedFallback || initialClaims.length === 0);
+
+    if (shouldExecuteVerifySlice && indexedAllClaims.length > 0) {
       const slot1Provider = gradeProvidersUsed[0] || 'groq';
       const v1 = await runVerifySlice({
         indexedClaims: indexedAllClaims,
@@ -2551,6 +2567,8 @@ export class KnowledgeAnalysisService {
         if (v1.modelUsed) verifyModelsUsed.push(v1.modelUsed);
         collectedAdjustments.push(...v1.adjustments);
       }
+    } else if (primarySucceededWithGemini) {
+      verifyExecutedApiCount = 0;
     }
 
     // Strictly validate & reconcile verifier adjustments before anchoring
