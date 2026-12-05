@@ -12,6 +12,7 @@ import {
   Search,
   Shield,
   Trophy,
+  Users,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { sendEmailVerification } from 'firebase/auth';
@@ -86,6 +87,9 @@ const LeaderboardView = lazyWithRetry(() =>
 const AdminControlCenter = lazyWithRetry(() =>
   import('./AdminControlCenter').then((m) => ({ default: m.AdminControlCenter }))
 );
+const StudySquadView = lazyWithRetry(() =>
+  import('./StudySquadView').then((m) => ({ default: m.StudySquadView }))
+);
 
 type AppView =
   | 'dashboard'
@@ -95,6 +99,7 @@ type AppView =
   | 'practice'
   | 'exams'
   | 'leaderboard'
+  | 'squad'
   | 'analytics'
   | 'history'
   | 'admin';
@@ -107,6 +112,7 @@ const ALL_VIEWS: AppView[] = [
   'practice',
   'exams',
   'leaderboard',
+  'squad',
   'analytics',
   'history',
   'admin',
@@ -391,6 +397,7 @@ export const AuthenticatedShell: React.FC = () => {
     { id: 'practice', label: 'Ngân hàng luyện tập', shortLabel: 'Luyện tập', hint: 'Ôn câu sai & Flashcard', icon: Repeat },
     { id: 'quiz', label: 'Bài trắc nghiệm', shortLabel: 'Trắc nghiệm', hint: 'Đề thích ứng & nâng cao', icon: HelpCircle },
     { id: 'leaderboard', label: 'Đua Top Khối & Trường', shortLabel: 'Đua Top', hint: 'Bảng xếp hạng theo khối', icon: Trophy },
+    { id: 'squad', label: 'Phòng học nhóm', shortLabel: 'Phòng học nhóm', hint: 'Học chung & thi đấu cùng bạn bè', icon: Users },
     { id: 'analytics', label: 'Thống kê kiến thức đã học', shortLabel: 'Thống kê', hint: 'Bản đồ chương & tiến bộ', icon: BarChart3 },
     { id: 'history', label: 'Lịch sử phân tích', shortLabel: 'Lịch sử', hint: 'Xem lại bài đã chấm', icon: History },
     ...(isSuperAdmin
@@ -460,6 +467,13 @@ export const AuthenticatedShell: React.FC = () => {
           <LeaderboardView onOpenExams={() => handleNavigate('exams')} />
         )}
 
+        {activeView === 'squad' && (
+          <StudySquadView
+            userDisplayName={profile?.displayName || user.displayName || user.email || undefined}
+            userGrade={profile?.grade}
+          />
+        )}
+
         {activeView === 'quiz' && (
           <QuizWorkspace
             sourceAnalysis={quizSourceAnalysis}
@@ -516,13 +530,14 @@ export const AuthenticatedShell: React.FC = () => {
     exams: 'Đề kiểm tra',
     practice: 'Luyện tập',
     quiz: 'Trắc nghiệm',
+    squad: 'Phòng học nhóm',
     analytics: 'Thống kê',
     leaderboard: 'Xếp hạng',
     history: 'Lịch sử',
     admin: 'Admin',
   };
   const SIDEBAR_MAIN: AppView[] = ['dashboard', 'upload', 'exams', 'practice', 'quiz'];
-  const SIDEBAR_EXTRA: AppView[] = ['analytics', 'leaderboard', 'history', 'admin'];
+  const SIDEBAR_EXTRA: AppView[] = ['squad', 'analytics', 'leaderboard', 'history', 'admin'];
   const sidebarMain = SIDEBAR_MAIN.map((id) => navItems.find((n) => n.id === id)).filter(
     (n): n is (typeof navItems)[number] => Boolean(n)
   );
