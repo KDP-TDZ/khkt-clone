@@ -7,6 +7,12 @@ export const GEMINI_PRIMARY_MODEL = 'gemini:gemini-4-hydrogen';
 export const GEMINI_FAST_MODEL = 'gemini:gemini-3.6-flash';
 export const GEMINI_VISION_MODEL = 'gemini:gemini-4-hydrogen';
 
+export const GEMINI_INTERNAL_FALLBACK_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+] as const;
+
 export interface GeminiImageInput {
   mimeType: string;
   base64Data?: string;
@@ -151,18 +157,6 @@ export async function executeGeminiChatCompletion(
     content: buildUserContent(effectivePrompt, params.images),
   });
 
-  const baseBody: Record<string, unknown> = {
-    model: rawModel,
-    messages,
-    temperature: params.temperature ?? 0,
-    max_tokens: Math.max(params.maxOutputTokens || params.maxTokens || 8192, 12288),
-    reasoning_effort: 'low',
-  };
-
-  if (params.jsonMode) {
-    baseBody.response_format = { type: 'json_object' };
-  }
-
   const doFetch = async (body: Record<string, unknown>) =>
     fetch(GEMINI_API_ENDPOINT, {
       method: 'POST',
@@ -174,159 +168,230 @@ export async function executeGeminiChatCompletion(
       signal: params.signal,
     });
 
-  let res = await doFetch(baseBody);
+  const attemptSingleModel = async (targetRawModel: string): Promise<GeminiExecutionOutcome> => {
+    const baseBody: Record<string, unknown> = {
+      model: targetRawModel,
+      messages,
+      temperature: params.temperature ?? 0,
+      max_tokens: Math.max(params.maxOutputTokens || params.maxTokens || 8192, 12288),
+      reasoning_effort: 'low',
+    };
 
-  // Retry once without optional fields if Google OpenAI-compatible endpoint rejects them on HTTP 400
-  if (res.status === 400 && (baseBody.response_format || baseBody.reasoning_effort)) {
-    const firstErr = await res.text();
-    const lowerErr = firstErr.toLowerCase();
-    const fallbackBody = { ...baseBody };
-    if (lowerErr.includes('reasoning')) {
-      delete fallbackBody.reasoning_effort;
+    if (params.jsonMode) {
+      baseBody.response_format = { type: 'json_object' };
     }
-    if (lowerErr.includes('response_format') || lowerErr.includes('json_object') || !lowerErr.includes('reasoning')) {
-      delete fallbackBody.response_format;
-    }
-    res = await doFetch(fallbackBody);
-  }
 
-  const rawText = await res.text();
-  if (!res.ok) {
-    const rawSnippet = rawText.slice(0, 400);
-    console.error('[GeminiProvider Error]', rawModel, res.status, rawSnippet);
-    let errDetail = rawText.slice(0, 320);
-    try {
-      const parsed = JSON.parse(rawText);
-      errDetail = parsed?.error?.message || parsed?.message || parsed?.detail || errDetail;
-    } catch {
-      // keep raw snippet
+    let res = await doFetch(baseBody);
+
+    // Retry once without optional fields if Google OpenAI-compatible endpoint rejects them on HTTP 400
+    if (res.status === 400 && (baseBody.response_format || baseBody.reasoning_effort)) {
+      const firstErr = await res.text();
+      const lowerErr = firstErr.toLowerCase();
+      const fallbackBody = { ...baseBody };
+      if (lowerErr.includes('reasoning')) {
+        delete fallbackBody.reasoning_effort;
+      }
+      if (lowerErr.includes('response_format') || lowerErr.includes('json_object') || !lowerErr.includes('reasoning')) {
+        delete fallbackBody.response_format;
+      }
+      res = await doFetch(fallbackBody);
     }
-    const detailWithRaw =
-      rawSnippet && !errDetail.includes(rawSnippet.slice(0, 60))
-        ? `${errDetail} | raw: ${rawSnippet.slice(0, 180)}`
-        : errDetail;
-    if (res.status === 429) {
-      return {
-        ok: false,
-        retryable: true,
-        status: 429,
-        error: `Gemini 429 RESOURCE_EXHAUSTED (${rawModel}): ${detailWithRaw}`,
-      };
-    }
-    if (res.status === 401 || res.status === 403) {
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      const rawSnippet = rawText.slice(0, 400);
+      console.error('[GeminiProvider Error]', targetRawModel, res.status, rawSnippet);
+      let errDetail = rawText.slice(0, 320);
+      try {
+        const parsed = JSON.parse(rawText);
+        errDetail = parsed?.error?.message || parsed?.message || parsed?.detail || errDetail;
+      } catch {
+        // keep raw snippet
+      }
+      const detailWithRaw =
+        rawSnippet && !errDetail.includes(rawSnippet.slice(0, 60))
+          ? `${errDetail} | raw: ${rawSnippet.slice(0, 180)}`
+          : errDetail;
+      if (res.status === 429) {
+        return {
+          ok: false,
+          retryable: true,
+          status: 429,
+          error: `Gemini 429 RESOURCE_EXHAUSTED (${targetRawModel}): ${detailWithRaw}`,
+        };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          retryable: false,
+          status: res.status,
+          error: `Gemini ${res.status} API_KEY_INVALID (${targetRawModel}): ${detailWithRaw}`,
+        };
+      }
+      if (res.status === 404) {
+        return {
+          ok: false,
+          retryable: true,
+          status: 404,
+          error: `Gemini 404 NOT_FOUND (${targetRawModel}): ${detailWithRaw}`,
+        };
+      }
+      if (res.status >= 500) {
+        return {
+          ok: false,
+          retryable: true,
+          status: res.status,
+          error: `Gemini ${res.status} UNAVAILABLE (${targetRawModel}): ${detailWithRaw}`,
+        };
+      }
       return {
         ok: false,
         retryable: false,
         status: res.status,
-        error: `Gemini ${res.status} API_KEY_INVALID (${rawModel}): ${detailWithRaw}`,
+        error: `Gemini HTTP ${res.status} (${targetRawModel}): ${detailWithRaw}`,
       };
     }
-    if (res.status === 404) {
+
+    let data: {
+      model?: string;
+      system_fingerprint?: string;
+      choices?: Array<{
+        message?: { content?: unknown };
+        text?: string;
+        finish_reason?: string | null;
+      }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+      };
+    };
+    try {
+      data = JSON.parse(rawText);
+    } catch {
       return {
         ok: false,
         retryable: true,
-        status: 404,
-        error: `Gemini 404 NOT_FOUND (${rawModel}): ${detailWithRaw}`,
+        status: 503,
+        error: `503 UNAVAILABLE (Gemini ${targetRawModel}): Phản hồi không phải JSON hợp lệ.`,
       };
     }
-    if (res.status >= 500) {
+
+    const firstChoice = data?.choices?.[0];
+    if (firstChoice?.finish_reason === 'length') {
+      console.warn('[GeminiProvider] Truncated response', targetRawModel);
+    }
+    const rawContent =
+      extractTextFromContentField(firstChoice?.message?.content) ||
+      (typeof firstChoice?.text === 'string' ? firstChoice.text : '');
+
+    const cleanedContent = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    if (!cleanedContent) {
       return {
         ok: false,
         retryable: true,
-        status: res.status,
-        error: `Gemini ${res.status} UNAVAILABLE (${rawModel}): ${detailWithRaw}`,
+        status: 503,
+        error: `503 UNAVAILABLE (Gemini ${targetRawModel}): Gemini trả về phản hồi rỗng.`,
       };
     }
-    return {
-      ok: false,
-      retryable: false,
-      status: res.status,
-      error: `Gemini HTTP ${res.status} (${rawModel}): ${detailWithRaw}`,
-    };
-  }
 
-  let data: {
-    model?: string;
-    system_fingerprint?: string;
-    choices?: Array<{
-      message?: { content?: unknown };
-      text?: string;
-      finish_reason?: string | null;
-    }>;
-    usage?: {
-      prompt_tokens?: number;
-      completion_tokens?: number;
-      total_tokens?: number;
+    const finalText = params.jsonMode
+      ? extractJsonStringFromModelOutput(cleanedContent)
+      : cleanedContent;
+
+    if (!finalText.trim()) {
+      return {
+        ok: false,
+        retryable: true,
+        status: 503,
+        error: `503 UNAVAILABLE (Gemini ${targetRawModel}): Gemini trả về nội dung rỗng sau khi trích xuất.`,
+      };
+    }
+
+    const promptTokens = data.usage?.prompt_tokens ?? 0;
+    const candidateTokens = data.usage?.completion_tokens ?? 0;
+    const totalTokens = data.usage?.total_tokens ?? promptTokens + candidateTokens;
+    const resolvedModel = normalizeGeminiModelId(data.model || targetRawModel);
+
+    return {
+      ok: true,
+      result: {
+        text: finalText,
+        modelUsed: resolvedModel,
+        resolvedModel,
+        ...(typeof data.system_fingerprint === 'string' && data.system_fingerprint.trim()
+          ? { systemFingerprint: data.system_fingerprint.trim() }
+          : {}),
+        promptTokens,
+        candidateTokens,
+        totalTokens,
+        usageMetadata: data.usage
+          ? {
+              promptTokenCount: promptTokens,
+              candidatesTokenCount: candidateTokens,
+              totalTokenCount: totalTokens,
+            }
+          : undefined,
+      },
     };
   };
-  try {
-    data = JSON.parse(rawText);
-  } catch {
+
+  const candidateModels: string[] = [rawModel];
+  if (!params.strictModelLock) {
+    const seen = new Set<string>([rawModel.toLowerCase()]);
+    for (const fallbackModel of GEMINI_INTERNAL_FALLBACK_MODELS) {
+      const key = fallbackModel.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidateModels.push(fallbackModel);
+      }
+    }
+  }
+
+  let lastFailure: Extract<GeminiExecutionOutcome, { ok: false }> | null = null;
+  let last429Failure: Extract<GeminiExecutionOutcome, { ok: false }> | null = null;
+
+  for (let i = 0; i < candidateModels.length; i += 1) {
+    const candidate = candidateModels[i];
+    const outcome = await attemptSingleModel(candidate);
+    if (outcome.ok) {
+      return outcome;
+    }
+
+    lastFailure = outcome;
+    if (outcome.status === 429) {
+      last429Failure = outcome;
+    }
+
+    const canSlideToNext =
+      i < candidateModels.length - 1 &&
+      (outcome.status === 429 || outcome.status === 404);
+    if (!canSlideToNext) {
+      return outcome;
+    }
+
+    console.warn(
+      `[GeminiProvider] Model ${candidate} failed (${outcome.status}); falling back internally to ${candidateModels[i + 1]}`
+    );
+  }
+
+  if (last429Failure && lastFailure && lastFailure.status !== 429) {
     return {
       ok: false,
       retryable: true,
-      status: 503,
-      error: `503 UNAVAILABLE (Gemini ${rawModel}): Phản hồi không phải JSON hợp lệ.`,
+      status: 429,
+      error: `${last429Failure.error} | fallback: ${lastFailure.error}`,
     };
   }
 
-  const firstChoice = data?.choices?.[0];
-  if (firstChoice?.finish_reason === 'length') {
-    console.warn('[GeminiProvider] Truncated response', rawModel);
-  }
-  const rawContent =
-    extractTextFromContentField(firstChoice?.message?.content) ||
-    (typeof firstChoice?.text === 'string' ? firstChoice.text : '');
-
-  const cleanedContent = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-  if (!cleanedContent) {
-    return {
+  return (
+    lastFailure || {
       ok: false,
       retryable: true,
-      status: 503,
-      error: `503 UNAVAILABLE (Gemini ${rawModel}): Gemini trả về phản hồi rỗng.`,
-    };
-  }
-
-  const finalText = params.jsonMode
-    ? extractJsonStringFromModelOutput(cleanedContent)
-    : cleanedContent;
-
-  if (!finalText.trim()) {
-    return {
-      ok: false,
-      retryable: true,
-      status: 503,
-      error: `503 UNAVAILABLE (Gemini ${rawModel}): Gemini trả về nội dung rỗng sau khi trích xuất.`,
-    };
-  }
-
-  const promptTokens = data.usage?.prompt_tokens ?? 0;
-  const candidateTokens = data.usage?.completion_tokens ?? 0;
-  const totalTokens = data.usage?.total_tokens ?? promptTokens + candidateTokens;
-  const resolvedModel = normalizeGeminiModelId(data.model || rawModel);
-
-  return {
-    ok: true,
-    result: {
-      text: finalText,
-      modelUsed: resolvedModel,
-      resolvedModel,
-      ...(typeof data.system_fingerprint === 'string' && data.system_fingerprint.trim()
-        ? { systemFingerprint: data.system_fingerprint.trim() }
-        : {}),
-      promptTokens,
-      candidateTokens,
-      totalTokens,
-      usageMetadata: data.usage
-        ? {
-            promptTokenCount: promptTokens,
-            candidatesTokenCount: candidateTokens,
-            totalTokenCount: totalTokens,
-          }
-        : undefined,
-    },
-  };
+      status: 429,
+      error: `Gemini 429 RESOURCE_EXHAUSTED (${rawModel}): Tất cả model dự phòng nội bộ Gemini đều thất bại.`,
+    }
+  );
 }
 
 export async function callGeminiChatCompletion(

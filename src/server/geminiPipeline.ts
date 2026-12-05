@@ -121,6 +121,7 @@ import {
 } from './mistralProvider.js';
 import {
   callGroqChatCompletion,
+  GROQ_RESCUE_MODEL_STRONG,
   isGroqConfigured,
   isGroqModelId,
 } from './groqProvider.js';
@@ -1884,7 +1885,7 @@ export class KnowledgeAnalysisService {
         config: effectiveConfig,
         idToken,
         strictModelLock: effectiveStrictModelLock,
-        allowGroqRescue: false,
+        allowCrossProviderRescue: true,
         preferredPrimaryModelId: slotParams.preferredPrimaryModelId || resolvedPrimaryModel,
         preferredFallbackModelId: slotParams.preferredFallbackModelId || resolvedFallbackModel,
         overallTimeoutMs: slotParams.overallTimeoutMs,
@@ -2470,7 +2471,7 @@ export class KnowledgeAnalysisService {
           config: effectiveConfig,
           idToken,
           strictModelLock: false,
-          allowGroqRescue: false,
+          allowCrossProviderRescue: true,
           preferredPrimaryModelId: verifierChoice.primaryModel,
           preferredFallbackModelId: verifierChoice.fallbackModel,
           overallTimeoutMs: verifyOverallTimeoutMs,
@@ -2866,6 +2867,18 @@ export class QuizGenerationService {
 
     const hasFreeQuizProvider =
       isGroqConfigured() || isMistralConfigured() || isCloudflareConfigured();
+    const effectiveQuizConfig = config || getAuthoritativeAiConfigSnapshot();
+    const hasQuizOneTimeOverride = Boolean(
+      effectiveQuizConfig.taskModels?.quiz_generation?.oneTimeOverrideModel?.trim()
+    );
+    const quizPreferredPrimaryModelId =
+      !hasQuizOneTimeOverride && isGroqConfigured() ? GROQ_RESCUE_MODEL_STRONG : undefined;
+    const quizPreferredFallbackModelId =
+      !hasQuizOneTimeOverride && isGroqConfigured()
+        ? isMistralConfigured()
+          ? MISTRAL_PRIMARY_MODEL
+          : GEMINI_PRIMARY_MODEL
+        : undefined;
     const runResult = await runQuizGenerationWithTopUp({
       baseTargetCount,
       advancedTargetCount: safeAdvancedExtra,
@@ -2959,6 +2972,9 @@ export class QuizGenerationService {
           taskType: 'quiz_generation',
           config,
           idToken,
+          preferredPrimaryModelId: quizPreferredPrimaryModelId,
+          preferredFallbackModelId: quizPreferredFallbackModelId,
+          allowCrossProviderRescue: true,
           allowGroqRescue: true,
           bypassCache: attempt > 0,
           cacheInput:
@@ -3361,11 +3377,27 @@ export class ExamPipelineService {
       sourceReference: string;
     };
 
+    const effectiveExamConfig = config || getAuthoritativeAiConfigSnapshot();
+    const hasExamQuizOverride = Boolean(
+      effectiveExamConfig.taskModels?.quiz_generation?.oneTimeOverrideModel?.trim()
+    );
+    const examPreferredPrimaryModelId =
+      !hasExamQuizOverride && isGroqConfigured() ? GROQ_RESCUE_MODEL_STRONG : undefined;
+    const examPreferredFallbackModelId =
+      !hasExamQuizOverride && isGroqConfigured()
+        ? isMistralConfigured()
+          ? MISTRAL_PRIMARY_MODEL
+          : GEMINI_PRIMARY_MODEL
+        : undefined;
+
     const { data: parsed } = await runTaskWithRouter<{ questions: RawExamQuestion[] }>({
       taskType: 'quiz_generation',
       config,
       idToken,
+      preferredPrimaryModelId: examPreferredPrimaryModelId,
+      preferredFallbackModelId: examPreferredFallbackModelId,
       bypassCache: true,
+      allowCrossProviderRescue: true,
       allowGroqRescue: true,
       runWithModel: async (modelId) =>
         generateJsonWithProvider<{ questions: RawExamQuestion[] }>({
