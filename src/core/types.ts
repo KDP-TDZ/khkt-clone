@@ -104,6 +104,7 @@ export interface ExtractedPage {
   rawText: string;
   blocks: ExtractedTextBlock[];
   ocrAverageConfidence: number;
+  diagramBoxes?: Array<[number, number, number, number]>; // [ymin, xmin, ymax, xmax] normalized 0..1000
 }
 
 export interface ReferenceEvidence {

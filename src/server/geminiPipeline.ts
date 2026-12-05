@@ -365,12 +365,108 @@ interface ParsedOcrPayload {
   suggestedSubject?: string;
   suggestedChapters?: string[];
   suggestedTitle?: string;
+  diagramBoxes?: unknown;
   blocks?: Array<{
     extractedText: string;
     textType: string;
     confidence: number;
     formulaText?: string;
   }>;
+}
+
+const SINGLE_LATIN_LETTER_LINE_RE = /^[A-Za-z]$/;
+const UUID_OR_LONG_HEX_BASE_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|(?:[0-9a-f]{4,}-){2,}[0-9a-f]{4,})$/i;
+
+export function compactIsolatedDiagramLabelLines(rawText: string): string {
+  if (!rawText) return '';
+  const lines = rawText.split(/\r?\n/);
+  const result: string[] = [];
+  let removedAny = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    if (SINGLE_LATIN_LETTER_LINE_RE.test(lines[i].trim())) {
+      let j = i;
+      while (j < lines.length && SINGLE_LATIN_LETTER_LINE_RE.test(lines[j].trim())) {
+        j += 1;
+      }
+      if (j - i >= 3) {
+        removedAny = true;
+      } else {
+        for (let k = i; k < j; k += 1) {
+          result.push(lines[k]);
+        }
+      }
+      i = j;
+    } else {
+      result.push(lines[i]);
+      i += 1;
+    }
+  }
+
+  if (!removedAny) return rawText;
+  return result
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function sanitizeDiagramBoxes(raw: unknown): Array<[number, number, number, number]> {
+  if (!Array.isArray(raw)) return [];
+  const valid: Array<[number, number, number, number]> = [];
+  for (const item of raw) {
+    if (!Array.isArray(item) || item.length !== 4) continue;
+    const [rawYmin, rawXmin, rawYmax, rawXmax] = item.map((v) => Number(v));
+    if (
+      !Number.isFinite(rawYmin) ||
+      !Number.isFinite(rawXmin) ||
+      !Number.isFinite(rawYmax) ||
+      !Number.isFinite(rawXmax)
+    ) {
+      continue;
+    }
+    if (
+      rawYmin < 0 ||
+      rawYmin >= rawYmax ||
+      rawYmax > 1000 ||
+      rawXmin < 0 ||
+      rawXmin >= rawXmax ||
+      rawXmax > 1000
+    ) {
+      continue;
+    }
+    const ymin = Math.round(rawYmin);
+    const xmin = Math.round(rawXmin);
+    const ymax = Math.round(rawYmax);
+    const xmax = Math.round(rawXmax);
+    if (ymin >= 0 && ymin < ymax && ymax <= 1000 && xmin >= 0 && xmin < xmax && xmax <= 1000) {
+      valid.push([ymin, xmin, ymax, xmax]);
+      if (valid.length >= 3) break;
+    }
+  }
+  return valid;
+}
+
+export function isUuidOrLongHexFilename(fileName: string): boolean {
+  const base = (fileName || '').trim().replace(/\.[^.]+$/, '').trim();
+  if (!base || /\s/.test(base)) return false;
+  return UUID_OR_LONG_HEX_BASE_RE.test(base);
+}
+
+export function resolveDisplayTitleFromOcr(
+  originalFileName: string,
+  ocrSuggestedTitle?: string | null
+): string {
+  const baseName = (originalFileName || '').trim().replace(/\.[^.]+$/, '').trim();
+  const cleanSuggested = (ocrSuggestedTitle || '').trim();
+  if (isUuidOrLongHexFilename(originalFileName)) {
+    if (cleanSuggested && !isUuidOrLongHexFilename(cleanSuggested)) {
+      return cleanSuggested;
+    }
+    return 'Tài liệu ôn tập';
+  }
+  return cleanSuggested || baseName || 'Tài liệu ôn tập';
 }
 
 function parseOcrResponsePayload(rawText: string): ParsedOcrPayload {
@@ -793,7 +889,7 @@ export class DocumentExtractionService {
     const cfg = opts?.config || getAuthoritativeAiConfigSnapshot();
 
     const jsonHint =
-      '{"rawText":"...","ocrConfidence":0.95,"suggestedGrade":"10|11|12","suggestedSubject":"toan|vat_ly|hoa_hoc|sinh_hoc|ngu_van|lich_su|dia_ly|tieng_anh|tin_hoc|gdkt_pl|khac","suggestedChapters":["..."],"suggestedTitle":"..."}';
+      '{"rawText":"...","ocrConfidence":0.95,"suggestedGrade":"10|11|12","suggestedSubject":"toan|vat_ly|hoa_hoc|sinh_hoc|ngu_van|lich_su|dia_ly|tieng_anh|tin_hoc|gdkt_pl|khac","suggestedChapters":["..."],"suggestedTitle":"...","diagramBoxes":[[ymin,xmin,ymax,xmax]]}';
 
     const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
     const bearApiActive = isBearApiConfigured();
@@ -1022,7 +1118,7 @@ export class DocumentExtractionService {
             allowCrossProviderRescue: !opts?.forceMistralOcr,
             groqRescueModelId: GROQ_SCAN_VISION_MODEL,
             cacheInput: {
-              ocrKind: opts?.forceMistralOcr ? 'pdf_mistral_ocr_v1' : 'image_fast_v6_bearapi_verbatim',
+              ocrKind: opts?.forceMistralOcr ? 'pdf_mistral_ocr_v2_diagram_boxes' : 'image_fast_v7_diagram_boxes',
               mimeType: file.mimeType,
               sha256: contentHash,
             },
@@ -1030,8 +1126,10 @@ export class DocumentExtractionService {
             runWithModel: async (modelId) => {
               const ocrPrompt = [
                 'SAO CHÉP NGUYÊN VĂN 100% toàn bộ văn bản, công thức, ký hiệu, dấu câu và chữ viết tay trong trang ảnh này từ trên xuống dưới.',
-                '- CẤM TUYỆT ĐỐI bỏ sót bất kỳ dòng, đoạn, ký hiệu hay công thức nào.',
+                '- CẤM TUYỆT ĐỐI bỏ sót bất kỳ dòng, đoạn, ký hiệu hay công thức nào trong văn bản chính, định lí, công thức và lỗi sai của học sinh.',
                 '- CẤM TUYỆT ĐỐI tự ý sửa lỗi chính tả, sửa lỗi kiến thức, sửa công thức sai hay viết lại câu của học sinh — học sinh viết sai thế nào PHẢI chép y hệt như vậy, giữ nguyên xuống dòng (\\n).',
+                '- QUY TẮC BẮT BUỘC VỀ HÌNH VẼ MINH HỌA: KHÔNG trích xuất các chữ cái/ký hiệu đơn lẻ nằm bên trong hình vẽ minh họa (đỉnh/cạnh tam giác A, B, C, a, b, c; nhãn trục đồ thị O, x, y; điểm/nhãn sơ đồ...) thành các dòng trong "rawText". Vẫn sao chép 100% văn bản chính, định lí, công thức và lỗi sai của học sinh.',
+                '- Trường tùy chọn "diagramBoxes": mảng tọa độ chuẩn hóa 0..1000 dạng [[ymin, xmin, ymax, xmax]] bao quanh hình vẽ/đồ thị/sơ đồ minh họa trên trang (tối đa 3 vùng); nếu trang chỉ có chữ thì để [].',
                 '- NẾU ảnh bị mờ, tối, lóa, bị che khuất hoặc không thể nhìn rõ chữ: KHÔNG ĐƯỢC tự đoán hay bịa nội dung; đặt "ocrConfidence" <= 0.35, để "rawText": "" (nếu toàn trang không đọc được) hoặc ghi đúng nhãn "[KHÔNG NHÌN RÕ]" tại vị trí không đọc được.',
                 '- Nhận diện luôn lớp ("10"|"11"|"12"), môn học THPT, tên chương và tiêu đề bài ghi.',
               ].join('\n');
@@ -1070,6 +1168,8 @@ export class DocumentExtractionService {
               .join('\n');
           }
 
+          rawText = compactIsolatedDiagramLabelLines(rawText);
+
           const readableWithoutMarker = rawText.replace(/\[KHÔNG NHÌN RÕ\]/gi, '').trim();
           if (!readableWithoutMarker) {
             avgConf = Math.min(avgConf, 0.25);
@@ -1093,26 +1193,32 @@ export class DocumentExtractionService {
       const blocks = buildExtractedBlocksFromRawText(item.rawText, item.pageNum, item.avgConf);
       const finalConf = blocks.length > 0 ? item.avgConf : 0;
 
-      if (item.rawText && item.parsed.suggestedSubject) {
+      if (item.rawText && (item.parsed.suggestedSubject || item.parsed.suggestedTitle)) {
+        const heuristic = item.parsed.suggestedSubject
+          ? null
+          : inferScopeFromContentHeuristic(item.rawText);
         const grade: GradeLevel =
           item.parsed.suggestedGrade === '11' || item.parsed.suggestedGrade === '12'
             ? item.parsed.suggestedGrade
-            : '10';
+            : item.parsed.suggestedGrade === '10'
+              ? '10'
+              : heuristic?.suggestedGrade || '10';
         const subject: SubjectId =
-          item.parsed.suggestedSubject in SUBJECT_LABELS
+          item.parsed.suggestedSubject && item.parsed.suggestedSubject in SUBJECT_LABELS
             ? (item.parsed.suggestedSubject as SubjectId)
-            : 'khac';
+            : heuristic?.suggestedSubject || 'khac';
         const textHash = crypto.createHash('sha256').update(item.rawText.slice(0, 1200)).digest('hex');
         const suggestionObj: InlineScopeSuggestion = {
           suggestedGrade: grade,
           suggestedSubject: subject,
-          suggestedChapters: Array.isArray(item.parsed.suggestedChapters)
-            ? item.parsed.suggestedChapters.slice(0, 4)
-            : [],
-          suggestedTitle:
-            (item.parsed.suggestedTitle || '').trim() ||
-            item.file.originalName.replace(/\.[^.]+$/, '') ||
-            'Tài liệu ôn tập',
+          suggestedChapters:
+            Array.isArray(item.parsed.suggestedChapters) && item.parsed.suggestedChapters.length > 0
+              ? item.parsed.suggestedChapters.slice(0, 4)
+              : heuristic?.suggestedChapters || [],
+          suggestedTitle: resolveDisplayTitleFromOcr(
+            item.file.originalName,
+            item.parsed.suggestedTitle
+          ),
         };
         recentInlineScopeByTextHash.set(textHash, suggestionObj);
         const prefixKey = normalizeInlineScopePrefixKey(item.rawText);
@@ -1130,11 +1236,14 @@ export class DocumentExtractionService {
         }
       }
 
+      const diagramBoxes = sanitizeDiagramBoxes(item.parsed.diagramBoxes);
+
       return {
         pageNumber: item.pageNum,
         rawText: item.rawText,
         blocks,
         ocrAverageConfidence: finalConf,
+        ...(diagramBoxes.length > 0 ? { diagramBoxes } : {}),
       } satisfies ExtractedPage;
     });
 

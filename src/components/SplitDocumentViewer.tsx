@@ -143,6 +143,155 @@ function StatusGlyph({ color }: { color: AnnotationItem['annotationColor'] }) {
   return <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />;
 }
 
+interface CroppedDiagramGalleryProps {
+  imageSource: File | string | null | undefined;
+  diagramBoxes?: Array<[number, number, number, number]>;
+  pageNumber: number;
+}
+
+const CroppedDiagramGallery: React.FC<CroppedDiagramGalleryProps> = ({
+  imageSource,
+  diagramBoxes,
+  pageNumber,
+}) => {
+  const [croppedDataUrls, setCroppedDataUrls] = useState<string[]>([]);
+
+  const boxesKey = useMemo(
+    () => (Array.isArray(diagramBoxes) ? JSON.stringify(diagramBoxes) : ''),
+    [diagramBoxes]
+  );
+
+  useEffect(() => {
+    if (!imageSource || !Array.isArray(diagramBoxes) || diagramBoxes.length === 0) {
+      setCroppedDataUrls([]);
+      return;
+    }
+
+    let cancelled = false;
+    let createdObjectUrl: string | null = null;
+    let srcUrl = '';
+
+    try {
+      if (imageSource instanceof File) {
+        createdObjectUrl = URL.createObjectURL(imageSource);
+        srcUrl = createdObjectUrl;
+      } else {
+        srcUrl = imageSource;
+      }
+    } catch {
+      setCroppedDataUrls([]);
+      return;
+    }
+
+    const img = new Image();
+    if (!createdObjectUrl && /^https?:\/\//i.test(srcUrl)) {
+      img.crossOrigin = 'anonymous';
+    }
+
+    img.onload = () => {
+      if (cancelled) return;
+      try {
+        const natW = img.naturalWidth;
+        const natH = img.naturalHeight;
+        if (!natW || !natH) {
+          setCroppedDataUrls([]);
+          return;
+        }
+
+        const results: string[] = [];
+        for (const box of diagramBoxes.slice(0, 3)) {
+          if (!Array.isArray(box) || box.length !== 4) continue;
+          const [ymin, xmin, ymax, xmax] = box;
+          if (
+            !Number.isFinite(ymin) ||
+            !Number.isFinite(xmin) ||
+            !Number.isFinite(ymax) ||
+            !Number.isFinite(xmax) ||
+            ymin < 0 ||
+            ymin >= ymax ||
+            ymax > 1000 ||
+            xmin < 0 ||
+            xmin >= xmax ||
+            xmax > 1000
+          ) {
+            continue;
+          }
+
+          const padX = Math.round(natW * 0.03);
+          const padY = Math.round(natH * 0.03);
+          const sx = Math.max(0, Math.floor((xmin / 1000) * natW) - padX);
+          const sy = Math.max(0, Math.floor((ymin / 1000) * natH) - padY);
+          const ex = Math.min(natW, Math.ceil((xmax / 1000) * natW) + padX);
+          const ey = Math.min(natH, Math.ceil((ymax / 1000) * natH) + padY);
+          const sw = ex - sx;
+          const sh = ey - sy;
+          if (sw < 8 || sh < 8) continue;
+
+          const canvas = document.createElement('canvas');
+          canvas.width = sw;
+          canvas.height = sh;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) continue;
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, sw, sh);
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+          const dataUrl = canvas.toDataURL('image/png');
+          if (dataUrl) {
+            results.push(dataUrl);
+          }
+        }
+
+        if (!cancelled) {
+          setCroppedDataUrls(results);
+        }
+      } catch {
+        if (!cancelled) {
+          setCroppedDataUrls([]);
+        }
+      }
+    };
+
+    img.onerror = () => {
+      if (!cancelled) {
+        setCroppedDataUrls([]);
+      }
+    };
+
+    img.src = srcUrl;
+
+    return () => {
+      cancelled = true;
+      img.onload = null;
+      img.onerror = null;
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [imageSource, boxesKey, pageNumber]);
+
+  if (croppedDataUrls.length === 0) return null;
+
+  return (
+    <div className="flex flex-col items-center gap-3 mb-5">
+      {croppedDataUrls.map((dataUrl, idx) => (
+        <figure
+          key={`diagram_p${pageNumber}_${idx}`}
+          className="bg-white rounded-xl p-3 border border-slate-200 dark:border-slate-700 shadow-sm max-w-full flex flex-col items-center"
+        >
+          <img
+            src={dataUrl}
+            alt={`Hình vẽ minh họa ${idx + 1} - Trang ${pageNumber}`}
+            className="max-h-56 sm:max-h-64 w-auto object-contain rounded-lg"
+            decoding="async"
+          />
+        </figure>
+      ))}
+    </div>
+  );
+};
+
 export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
   analysis,
   localFile,
@@ -391,6 +540,16 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
   const resolvedPageImageUrl =
     currentPage?.imageUrl || (pageIndex === 0 ? localImageUrl : null);
   const hasOriginalMedia = canRenderPdfPreview || Boolean(resolvedPageImageUrl);
+  const isLocalImageFile =
+    Boolean(localFile) &&
+    (localFile!.type.startsWith('image/') ||
+      /\.(jpg|jpeg|png|webp|gif)$/i.test(localFile!.name || ''));
+  const diagramImageSource: File | string | null =
+    (pageIndex === 0 && isLocalImageFile ? localFile! : null) ||
+    currentPage?.imageUrl ||
+    (pageIndex === 0 && analysis.mimeType?.startsWith('image/')
+      ? analysis.storageDownloadUrl || null
+      : null);
 
   const selectClaimFromLeft = (claimId: string) => {
     setSelectedClaimId(claimId);
@@ -838,6 +997,11 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
                 expanded ? 'max-h-[calc(100dvh-14rem)]' : 'max-h-[640px]'
               } overflow-y-auto pr-2`}
             >
+              <CroppedDiagramGallery
+                imageSource={diagramImageSource}
+                diagramBoxes={currentPage?.diagramBoxes}
+                pageNumber={currentPageNumber}
+              />
               {currentPage?.blocks.map((block) => {
                 const { leadInLabel, formulaBody } = splitFormulaBlockDisplay(block);
                 const blockLowOcr = isBlockOcrUncertain(block, ocrConfirmed);
