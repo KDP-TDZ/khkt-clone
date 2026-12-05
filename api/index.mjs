@@ -9354,6 +9354,88 @@ function safeParseModelJson(rawText, fallbackJson) {
     }
   }
 }
+var SINGLE_LATIN_LETTER_LINE_RE = /^[A-Za-z]$/;
+var UUID_OR_LONG_HEX_BASE_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|(?:[0-9a-f]{4,}-){2,}[0-9a-f]{4,})$/i;
+function compactIsolatedDiagramLabelLines(rawText) {
+  if (!rawText) return "";
+  const lines = rawText.split(/\r?\n/);
+  const result = [];
+  let removedAny = false;
+  let i = 0;
+  while (i < lines.length) {
+    if (SINGLE_LATIN_LETTER_LINE_RE.test(lines[i].trim())) {
+      let j = i;
+      while (j < lines.length && SINGLE_LATIN_LETTER_LINE_RE.test(lines[j].trim())) {
+        j += 1;
+      }
+      if (j - i >= 3) {
+        removedAny = true;
+      } else {
+        for (let k = i; k < j; k += 1) {
+          result.push(lines[k]);
+        }
+      }
+      i = j;
+    } else {
+      result.push(lines[i]);
+      i += 1;
+    }
+  }
+  if (!removedAny) return rawText;
+  return result.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function sanitizeDiagramBoxes(raw) {
+  if (!Array.isArray(raw)) return [];
+  const valid = [];
+  for (const item of raw) {
+    let rawYmin;
+    let rawXmin;
+    let rawYmax;
+    let rawXmax;
+    if (Array.isArray(item) && item.length === 4) {
+      [rawYmin, rawXmin, rawYmax, rawXmax] = item.map((v) => Number(v));
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item;
+      rawYmin = Number(obj.ymin);
+      rawXmin = Number(obj.xmin);
+      rawYmax = Number(obj.ymax);
+      rawXmax = Number(obj.xmax);
+    } else {
+      continue;
+    }
+    if (!Number.isFinite(rawYmin) || !Number.isFinite(rawXmin) || !Number.isFinite(rawYmax) || !Number.isFinite(rawXmax)) {
+      continue;
+    }
+    if (rawYmin < 0 || rawYmin >= rawYmax || rawYmax > 1e3 || rawXmin < 0 || rawXmin >= rawXmax || rawXmax > 1e3) {
+      continue;
+    }
+    const ymin = Math.round(rawYmin);
+    const xmin = Math.round(rawXmin);
+    const ymax = Math.round(rawYmax);
+    const xmax = Math.round(rawXmax);
+    if (ymin >= 0 && ymin < ymax && ymax <= 1e3 && xmin >= 0 && xmin < xmax && xmax <= 1e3) {
+      valid.push({ ymin, xmin, ymax, xmax });
+      if (valid.length >= 3) break;
+    }
+  }
+  return valid;
+}
+function isUuidOrLongHexFilename(fileName) {
+  const base = (fileName || "").trim().replace(/\.[^.]+$/, "").trim();
+  if (!base || /\s/.test(base)) return false;
+  return UUID_OR_LONG_HEX_BASE_RE.test(base);
+}
+function resolveDisplayTitleFromOcr(originalFileName, ocrSuggestedTitle) {
+  const baseName = (originalFileName || "").trim().replace(/\.[^.]+$/, "").trim();
+  const cleanSuggested = (ocrSuggestedTitle || "").trim();
+  if (isUuidOrLongHexFilename(originalFileName)) {
+    if (cleanSuggested && !isUuidOrLongHexFilename(cleanSuggested)) {
+      return cleanSuggested;
+    }
+    return "T\xE0i li\u1EC7u \xF4n t\u1EADp";
+  }
+  return cleanSuggested || baseName || "T\xE0i li\u1EC7u \xF4n t\u1EADp";
+}
 function parseOcrResponsePayload(rawText) {
   const trimmed = (rawText || "").trim();
   if (!trimmed) {
@@ -9633,7 +9715,7 @@ var DocumentExtractionService = class {
   static async extractFromImageBuffers(files, tokensOut, opts) {
     const pageOffset = Math.max(0, Number(opts?.pageOffset) || 0);
     const cfg = opts?.config || getAuthoritativeAiConfigSnapshot();
-    const jsonHint = '{"rawText":"...","ocrConfidence":0.95,"suggestedGrade":"10|11|12","suggestedSubject":"toan|vat_ly|hoa_hoc|sinh_hoc|ngu_van|lich_su|dia_ly|tieng_anh|tin_hoc|gdkt_pl|khac","suggestedChapters":["..."],"suggestedTitle":"..."}';
+    const jsonHint = '{"rawText":"...","ocrConfidence":0.95,"suggestedGrade":"10|11|12","suggestedSubject":"toan|vat_ly|hoa_hoc|sinh_hoc|ngu_van|lich_su|dia_ly|tieng_anh|tin_hoc|gdkt_pl|khac","suggestedChapters":["..."],"suggestedTitle":"...","diagramBoxes":[[ymin,xmin,ymax,xmax]]}';
     const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
     const bearApiActive = isBearApiConfigured();
     const runVisionWithFallback = async (params) => {
@@ -9807,7 +9889,7 @@ var DocumentExtractionService = class {
             allowCrossProviderRescue: !opts?.forceMistralOcr,
             groqRescueModelId: GROQ_SCAN_VISION_MODEL,
             cacheInput: {
-              ocrKind: opts?.forceMistralOcr ? "pdf_mistral_ocr_v1" : "image_fast_v6_bearapi_verbatim",
+              ocrKind: opts?.forceMistralOcr ? "pdf_mistral_ocr_v2_diagram_boxes" : "image_fast_v7_diagram_boxes",
               mimeType: file.mimeType,
               sha256: contentHash
             },
@@ -9815,8 +9897,10 @@ var DocumentExtractionService = class {
             runWithModel: async (modelId) => {
               const ocrPrompt = [
                 "SAO CH\xC9P NGUY\xCAN V\u0102N 100% to\xE0n b\u1ED9 v\u0103n b\u1EA3n, c\xF4ng th\u1EE9c, k\xFD hi\u1EC7u, d\u1EA5u c\xE2u v\xE0 ch\u1EEF vi\u1EBFt tay trong trang \u1EA3nh n\xE0y t\u1EEB tr\xEAn xu\u1ED1ng d\u01B0\u1EDBi.",
-                "- C\u1EA4M TUY\u1EC6T \u0110\u1ED0I b\u1ECF s\xF3t b\u1EA5t k\u1EF3 d\xF2ng, \u0111o\u1EA1n, k\xFD hi\u1EC7u hay c\xF4ng th\u1EE9c n\xE0o.",
+                "- C\u1EA4M TUY\u1EC6T \u0110\u1ED0I b\u1ECF s\xF3t b\u1EA5t k\u1EF3 d\xF2ng, \u0111o\u1EA1n, k\xFD hi\u1EC7u hay c\xF4ng th\u1EE9c n\xE0o trong v\u0103n b\u1EA3n ch\xEDnh, \u0111\u1ECBnh l\xED, c\xF4ng th\u1EE9c v\xE0 l\u1ED7i sai c\u1EE7a h\u1ECDc sinh.",
                 "- C\u1EA4M TUY\u1EC6T \u0110\u1ED0I t\u1EF1 \xFD s\u1EEDa l\u1ED7i ch\xEDnh t\u1EA3, s\u1EEDa l\u1ED7i ki\u1EBFn th\u1EE9c, s\u1EEDa c\xF4ng th\u1EE9c sai hay vi\u1EBFt l\u1EA1i c\xE2u c\u1EE7a h\u1ECDc sinh \u2014 h\u1ECDc sinh vi\u1EBFt sai th\u1EBF n\xE0o PH\u1EA2I ch\xE9p y h\u1EC7t nh\u01B0 v\u1EADy, gi\u1EEF nguy\xEAn xu\u1ED1ng d\xF2ng (\\n).",
+                '- QUY T\u1EAEC B\u1EAET BU\u1ED8C V\u1EC0 H\xCCNH V\u1EBC MINH H\u1ECCA: KH\xD4NG tr\xEDch xu\u1EA5t c\xE1c ch\u1EEF c\xE1i/k\xFD hi\u1EC7u \u0111\u01A1n l\u1EBB n\u1EB1m b\xEAn trong h\xECnh v\u1EBD minh h\u1ECDa (\u0111\u1EC9nh/c\u1EA1nh tam gi\xE1c A, B, C, a, b, c; nh\xE3n tr\u1EE5c \u0111\u1ED3 th\u1ECB O, x, y; \u0111i\u1EC3m/nh\xE3n s\u01A1 \u0111\u1ED3...) th\xE0nh c\xE1c d\xF2ng trong "rawText". V\u1EABn sao ch\xE9p 100% v\u0103n b\u1EA3n ch\xEDnh, \u0111\u1ECBnh l\xED, c\xF4ng th\u1EE9c v\xE0 l\u1ED7i sai c\u1EE7a h\u1ECDc sinh.',
+                '- Tr\u01B0\u1EDDng t\xF9y ch\u1ECDn "diagramBoxes": m\u1EA3ng t\u1ECDa \u0111\u1ED9 chu\u1EA9n h\xF3a 0..1000 d\u1EA1ng [[ymin, xmin, ymax, xmax]] bao quanh h\xECnh v\u1EBD/\u0111\u1ED3 th\u1ECB/s\u01A1 \u0111\u1ED3 minh h\u1ECDa tr\xEAn trang (t\u1ED1i \u0111a 3 v\xF9ng); n\u1EBFu trang ch\u1EC9 c\xF3 ch\u1EEF th\xEC \u0111\u1EC3 [].',
                 '- N\u1EBEU \u1EA3nh b\u1ECB m\u1EDD, t\u1ED1i, l\xF3a, b\u1ECB che khu\u1EA5t ho\u1EB7c kh\xF4ng th\u1EC3 nh\xECn r\xF5 ch\u1EEF: KH\xD4NG \u0110\u01AF\u1EE2C t\u1EF1 \u0111o\xE1n hay b\u1ECBa n\u1ED9i dung; \u0111\u1EB7t "ocrConfidence" <= 0.35, \u0111\u1EC3 "rawText": "" (n\u1EBFu to\xE0n trang kh\xF4ng \u0111\u1ECDc \u0111\u01B0\u1EE3c) ho\u1EB7c ghi \u0111\xFAng nh\xE3n "[KH\xD4NG NH\xCCN R\xD5]" t\u1EA1i v\u1ECB tr\xED kh\xF4ng \u0111\u1ECDc \u0111\u01B0\u1EE3c.',
                 '- Nh\u1EADn di\u1EC7n lu\xF4n l\u1EDBp ("10"|"11"|"12"), m\xF4n h\u1ECDc THPT, t\xEAn ch\u01B0\u01A1ng v\xE0 ti\xEAu \u0111\u1EC1 b\xE0i ghi.'
               ].join("\n");
@@ -9835,6 +9919,7 @@ var DocumentExtractionService = class {
           if (!rawText && Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
             rawText = parsed.blocks.map((b) => (b.extractedText || "").trim()).filter(Boolean).join("\n");
           }
+          rawText = compactIsolatedDiagramLabelLines(rawText);
           const readableWithoutMarker = rawText.replace(/\[KHÔNG NHÌN RÕ\]/gi, "").trim();
           if (!readableWithoutMarker) {
             avgConf = Math.min(avgConf, 0.25);
@@ -9855,15 +9940,19 @@ var DocumentExtractionService = class {
     const pages = pass1Results.map((item) => {
       const blocks = buildExtractedBlocksFromRawText(item.rawText, item.pageNum, item.avgConf);
       const finalConf = blocks.length > 0 ? item.avgConf : 0;
-      if (item.rawText && item.parsed.suggestedSubject) {
-        const grade = item.parsed.suggestedGrade === "11" || item.parsed.suggestedGrade === "12" ? item.parsed.suggestedGrade : "10";
-        const subject = item.parsed.suggestedSubject in SUBJECT_LABELS ? item.parsed.suggestedSubject : "khac";
+      if (item.rawText && (item.parsed.suggestedSubject || item.parsed.suggestedTitle)) {
+        const heuristic = item.parsed.suggestedSubject ? null : inferScopeFromContentHeuristic(item.rawText);
+        const grade = item.parsed.suggestedGrade === "11" || item.parsed.suggestedGrade === "12" ? item.parsed.suggestedGrade : item.parsed.suggestedGrade === "10" ? "10" : heuristic?.suggestedGrade || "10";
+        const subject = item.parsed.suggestedSubject && item.parsed.suggestedSubject in SUBJECT_LABELS ? item.parsed.suggestedSubject : heuristic?.suggestedSubject || "khac";
         const textHash = crypto6.createHash("sha256").update(item.rawText.slice(0, 1200)).digest("hex");
         const suggestionObj = {
           suggestedGrade: grade,
           suggestedSubject: subject,
-          suggestedChapters: Array.isArray(item.parsed.suggestedChapters) ? item.parsed.suggestedChapters.slice(0, 4) : [],
-          suggestedTitle: (item.parsed.suggestedTitle || "").trim() || item.file.originalName.replace(/\.[^.]+$/, "") || "T\xE0i li\u1EC7u \xF4n t\u1EADp"
+          suggestedChapters: Array.isArray(item.parsed.suggestedChapters) && item.parsed.suggestedChapters.length > 0 ? item.parsed.suggestedChapters.slice(0, 4) : heuristic?.suggestedChapters || [],
+          suggestedTitle: resolveDisplayTitleFromOcr(
+            item.file.originalName,
+            item.parsed.suggestedTitle
+          )
         };
         recentInlineScopeByTextHash.set(textHash, suggestionObj);
         const prefixKey = normalizeInlineScopePrefixKey(item.rawText);
@@ -9880,11 +9969,13 @@ var DocumentExtractionService = class {
           if (oldestKey) recentInlineScopeByTextHash.delete(oldestKey);
         }
       }
+      const diagramBoxes = sanitizeDiagramBoxes(item.parsed.diagramBoxes);
       return {
         pageNumber: item.pageNum,
         rawText: item.rawText,
         blocks,
-        ocrAverageConfidence: finalConf
+        ocrAverageConfidence: finalConf,
+        ...diagramBoxes.length > 0 ? { diagramBoxes } : {}
       };
     });
     return pages.sort((a, b) => a.pageNumber - b.pageNumber);
@@ -10029,11 +10120,14 @@ function normalizePagesForCanonicalGrading(pages) {
       };
     }).filter((b) => b.extractedText.length > 0);
     const rebuiltRawText = canonicalBlocks.length > 0 ? canonicalBlocks.map((b) => b.extractedText).join("\n") : normalizedRawText;
+    const normalizedDiagramBoxes = sanitizeDiagramBoxes(page.diagramBoxes);
+    const { diagramBoxes: _rawDiagramBoxes, ...pageRest } = page;
     return {
-      ...page,
+      ...pageRest,
       pageNumber,
       rawText: rebuiltRawText,
-      blocks: canonicalBlocks
+      blocks: canonicalBlocks,
+      ...normalizedDiagramBoxes.length > 0 ? { diagramBoxes: normalizedDiagramBoxes } : {}
     };
   });
 }

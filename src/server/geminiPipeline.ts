@@ -67,6 +67,7 @@ import type {
   ClaimStatus,
   CognitiveLevel,
   CoverageStatus,
+  DiagramBox,
   ExamBlueprint,
   ExamBlueprintRow,
   ExamDocument,
@@ -412,12 +413,27 @@ export function compactIsolatedDiagramLabelLines(rawText: string): string {
     .trim();
 }
 
-export function sanitizeDiagramBoxes(raw: unknown): Array<[number, number, number, number]> {
+export function sanitizeDiagramBoxes(raw: unknown): DiagramBox[] {
   if (!Array.isArray(raw)) return [];
-  const valid: Array<[number, number, number, number]> = [];
+  const valid: DiagramBox[] = [];
   for (const item of raw) {
-    if (!Array.isArray(item) || item.length !== 4) continue;
-    const [rawYmin, rawXmin, rawYmax, rawXmax] = item.map((v) => Number(v));
+    let rawYmin: number;
+    let rawXmin: number;
+    let rawYmax: number;
+    let rawXmax: number;
+
+    if (Array.isArray(item) && item.length === 4) {
+      [rawYmin, rawXmin, rawYmax, rawXmax] = item.map((v) => Number(v));
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      rawYmin = Number(obj.ymin);
+      rawXmin = Number(obj.xmin);
+      rawYmax = Number(obj.ymax);
+      rawXmax = Number(obj.xmax);
+    } else {
+      continue;
+    }
+
     if (
       !Number.isFinite(rawYmin) ||
       !Number.isFinite(rawXmin) ||
@@ -441,7 +457,7 @@ export function sanitizeDiagramBoxes(raw: unknown): Array<[number, number, numbe
     const ymax = Math.round(rawYmax);
     const xmax = Math.round(rawXmax);
     if (ymin >= 0 && ymin < ymax && ymax <= 1000 && xmin >= 0 && xmin < xmax && xmax <= 1000) {
-      valid.push([ymin, xmin, ymax, xmax]);
+      valid.push({ ymin, xmin, ymax, xmax });
       if (valid.length >= 3) break;
     }
   }
@@ -1469,11 +1485,15 @@ export function normalizePagesForCanonicalGrading(pages: ExtractedPage[]): Extra
         ? canonicalBlocks.map((b) => b.extractedText).join('\n')
         : normalizedRawText;
 
+    const normalizedDiagramBoxes = sanitizeDiagramBoxes(page.diagramBoxes);
+    const { diagramBoxes: _rawDiagramBoxes, ...pageRest } = page;
+
     return {
-      ...page,
+      ...pageRest,
       pageNumber,
       rawText: rebuiltRawText,
       blocks: canonicalBlocks,
+      ...(normalizedDiagramBoxes.length > 0 ? { diagramBoxes: normalizedDiagramBoxes } : {}),
     };
   });
 }

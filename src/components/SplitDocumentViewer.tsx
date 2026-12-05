@@ -24,6 +24,7 @@ import {
   SUBJECT_LABELS,
   type AnalysisRecord,
   type AnnotationItem,
+  type DiagramBox,
   type ExtractedClaim,
   type KnowledgeCoverageItem,
 } from '../core/types';
@@ -145,7 +146,7 @@ function StatusGlyph({ color }: { color: AnnotationItem['annotationColor'] }) {
 
 interface CroppedDiagramGalleryProps {
   imageSource: File | string | null | undefined;
-  diagramBoxes?: Array<[number, number, number, number]>;
+  diagramBoxes?: Array<DiagramBox | [number, number, number, number]>;
   pageNumber: number;
 }
 
@@ -200,8 +201,20 @@ const CroppedDiagramGallery: React.FC<CroppedDiagramGalleryProps> = ({
 
         const results: string[] = [];
         for (const box of diagramBoxes.slice(0, 3)) {
-          if (!Array.isArray(box) || box.length !== 4) continue;
-          const [ymin, xmin, ymax, xmax] = box;
+          let ymin: number;
+          let xmin: number;
+          let ymax: number;
+          let xmax: number;
+          if (Array.isArray(box) && box.length === 4) {
+            [ymin, xmin, ymax, xmax] = box.map((v) => Number(v));
+          } else if (box && typeof box === 'object' && !Array.isArray(box)) {
+            ymin = Number(box.ymin);
+            xmin = Number(box.xmin);
+            ymax = Number(box.ymax);
+            xmax = Number(box.xmax);
+          } else {
+            continue;
+          }
           if (
             !Number.isFinite(ymin) ||
             !Number.isFinite(xmin) ||

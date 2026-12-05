@@ -96,6 +96,13 @@ export interface ExtractedTextBlock {
   formulaText?: string;
 }
 
+export interface DiagramBox {
+  ymin: number;
+  xmin: number;
+  ymax: number;
+  xmax: number;
+}
+
 export interface ExtractedPage {
   pageNumber: number;
   width?: number;
@@ -104,7 +111,7 @@ export interface ExtractedPage {
   rawText: string;
   blocks: ExtractedTextBlock[];
   ocrAverageConfidence: number;
-  diagramBoxes?: Array<[number, number, number, number]>; // [ymin, xmin, ymax, xmax] normalized 0..1000
+  diagramBoxes?: DiagramBox[]; // normalized 0..1000
 }
 
 export interface ReferenceEvidence {
