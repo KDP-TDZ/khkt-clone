@@ -54,6 +54,7 @@ import {
   UNREADABLE_OCR_MARKER,
   anchorClaimsAndBuildAnnotations,
   hasMeaningfulReadableContent,
+  synthesizeMissingClaimsFromCoverage,
   validateAndApplyVerifierAdjustments,
   type VerifierAdjustment,
 } from '../core/verificationPostProcess.js';
@@ -1698,7 +1699,7 @@ export class KnowledgeAnalysisService {
         '  (a) Công thức, biểu thức & phép toán: kiểm tra từng dấu (+/-), hệ số, số mũ, hàm lượng giác (sin/cos/tan), lượng từ (∀/∃), chiều bất đẳng thức, thứ tự phép toán, cân bằng phương trình hóa học/vật lí và quy tắc xét dấu.',
         '  (b) Đơn vị đo, quy đổi & ví dụ tính toán: kiểm tra chuẩn đơn vị SI/thứ nguyên, hệ số quy đổi đơn vị & hệ đếm, tự tính lại từng phép đổi và từng bước giải trong ví dụ minh họa.',
         '  (c) Định nghĩa, định luật, cơ chế & cú pháp: kiểm tra tính đúng bản chất của khái niệm, đối tượng chịu tác dụng lực/tương tác, quan hệ nhân quả/tỉ lệ (thuận/nghịch, cùng/ngược chiều), giao thức/chuẩn kỹ thuật và quy tắc cú pháp/chỉ số/biên trong lập trình.',
-        '  (d) Điều kiện áp dụng & trường hợp biên (XÉT TRÊN TOÀN BÀI): nếu một định nghĩa, định luật, công thức, phương pháp hoặc cấu trúc thuật toán bỏ sót điều kiện tồn tại/áp dụng bắt buộc (vd: mẫu/hệ số khác 0, điều kiện lí tưởng/bỏ qua ma sát, chiều vectơ, trường hợp biên, điều kiện dừng, quy tắc nhớ hoặc yếu tố cốt lõi của chủ đề) mà TOÀN BỘ BÀI KHÔNG NÊU → BẮT BUỘC đánh PARTIALLY_CORRECT.',
+        '  (d) Điều kiện áp dụng, trường hợp biên & ý bắt buộc (BẮT BUỘC tự kiểm trên từng block được giao, xét trên toàn bài): mọi định nghĩa, công thức, định luật, quy tắc thiếu điều kiện tồn tại/áp dụng (vd: mẫu/hệ số khác 0, điều kiện lí tưởng/bỏ qua ma sát, điều kiện dừng), thiếu vế/trường hợp biên, thiếu đơn vị đo hoặc thiếu phương/chiều mà TOÀN BỘ BÀI KHÔNG NÊU → BẮT BUỘC chấm PARTIALLY_CORRECT kèm errorSpan nguyên văn và shortFix (≤18 từ). Với ý/quy tắc nền tảng bị bỏ sót hoàn toàn (theo Rubric SGK hoặc gắn liền mục lý thuyết đang trình bày) → tạo claim MISSING ngắn gọn (explanation ≤25 từ, correctKnowledge ≤30 từ).',
         '  (e) Ngữ cảnh xuyên trang: CHỈ miễn lỗi thiếu nếu điều kiện/đơn vị đó THỰC SỰ ĐÃ CÓ ở đoạn khác trong bài hoặc trong "NGỮ CẢNH TOÀN BÀI (CHỈ ĐỌC)". Không tạo claim riêng cho tiêu đề/nhãn ngắn kết thúc bằng ":".',
         '',
         'QUY TẮC TRẠNG THÁI & NGUYÊN VĂN:',
@@ -1706,8 +1707,8 @@ export class KnowledgeAnalysisService {
         '- PARTIALLY_CORRECT: Ý chính đúng nhưng thiếu điều kiện áp dụng cốt lõi, thiếu trường hợp quan trọng, thiếu phương/chiều hoặc thiếu quy tắc trọng tâm trên toàn bộ bài.',
         '- CORRECT: Đã tự kiểm ngược đủ 5 trục (a–e), đúng bản chất và đủ điều kiện xét trên toàn bài.',
         rubricMode === 'unscoped'
-          ? '- MISSING: Chỉ dùng khi một mục lý thuyết trong bài bỏ sót hoàn toàn quy tắc/công thức nền tảng đi kèm; không bịa yêu cầu ngoài phạm vi bài.'
-          : '- MISSING: Dùng khi thiếu hẳn yêu cầu bắt buộc của rubric/phạm vi trên toàn bài; không tạo errorSpan giả.',
+          ? '- MISSING: Dùng khi một mục lý thuyết đang trình bày bỏ sót hoàn toàn ý/quy tắc/công thức nền tảng đi kèm (explanation ≤25 từ, correctKnowledge ≤30 từ); không tạo errorSpan giả và không bịa yêu cầu ngoài phạm vi bài.'
+          : '- MISSING: Dùng khi bỏ sót hoàn toàn ý/quy tắc nền tảng bắt buộc của Rubric SGK hoặc phạm vi đang trình bày (explanation ≤25 từ, correctKnowledge ≤30 từ); không tạo errorSpan giả.',
         hasLowConfidenceOcrBlock
           ? '- OCR_UNCERTAIN: Dùng cho đoạn chứa "[KHÔNG NHÌN RÕ]" hoặc ocrConf < 0.65 (không đoán bừa); vẫn chấm nghiêm túc các đoạn rõ.'
           : '- OCR_UNCERTAIN: Chỉ dùng khi có "[KHÔNG NHÌN RÕ]" hoặc mất ký tự không đọc được.',
@@ -1748,7 +1749,7 @@ export class KnowledgeAnalysisService {
     };
 
     const gradingClusters = buildAdaptiveGradingClusters(pages);
-    const shouldRunVerifier = process.env.BEARAPI_VERIFY_MODE === 'on';
+    const shouldRunVerifier = process.env.BEARAPI_VERIFY_MODE !== 'off';
     const effectiveAdaptivePlan = {
       ...adaptivePlan,
       gradeApiCount: 1 as const,
@@ -2450,7 +2451,7 @@ export class KnowledgeAnalysisService {
         `Tầng 3 — PHẢN BIỆN & SĂN LỖI BỎ SÓT ĐỘC LẬP (${subjectName} lớp ${grade}).`,
         'ĐỌC KỸ "BÀI LÀM NGUYÊN BẢN" và rà ngược "CLAIMS ĐÃ CHẤM" (mệnh đề CORRECT chỉ liệt kê blockId để tiết kiệm token — hãy đọc trực tiếp text ở blockId tương ứng):',
         '1) SĂN LỖI SAI BỊ LỌT (CORRECT → INCORRECT hoặc claimIndex: -1): Kiểm ngược công thức (dấu/hệ số/số mũ/sin-cos), đơn vị SI, quy đổi đơn vị/hệ đếm, định nghĩa/định luật, cú pháp/chỉ số lập trình và kết quả tính trong ví dụ. Sai bản chất → thêm vào "adjustments" với errorSpan NGUYÊN VĂN từ bài, shortFix ≤18 từ, explanation, correctKnowledge, reason, evidenceBasis.',
-        '2) SĂN LỖI THIẾU ĐIỀU KIỆN CỐT LÕI (CORRECT → PARTIALLY_CORRECT hoặc claimIndex: -1): Nếu định nghĩa/công thức/định luật/thuật toán thiếu điều kiện áp dụng bắt buộc, trường hợp biên hoặc phương/chiều mà TOÀN BỘ BÀI KHÔNG NÊU → đưa vào "adjustments" với evaluationStatus="PARTIALLY_CORRECT", errorSpan nguyên văn và shortFix nêu rõ ý cần bổ sung.',
+        '2) SĂN LỖI THIẾU ĐIỀU KIỆN & Ý BẮT BUỘC (CORRECT → PARTIALLY_CORRECT hoặc claimIndex: -1): Nếu định nghĩa/công thức/định luật/quy tắc thiếu điều kiện tồn tại/áp dụng, trường hợp biên, đơn vị hoặc phương/chiều mà TOÀN BỘ BÀI KHÔNG NÊU → đưa vào "adjustments" với evaluationStatus="PARTIALLY_CORRECT", errorSpan nguyên văn và shortFix ≤18 từ. Nếu bài bỏ sót HOÀN TOÀN ý/quy tắc nền tảng theo Rubric SGK hoặc gắn liền mục lý thuyết đang trình bày → thêm claimIndex: -1 với evaluationStatus="MISSING", blockId liên quan, concept, explanation ≤25 từ, correctKnowledge ≤30 từ.',
         '3) SỬA MÂU THUẪN: Nếu errorSpan bị điền nhầm đáp án đúng thì sửa về nguyên văn. CHỈ nâng PARTIALLY_CORRECT/MISSING lên CORRECT nếu blockId khác trong bài THỰC SỰ đã nêu đúng điều kiện đó. CẤM hạ INCORRECT xuống CORRECT nếu thiếu evidenceBasis chắc chắn.',
         '4) CHỈ trả mục thực sự cần chỉnh/bổ sung trong "adjustments" (reason/explanation ≤25 từ). Nếu đã rà từng block mà không sót lỗi nào thì trả {"adjustments":[]}.',
         '',
@@ -2542,17 +2543,9 @@ export class KnowledgeAnalysisService {
     ).length;
 
     // 1-API Verifier checking the unified grading output against the full document context.
-    // Skip sequential verification when primary Gemini grading succeeded cleanly without fallback.
-    const primaryUsedFallback = anyGradeUsedFallback || Boolean(primaryRoutedResult.usedFallback);
-    const primarySucceededWithGemini =
-      !primaryUsedFallback &&
-      initialClaims.length > 0 &&
-      gradeModelsUsed.length > 0 &&
-      gradeModelsUsed.every((m) => isGeminiModelId(m));
-    const shouldExecuteVerifySlice =
-      process.env.BEARAPI_VERIFY_MODE !== 'off' &&
-      !primarySucceededWithGemini &&
-      (primaryUsedFallback || initialClaims.length === 0);
+    // Always run independent verification (unless explicitly disabled via BEARAPI_VERIFY_MODE=off)
+    // to maximize detection of missed errors, missing conditions, and missing core concepts.
+    const shouldExecuteVerifySlice = process.env.BEARAPI_VERIFY_MODE !== 'off';
 
     if (shouldExecuteVerifySlice && indexedAllClaims.length > 0) {
       const slot1Provider = gradeProvidersUsed[0] || 'groq';
@@ -2567,31 +2560,15 @@ export class KnowledgeAnalysisService {
         if (v1.modelUsed) verifyModelsUsed.push(v1.modelUsed);
         collectedAdjustments.push(...v1.adjustments);
       }
-    } else if (primarySucceededWithGemini) {
-      verifyExecutedApiCount = 0;
     }
 
-    // Strictly validate & reconcile verifier adjustments before anchoring
+    // Strictly validate & reconcile verifier adjustments before coverage sync & anchoring
     const reconciliation = validateAndApplyVerifierAdjustments(
       initialClaims,
       collectedAdjustments,
       pages
     );
     verifyAdjustmentsCount = reconciliation.appliedCount;
-
-    // Enforce block-level OCR safeguard, reconcile whole-document context inheritance, verify exact errorSpan offsets, sort by document order, and build deduplicated annotations
-    const anchoredResult = anchorClaimsAndBuildAnnotations({
-      claims: reconciliation.claims,
-      pages,
-      ocrConfirmed,
-    });
-    const claims = anchoredResult.claims;
-    const annotations = anchoredResult.annotations;
-
-    const modelUsed =
-      gradeModelsUsed.length > 1
-        ? Array.from(new Set(gradeModelsUsed)).join(' + ')
-        : primaryRoutedResult.actualModel;
 
     // Reconcile coverageItems strictly against the pre-built FixedRubric when textbook rubric exists
     let coverageItems: KnowledgeCoverageItem[] = [];
@@ -2634,6 +2611,29 @@ export class KnowledgeAnalysisService {
         };
       });
     }
+
+    // Automatically synchronize unrepresented MISSING coverageItems into anchored MISSING claims
+    const coverageSyncedClaims = synthesizeMissingClaimsFromCoverage({
+      claims: reconciliation.claims,
+      coverageItems,
+      pages,
+      subject,
+      defaultChapter: selectedChapters[0] || scope || 'Toàn bộ tài liệu',
+    });
+
+    // Enforce block-level OCR safeguard, reconcile whole-document context inheritance, verify exact errorSpan offsets, sort by document order, and build deduplicated annotations
+    const anchoredResult = anchorClaimsAndBuildAnnotations({
+      claims: coverageSyncedClaims.claims,
+      pages,
+      ocrConfirmed,
+    });
+    const claims = anchoredResult.claims;
+    const annotations = anchoredResult.annotations;
+
+    const modelUsed =
+      gradeModelsUsed.length > 1
+        ? Array.from(new Set(gradeModelsUsed)).join(' + ')
+        : primaryRoutedResult.actualModel;
 
     const hasTextbook = Boolean(textbookReferenceId && retrievedHits.length > 0);
     const hasValidScope = rubricMode !== 'unscoped';

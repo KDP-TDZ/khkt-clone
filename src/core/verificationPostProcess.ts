@@ -9,6 +9,8 @@ import type {
   ExtractedClaim,
   ExtractedPage,
   ExtractedTextBlock,
+  KnowledgeCoverageItem,
+  SubjectId,
 } from './types.js';
 
 export const OCR_PAGE_LOW_CONFIDENCE_THRESHOLD = 0.55;
@@ -173,35 +175,51 @@ export function validateAndApplyVerifierAdjustments(
       targetIdx = adj.claimIndex;
     }
 
-    // Handle verifier surfacing a brand-new missed error (claimIndex === -1 and no target found)
-    if (targetIdx < 0 && adj.claimIndex === -1 && (nextStatus === 'INCORRECT' || nextStatus === 'PARTIALLY_CORRECT')) {
+    // Handle verifier surfacing a brand-new missed error or missing knowledge item (claimIndex === -1 and no target found)
+    if (
+      targetIdx < 0 &&
+      adj.claimIndex === -1 &&
+      (nextStatus === 'INCORRECT' || nextStatus === 'PARTIALLY_CORRECT' || nextStatus === 'MISSING')
+    ) {
+      const isMissingStatus = nextStatus === 'MISSING';
       const sourceText = (adj.sourceText || '').trim();
-      if (sourceText.length < 2) {
+      const conceptText = (adj.concept || '').trim();
+      const effectiveText = isMissingStatus
+        ? sourceText || conceptText || (adj.explanation || adj.correctKnowledge || '').trim()
+        : sourceText;
+      if (effectiveText.length < 2) {
         rejectedCount += 1;
         continue;
       }
 
-      // Verify block / text grounding before adding
+      // Verify block / text grounding before adding (MISSING never draws an underline)
       const blockInfo = adj.blockId ? blockLookup.get(adj.blockId) : undefined;
       const targetText = blockInfo?.block.extractedText || '';
-      const anchor = targetText
-        ? verifyAndAnchorErrorSpan({
-            blockText: targetText,
-            errorSpan: adj.errorSpan,
-            sourceText,
-            contextBefore: adj.contextBefore,
-            contextAfter: adj.contextAfter,
-          })
-        : null;
+      const anchor =
+        !isMissingStatus && targetText
+          ? verifyAndAnchorErrorSpan({
+              blockText: targetText,
+              errorSpan: adj.errorSpan,
+              sourceText,
+              contextBefore: adj.contextBefore,
+              contextAfter: adj.contextAfter,
+            })
+          : null;
 
-      // Prevent duplicate claim on same block & span
-      const dupKey = normalizeCompactKey(adj.errorSpan || sourceText);
-      const isDuplicate = claims.some(
-        (existing) =>
-          existing.blockId === adj.blockId &&
-          existing.evaluationStatus === nextStatus &&
-          normalizeCompactKey(existing.errorSpan || existing.sourceText) === dupKey
+      // Prevent duplicate claim on same block & span (or same concept for MISSING)
+      const dupKey = normalizeCompactKey(
+        isMissingStatus ? conceptText || effectiveText : adj.errorSpan || sourceText
       );
+      const isDuplicate = claims.some((existing) => {
+        if (existing.evaluationStatus !== nextStatus) return false;
+        if (isMissingStatus) {
+          return normalizeCompactKey(existing.concept || existing.sourceText) === dupKey;
+        }
+        return (
+          existing.blockId === adj.blockId &&
+          normalizeCompactKey(existing.errorSpan || existing.sourceText) === dupKey
+        );
+      });
       if (isDuplicate) {
         rejectedCount += 1;
         notes.push('Bỏ qua lỗi bổ sung bị trùng lặp từ bước Dò.');
@@ -209,27 +227,38 @@ export function validateAndApplyVerifierAdjustments(
       }
 
       const template = claims[0];
+      const fallbackLastPage = pages[pages.length - 1];
+      const fallbackBlock =
+        !blockInfo && isMissingStatus
+          ? fallbackLastPage?.blocks?.[fallbackLastPage.blocks.length - 1]
+          : undefined;
+      const resolvedBlockId = blockInfo?.block.blockId || adj.blockId || fallbackBlock?.blockId;
+      const resolvedPage =
+        blockInfo?.pageNumber || adj.sourcePage || fallbackLastPage?.pageNumber || 1;
       const newClaim: ExtractedClaim = {
         claimId: `claim_verify_${claims.length + 1}`,
-        sourceText,
-        normalizedMeaning: (adj.concept || sourceText).slice(0, 120),
+        sourceText: isMissingStatus ? sourceText : sourceText,
+        normalizedMeaning: (conceptText || effectiveText).slice(0, 120),
         subject: template?.subject || 'khac',
         chapter: (adj.chapter || template?.chapter || 'Toàn bộ tài liệu').trim(),
-        concept: (adj.concept || 'Nội dung phát hiện thêm khi dò chéo').trim(),
+        concept: (
+          conceptText ||
+          (isMissingStatus ? effectiveText.slice(0, 120) : 'Nội dung phát hiện thêm khi dò chéo')
+        ).trim(),
         importanceLevel: nextStatus === 'INCORRECT' ? 'core' : 'supporting',
         importanceWeight: nextStatus === 'INCORRECT' ? 3 : 2,
-        sourcePage: blockInfo?.pageNumber || adj.sourcePage || 1,
-        blockId: blockInfo?.block.blockId || adj.blockId,
-        blockIds: blockInfo?.block.blockId ? [blockInfo.block.blockId] : undefined,
-        errorSpan: anchor?.verifiedSpan || adj.errorSpan?.trim() || undefined,
-        startOffset: anchor?.startOffset,
-        endOffset: anchor?.endOffset,
-        contextBefore: adj.contextBefore?.trim() || undefined,
-        contextAfter: adj.contextAfter?.trim() || undefined,
-        locationStatus: anchor?.locationStatus || 'unverified',
+        sourcePage: resolvedPage,
+        blockId: resolvedBlockId,
+        blockIds: resolvedBlockId ? [resolvedBlockId] : undefined,
+        errorSpan: isMissingStatus ? undefined : anchor?.verifiedSpan || adj.errorSpan?.trim() || undefined,
+        startOffset: isMissingStatus ? undefined : anchor?.startOffset,
+        endOffset: isMissingStatus ? undefined : anchor?.endOffset,
+        contextBefore: isMissingStatus ? undefined : adj.contextBefore?.trim() || undefined,
+        contextAfter: isMissingStatus ? undefined : adj.contextAfter?.trim() || undefined,
+        locationStatus: isMissingStatus ? 'anchor_missing' : anchor?.locationStatus || 'unverified',
         verificationNote: `Bước Dò bổ sung: ${reason}`,
         shortFix: (adj.shortFix || adj.suggestedFix || adj.correctKnowledge || '').trim() || undefined,
-        ocrConfidence: blockInfo?.block.confidence ?? 0.9,
+        ocrConfidence: isMissingStatus ? 1 : blockInfo?.block.confidence ?? 0.9,
         knowledgeType: 'textbook_core',
         evaluationStatus: nextStatus,
         explanation: (adj.explanation || reason).trim(),
@@ -488,7 +517,8 @@ export function reconcileClaimsWithWholeDocumentContext(
 
   for (let i = 0; i < claims.length; i += 1) {
     const claim = claims[i];
-    if (!isOmissionOnlyExplanation(claim)) {
+    // Coverage-synthesized MISSING claims reflect whole-document rubric/scope omissions; never drop them via local heuristics.
+    if (claim.claimId.startsWith('claim_cov_missing_') || !isOmissionOnlyExplanation(claim)) {
       outClaims.push(claim);
       continue;
     }
@@ -614,6 +644,196 @@ export function reconcileClaimsWithWholeDocumentContext(
   }
 
   return { claims: outClaims, contextUpgradedCount };
+}
+
+function isCoverageItemRepresentedByClaim(
+  cov: KnowledgeCoverageItem,
+  claim: ExtractedClaim
+): boolean {
+  if (claim.evaluationStatus !== 'MISSING' && claim.evaluationStatus !== 'PARTIALLY_CORRECT') {
+    return false;
+  }
+
+  const covKey = normalizeCompactKey(cov.concept || '');
+  const claimConceptKey = normalizeCompactKey(claim.concept || '');
+  if (
+    covKey &&
+    claimConceptKey &&
+    (covKey === claimConceptKey ||
+      (covKey.length >= 8 && claimConceptKey.includes(covKey)) ||
+      (claimConceptKey.length >= 8 && covKey.includes(claimConceptKey)))
+  ) {
+    return true;
+  }
+
+  const covConceptTokens = Array.from(new Set(extractAcademicContextTokens(cov.concept || '')));
+  if (covConceptTokens.length === 0) return false;
+
+  const claimTokenSet = new Set(
+    extractAcademicContextTokens(
+      `${claim.concept || ''} ${claim.explanation || ''} ${claim.shortFix || ''} ${claim.correctKnowledge || ''} ${claim.sourceText || ''}`
+    )
+  );
+  if (claimTokenSet.size === 0) return false;
+
+  const matched = covConceptTokens.filter((tok) => claimTokenSet.has(tok)).length;
+  if (covConceptTokens.length >= 2) {
+    return matched / covConceptTokens.length >= 0.6;
+  }
+  return matched === 1 && covConceptTokens[0].length >= 5;
+}
+
+/**
+ * Synchronizes reconciled `coverageItems` with `status === 'MISSING'` into concrete `MISSING` claims
+ * anchored to the most relevant block (matching chapter/concept) or the final block of the document,
+ * skipping items already represented by an existing `MISSING` or `PARTIALLY_CORRECT` claim.
+ */
+export function synthesizeMissingClaimsFromCoverage(params: {
+  claims: ExtractedClaim[];
+  coverageItems: KnowledgeCoverageItem[];
+  pages: ExtractedPage[];
+  subject?: SubjectId;
+  defaultChapter?: string;
+}): { claims: ExtractedClaim[]; addedCount: number } {
+  const { coverageItems, pages } = params;
+  const outClaims: ExtractedClaim[] = params.claims.map((c) => ({ ...c }));
+  if (!Array.isArray(coverageItems) || coverageItems.length === 0) {
+    return { claims: outClaims, addedCount: 0 };
+  }
+
+  const sortedPages = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  const orderedBlocks: Array<{
+    blockId: string;
+    pageNumber: number;
+    tokens: Set<string>;
+  }> = [];
+  for (const page of sortedPages) {
+    for (const block of page.blocks || []) {
+      orderedBlocks.push({
+        blockId: block.blockId,
+        pageNumber: page.pageNumber,
+        tokens: new Set(extractAcademicContextTokens(block.extractedText || '')),
+      });
+    }
+  }
+  const lastDocBlock = orderedBlocks[orderedBlocks.length - 1];
+  const fallbackPageNumber =
+    lastDocBlock?.pageNumber || sortedPages[sortedPages.length - 1]?.pageNumber || 1;
+
+  let addedCount = 0;
+
+  for (const cov of coverageItems) {
+    if (!cov || cov.status !== 'MISSING') continue;
+    const concept = (cov.concept || '').trim();
+    if (!concept) continue;
+
+    if (outClaims.some((existing) => isCoverageItemRepresentedByClaim(cov, existing))) {
+      continue;
+    }
+
+    const conceptTokens = Array.from(new Set(extractAcademicContextTokens(concept)));
+    const chapterTokens = Array.from(new Set(extractAcademicContextTokens(cov.chapter || '')));
+    const additionTokens = Array.from(
+      new Set(extractAcademicContextTokens(cov.suggestedAddition || ''))
+    );
+
+    let bestBlock: { blockId: string; pageNumber: number } | undefined;
+    let bestScore = 0;
+
+    for (const b of orderedBlocks) {
+      let score = 0;
+      for (const tok of conceptTokens) {
+        if (b.tokens.has(tok)) score += 3;
+      }
+      for (const tok of chapterTokens) {
+        if (b.tokens.has(tok)) score += 2;
+      }
+      for (const tok of additionTokens) {
+        if (b.tokens.has(tok)) score += 1;
+      }
+      if (score > 0 && score >= bestScore) {
+        bestScore = score;
+        bestBlock = { blockId: b.blockId, pageNumber: b.pageNumber };
+      }
+    }
+
+    if (!bestBlock && cov.chapter) {
+      const covChapterKey = normalizeCompactKey(cov.chapter);
+      for (let i = outClaims.length - 1; i >= 0; i -= 1) {
+        const existing = outClaims[i];
+        if (!existing.blockId) continue;
+        const existingChapterKey = normalizeCompactKey(existing.chapter || '');
+        if (
+          existingChapterKey &&
+          covChapterKey &&
+          (existingChapterKey === covChapterKey ||
+            existingChapterKey.includes(covChapterKey) ||
+            covChapterKey.includes(existingChapterKey))
+        ) {
+          bestBlock = { blockId: existing.blockId, pageNumber: existing.sourcePage || fallbackPageNumber };
+          break;
+        }
+      }
+    }
+
+    const anchorBlockId = bestBlock?.blockId || lastDocBlock?.blockId;
+    const anchorPage = bestBlock?.pageNumber || fallbackPageNumber;
+    const template = outClaims[0];
+    const suggestedAddition = (cov.suggestedAddition || '').trim();
+    const shortFix = (
+      suggestedAddition || `Bổ sung ý trọng tâm: ${concept}`
+    ).slice(0, 140);
+    const weight: 1 | 2 | 3 =
+      cov.importanceWeight === 3 ? 3 : cov.importanceWeight === 1 ? 1 : 2;
+    const itemSuffix = (cov.itemId || `${addedCount + 1}`).replace(/[^a-zA-Z0-9_-]/g, '');
+
+    outClaims.push({
+      claimId: `claim_cov_missing_${itemSuffix || addedCount + 1}`,
+      sourceText: '',
+      normalizedMeaning: concept.slice(0, 120),
+      subject: params.subject || template?.subject || 'khac',
+      chapter: (
+        cov.chapter ||
+        params.defaultChapter ||
+        template?.chapter ||
+        'Toàn bộ tài liệu'
+      ).trim(),
+      concept,
+      importanceLevel: weight === 3 ? 'core' : weight === 1 ? 'detail' : 'supporting',
+      importanceWeight: weight,
+      sourcePage: anchorPage,
+      blockId: anchorBlockId,
+      blockIds: anchorBlockId ? [anchorBlockId] : undefined,
+      locationStatus: 'anchor_missing',
+      verificationNote: 'Tự động đồng bộ từ mục kiến thức còn thiếu theo phạm vi/SGK.',
+      shortFix,
+      ocrConfidence: 1,
+      knowledgeType: 'textbook_core',
+      evaluationStatus: 'MISSING',
+      explanation: suggestedAddition
+        ? `Thiếu ý trọng tâm "${concept}". ${suggestedAddition}`
+        : `Thiếu ý trọng tâm "${concept}" theo phạm vi/SGK.`,
+      correctKnowledge: (cov.referenceExcerpt || suggestedAddition || concept).trim(),
+      suggestedFix: shortFix,
+      evidences: cov.referenceExcerpt
+        ? [
+            {
+              evidenceId: `ev_cov_${itemSuffix || addedCount + 1}`,
+              sourceType: 'textbook',
+              title: cov.chapter || 'SGK tham chiếu',
+              excerpt: cov.referenceExcerpt,
+              ...(typeof cov.referencePage === 'number' && cov.referencePage > 0
+                ? { pageNumber: cov.referencePage }
+                : {}),
+              ...(cov.matchedChunkId ? { chunkId: cov.matchedChunkId } : {}),
+            },
+          ]
+        : [],
+    });
+    addedCount += 1;
+  }
+
+  return { claims: outClaims, addedCount };
 }
 
 /**

@@ -523,25 +523,46 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
     return targets;
   }, [analysis.annotations, orderedClaims, currentPageNumber, filterMode, claimOrderNumberMap]);
 
-  // Dedicated MISSING claim anchors grouped by blockId (or page-end) so missing content never draws fake underlines
+  // Dedicated MISSING claim anchors + PARTIALLY_CORRECT (unverified span) fallback pills grouped by blockId,
+  // synchronized with filterMode so missing/condition pills never draw fake underlines and respect active filters.
   const missingAnchorsByBlock = useMemo(() => {
     const byBlock = new Map<string, ExtractedClaim[]>();
     const pageEnd: ExtractedClaim[] = [];
+    const showMissingAndPartialPills =
+      filterMode === 'all' || filterMode === 'errors' || filterMode === 'partial';
+    if (!showMissingAndPartialPills) {
+      return { byBlock, pageEnd };
+    }
+
     const currentBlockIds = new Set((currentPage?.blocks || []).map((b) => b.blockId));
 
     for (const claim of orderedClaims) {
-      if (claim.evaluationStatus !== 'MISSING') continue;
       if ((claim.sourcePage || 1) !== currentPageNumber) continue;
-      if (claim.blockId && currentBlockIds.has(claim.blockId)) {
+
+      if (claim.evaluationStatus === 'MISSING') {
+        if (claim.blockId && currentBlockIds.has(claim.blockId)) {
+          const list = byBlock.get(claim.blockId) || [];
+          list.push(claim);
+          byBlock.set(claim.blockId, list);
+        } else {
+          pageEnd.push(claim);
+        }
+        continue;
+      }
+
+      if (
+        claim.evaluationStatus === 'PARTIALLY_CORRECT' &&
+        claim.locationStatus === 'unverified' &&
+        claim.blockId &&
+        currentBlockIds.has(claim.blockId)
+      ) {
         const list = byBlock.get(claim.blockId) || [];
         list.push(claim);
         byBlock.set(claim.blockId, list);
-      } else {
-        pageEnd.push(claim);
       }
     }
     return { byBlock, pageEnd };
-  }, [orderedClaims, currentPage, currentPageNumber]);
+  }, [orderedClaims, currentPage, currentPageNumber, filterMode]);
 
   const pageBoundingBoxAnnotations = useMemo(
     () => (analysis.annotations || []).filter((a) => a.pageNumber === currentPageNumber && a.boundingBox),
@@ -626,6 +647,14 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
         {missingClaims.map((claim) => {
           const orderNum = claimOrderNumberMap.get(claim.claimId);
           const isSelected = selectedClaimId === claim.claimId;
+          const isPartialConditionFallback = claim.evaluationStatus === 'PARTIALLY_CORRECT';
+          const pillPrefix = isPartialConditionFallback ? 'Thiếu điều kiện' : 'Thiếu ý';
+          const pillLabel = isPartialConditionFallback
+            ? claim.concept || claim.shortFix || 'Cần bổ sung điều kiện'
+            : claim.concept || 'Nội dung cần bổ sung';
+          const pillTitle = isPartialConditionFallback
+            ? 'Thiếu thông tin / điều kiện tại đoạn này — Nhấp để xem chi tiết bên phải'
+            : 'Ý kiến thức còn thiếu — Nhấp để xem chi tiết bên phải';
           return (
             <button
               key={`${keyPrefix}_miss_${claim.claimId}`}
@@ -636,8 +665,10 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
               }}
               type="button"
               onClick={() => selectClaimFromLeft(claim.claimId)}
-              title="Ý kiến thức còn thiếu — Nhấp để xem chi tiết bên phải"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed text-xs font-medium transition-all cursor-pointer ${
+              title={pillTitle}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                isPartialConditionFallback ? 'border-solid' : 'border-dashed'
+              } text-xs font-medium transition-all cursor-pointer ${
                 isSelected
                   ? 'border-amber-600 bg-amber-100 dark:bg-amber-900/60 text-amber-950 dark:text-amber-100 ring-2 ring-amber-400/80'
                   : 'border-amber-400 dark:border-amber-700 bg-amber-50/85 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-900/50'
@@ -648,7 +679,9 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
                   {orderNum}
                 </span>
               )}
-              <span>Thiếu ý: {claim.concept || 'Nội dung cần bổ sung'}</span>
+              <span>
+                {pillPrefix}: {pillLabel}
+              </span>
             </button>
           );
         })}

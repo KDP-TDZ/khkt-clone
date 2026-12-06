@@ -8528,52 +8528,65 @@ function validateAndApplyVerifierAdjustments(originalClaims, adjustments, pages)
     if (targetIdx < 0 && typeof adj.claimIndex === "number" && Number.isInteger(adj.claimIndex) && adj.claimIndex >= 0 && adj.claimIndex < claims.length) {
       targetIdx = adj.claimIndex;
     }
-    if (targetIdx < 0 && adj.claimIndex === -1 && (nextStatus === "INCORRECT" || nextStatus === "PARTIALLY_CORRECT")) {
+    if (targetIdx < 0 && adj.claimIndex === -1 && (nextStatus === "INCORRECT" || nextStatus === "PARTIALLY_CORRECT" || nextStatus === "MISSING")) {
+      const isMissingStatus = nextStatus === "MISSING";
       const sourceText = (adj.sourceText || "").trim();
-      if (sourceText.length < 2) {
+      const conceptText = (adj.concept || "").trim();
+      const effectiveText = isMissingStatus ? sourceText || conceptText || (adj.explanation || adj.correctKnowledge || "").trim() : sourceText;
+      if (effectiveText.length < 2) {
         rejectedCount += 1;
         continue;
       }
       const blockInfo = adj.blockId ? blockLookup.get(adj.blockId) : void 0;
       const targetText = blockInfo?.block.extractedText || "";
-      const anchor = targetText ? verifyAndAnchorErrorSpan({
+      const anchor = !isMissingStatus && targetText ? verifyAndAnchorErrorSpan({
         blockText: targetText,
         errorSpan: adj.errorSpan,
         sourceText,
         contextBefore: adj.contextBefore,
         contextAfter: adj.contextAfter
       }) : null;
-      const dupKey = normalizeCompactKey(adj.errorSpan || sourceText);
-      const isDuplicate = claims.some(
-        (existing) => existing.blockId === adj.blockId && existing.evaluationStatus === nextStatus && normalizeCompactKey(existing.errorSpan || existing.sourceText) === dupKey
+      const dupKey = normalizeCompactKey(
+        isMissingStatus ? conceptText || effectiveText : adj.errorSpan || sourceText
       );
+      const isDuplicate = claims.some((existing) => {
+        if (existing.evaluationStatus !== nextStatus) return false;
+        if (isMissingStatus) {
+          return normalizeCompactKey(existing.concept || existing.sourceText) === dupKey;
+        }
+        return existing.blockId === adj.blockId && normalizeCompactKey(existing.errorSpan || existing.sourceText) === dupKey;
+      });
       if (isDuplicate) {
         rejectedCount += 1;
         notes.push("B\u1ECF qua l\u1ED7i b\u1ED5 sung b\u1ECB tr\xF9ng l\u1EB7p t\u1EEB b\u01B0\u1EDBc D\xF2.");
         continue;
       }
       const template = claims[0];
+      const fallbackLastPage = pages[pages.length - 1];
+      const fallbackBlock = !blockInfo && isMissingStatus ? fallbackLastPage?.blocks?.[fallbackLastPage.blocks.length - 1] : void 0;
+      const resolvedBlockId = blockInfo?.block.blockId || adj.blockId || fallbackBlock?.blockId;
+      const resolvedPage = blockInfo?.pageNumber || adj.sourcePage || fallbackLastPage?.pageNumber || 1;
       const newClaim = {
         claimId: `claim_verify_${claims.length + 1}`,
-        sourceText,
-        normalizedMeaning: (adj.concept || sourceText).slice(0, 120),
+        sourceText: isMissingStatus ? sourceText : sourceText,
+        normalizedMeaning: (conceptText || effectiveText).slice(0, 120),
         subject: template?.subject || "khac",
         chapter: (adj.chapter || template?.chapter || "To\xE0n b\u1ED9 t\xE0i li\u1EC7u").trim(),
-        concept: (adj.concept || "N\u1ED9i dung ph\xE1t hi\u1EC7n th\xEAm khi d\xF2 ch\xE9o").trim(),
+        concept: (conceptText || (isMissingStatus ? effectiveText.slice(0, 120) : "N\u1ED9i dung ph\xE1t hi\u1EC7n th\xEAm khi d\xF2 ch\xE9o")).trim(),
         importanceLevel: nextStatus === "INCORRECT" ? "core" : "supporting",
         importanceWeight: nextStatus === "INCORRECT" ? 3 : 2,
-        sourcePage: blockInfo?.pageNumber || adj.sourcePage || 1,
-        blockId: blockInfo?.block.blockId || adj.blockId,
-        blockIds: blockInfo?.block.blockId ? [blockInfo.block.blockId] : void 0,
-        errorSpan: anchor?.verifiedSpan || adj.errorSpan?.trim() || void 0,
-        startOffset: anchor?.startOffset,
-        endOffset: anchor?.endOffset,
-        contextBefore: adj.contextBefore?.trim() || void 0,
-        contextAfter: adj.contextAfter?.trim() || void 0,
-        locationStatus: anchor?.locationStatus || "unverified",
+        sourcePage: resolvedPage,
+        blockId: resolvedBlockId,
+        blockIds: resolvedBlockId ? [resolvedBlockId] : void 0,
+        errorSpan: isMissingStatus ? void 0 : anchor?.verifiedSpan || adj.errorSpan?.trim() || void 0,
+        startOffset: isMissingStatus ? void 0 : anchor?.startOffset,
+        endOffset: isMissingStatus ? void 0 : anchor?.endOffset,
+        contextBefore: isMissingStatus ? void 0 : adj.contextBefore?.trim() || void 0,
+        contextAfter: isMissingStatus ? void 0 : adj.contextAfter?.trim() || void 0,
+        locationStatus: isMissingStatus ? "anchor_missing" : anchor?.locationStatus || "unverified",
         verificationNote: `B\u01B0\u1EDBc D\xF2 b\u1ED5 sung: ${reason}`,
         shortFix: (adj.shortFix || adj.suggestedFix || adj.correctKnowledge || "").trim() || void 0,
-        ocrConfidence: blockInfo?.block.confidence ?? 0.9,
+        ocrConfidence: isMissingStatus ? 1 : blockInfo?.block.confidence ?? 0.9,
         knowledgeType: "textbook_core",
         evaluationStatus: nextStatus,
         explanation: (adj.explanation || reason).trim(),
@@ -8772,7 +8785,7 @@ function reconcileClaimsWithWholeDocumentContext(claims, pages) {
   const outClaims = [];
   for (let i = 0; i < claims.length; i += 1) {
     const claim = claims[i];
-    if (!isOmissionOnlyExplanation(claim)) {
+    if (claim.claimId.startsWith("claim_cov_missing_") || !isOmissionOnlyExplanation(claim)) {
       outClaims.push(claim);
       continue;
     }
@@ -8864,6 +8877,134 @@ function reconcileClaimsWithWholeDocumentContext(claims, pages) {
     });
   }
   return { claims: outClaims, contextUpgradedCount };
+}
+function isCoverageItemRepresentedByClaim(cov, claim) {
+  if (claim.evaluationStatus !== "MISSING" && claim.evaluationStatus !== "PARTIALLY_CORRECT") {
+    return false;
+  }
+  const covKey = normalizeCompactKey(cov.concept || "");
+  const claimConceptKey = normalizeCompactKey(claim.concept || "");
+  if (covKey && claimConceptKey && (covKey === claimConceptKey || covKey.length >= 8 && claimConceptKey.includes(covKey) || claimConceptKey.length >= 8 && covKey.includes(claimConceptKey))) {
+    return true;
+  }
+  const covConceptTokens = Array.from(new Set(extractAcademicContextTokens(cov.concept || "")));
+  if (covConceptTokens.length === 0) return false;
+  const claimTokenSet = new Set(
+    extractAcademicContextTokens(
+      `${claim.concept || ""} ${claim.explanation || ""} ${claim.shortFix || ""} ${claim.correctKnowledge || ""} ${claim.sourceText || ""}`
+    )
+  );
+  if (claimTokenSet.size === 0) return false;
+  const matched = covConceptTokens.filter((tok) => claimTokenSet.has(tok)).length;
+  if (covConceptTokens.length >= 2) {
+    return matched / covConceptTokens.length >= 0.6;
+  }
+  return matched === 1 && covConceptTokens[0].length >= 5;
+}
+function synthesizeMissingClaimsFromCoverage(params) {
+  const { coverageItems, pages } = params;
+  const outClaims = params.claims.map((c) => ({ ...c }));
+  if (!Array.isArray(coverageItems) || coverageItems.length === 0) {
+    return { claims: outClaims, addedCount: 0 };
+  }
+  const sortedPages = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  const orderedBlocks = [];
+  for (const page of sortedPages) {
+    for (const block of page.blocks || []) {
+      orderedBlocks.push({
+        blockId: block.blockId,
+        pageNumber: page.pageNumber,
+        tokens: new Set(extractAcademicContextTokens(block.extractedText || ""))
+      });
+    }
+  }
+  const lastDocBlock = orderedBlocks[orderedBlocks.length - 1];
+  const fallbackPageNumber = lastDocBlock?.pageNumber || sortedPages[sortedPages.length - 1]?.pageNumber || 1;
+  let addedCount = 0;
+  for (const cov of coverageItems) {
+    if (!cov || cov.status !== "MISSING") continue;
+    const concept = (cov.concept || "").trim();
+    if (!concept) continue;
+    if (outClaims.some((existing) => isCoverageItemRepresentedByClaim(cov, existing))) {
+      continue;
+    }
+    const conceptTokens = Array.from(new Set(extractAcademicContextTokens(concept)));
+    const chapterTokens = Array.from(new Set(extractAcademicContextTokens(cov.chapter || "")));
+    const additionTokens = Array.from(
+      new Set(extractAcademicContextTokens(cov.suggestedAddition || ""))
+    );
+    let bestBlock;
+    let bestScore = 0;
+    for (const b of orderedBlocks) {
+      let score = 0;
+      for (const tok of conceptTokens) {
+        if (b.tokens.has(tok)) score += 3;
+      }
+      for (const tok of chapterTokens) {
+        if (b.tokens.has(tok)) score += 2;
+      }
+      for (const tok of additionTokens) {
+        if (b.tokens.has(tok)) score += 1;
+      }
+      if (score > 0 && score >= bestScore) {
+        bestScore = score;
+        bestBlock = { blockId: b.blockId, pageNumber: b.pageNumber };
+      }
+    }
+    if (!bestBlock && cov.chapter) {
+      const covChapterKey = normalizeCompactKey(cov.chapter);
+      for (let i = outClaims.length - 1; i >= 0; i -= 1) {
+        const existing = outClaims[i];
+        if (!existing.blockId) continue;
+        const existingChapterKey = normalizeCompactKey(existing.chapter || "");
+        if (existingChapterKey && covChapterKey && (existingChapterKey === covChapterKey || existingChapterKey.includes(covChapterKey) || covChapterKey.includes(existingChapterKey))) {
+          bestBlock = { blockId: existing.blockId, pageNumber: existing.sourcePage || fallbackPageNumber };
+          break;
+        }
+      }
+    }
+    const anchorBlockId = bestBlock?.blockId || lastDocBlock?.blockId;
+    const anchorPage = bestBlock?.pageNumber || fallbackPageNumber;
+    const template = outClaims[0];
+    const suggestedAddition = (cov.suggestedAddition || "").trim();
+    const shortFix = (suggestedAddition || `B\u1ED5 sung \xFD tr\u1ECDng t\xE2m: ${concept}`).slice(0, 140);
+    const weight = cov.importanceWeight === 3 ? 3 : cov.importanceWeight === 1 ? 1 : 2;
+    const itemSuffix = (cov.itemId || `${addedCount + 1}`).replace(/[^a-zA-Z0-9_-]/g, "");
+    outClaims.push({
+      claimId: `claim_cov_missing_${itemSuffix || addedCount + 1}`,
+      sourceText: "",
+      normalizedMeaning: concept.slice(0, 120),
+      subject: params.subject || template?.subject || "khac",
+      chapter: (cov.chapter || params.defaultChapter || template?.chapter || "To\xE0n b\u1ED9 t\xE0i li\u1EC7u").trim(),
+      concept,
+      importanceLevel: weight === 3 ? "core" : weight === 1 ? "detail" : "supporting",
+      importanceWeight: weight,
+      sourcePage: anchorPage,
+      blockId: anchorBlockId,
+      blockIds: anchorBlockId ? [anchorBlockId] : void 0,
+      locationStatus: "anchor_missing",
+      verificationNote: "T\u1EF1 \u0111\u1ED9ng \u0111\u1ED3ng b\u1ED9 t\u1EEB m\u1EE5c ki\u1EBFn th\u1EE9c c\xF2n thi\u1EBFu theo ph\u1EA1m vi/SGK.",
+      shortFix,
+      ocrConfidence: 1,
+      knowledgeType: "textbook_core",
+      evaluationStatus: "MISSING",
+      explanation: suggestedAddition ? `Thi\u1EBFu \xFD tr\u1ECDng t\xE2m "${concept}". ${suggestedAddition}` : `Thi\u1EBFu \xFD tr\u1ECDng t\xE2m "${concept}" theo ph\u1EA1m vi/SGK.`,
+      correctKnowledge: (cov.referenceExcerpt || suggestedAddition || concept).trim(),
+      suggestedFix: shortFix,
+      evidences: cov.referenceExcerpt ? [
+        {
+          evidenceId: `ev_cov_${itemSuffix || addedCount + 1}`,
+          sourceType: "textbook",
+          title: cov.chapter || "SGK tham chi\u1EBFu",
+          excerpt: cov.referenceExcerpt,
+          ...typeof cov.referencePage === "number" && cov.referencePage > 0 ? { pageNumber: cov.referencePage } : {},
+          ...cov.matchedChunkId ? { chunkId: cov.matchedChunkId } : {}
+        }
+      ] : []
+    });
+    addedCount += 1;
+  }
+  return { claims: outClaims, addedCount };
 }
 function anchorClaimsAndBuildAnnotations(params) {
   const { pages, ocrConfirmed } = params;
@@ -10285,14 +10426,14 @@ ${h.chunk.content}`
         "  (a) C\xF4ng th\u1EE9c, bi\u1EC3u th\u1EE9c & ph\xE9p to\xE1n: ki\u1EC3m tra t\u1EEBng d\u1EA5u (+/-), h\u1EC7 s\u1ED1, s\u1ED1 m\u0169, h\xE0m l\u01B0\u1EE3ng gi\xE1c (sin/cos/tan), l\u01B0\u1EE3ng t\u1EEB (\u2200/\u2203), chi\u1EC1u b\u1EA5t \u0111\u1EB3ng th\u1EE9c, th\u1EE9 t\u1EF1 ph\xE9p to\xE1n, c\xE2n b\u1EB1ng ph\u01B0\u01A1ng tr\xECnh h\xF3a h\u1ECDc/v\u1EADt l\xED v\xE0 quy t\u1EAFc x\xE9t d\u1EA5u.",
         "  (b) \u0110\u01A1n v\u1ECB \u0111o, quy \u0111\u1ED5i & v\xED d\u1EE5 t\xEDnh to\xE1n: ki\u1EC3m tra chu\u1EA9n \u0111\u01A1n v\u1ECB SI/th\u1EE9 nguy\xEAn, h\u1EC7 s\u1ED1 quy \u0111\u1ED5i \u0111\u01A1n v\u1ECB & h\u1EC7 \u0111\u1EBFm, t\u1EF1 t\xEDnh l\u1EA1i t\u1EEBng ph\xE9p \u0111\u1ED5i v\xE0 t\u1EEBng b\u01B0\u1EDBc gi\u1EA3i trong v\xED d\u1EE5 minh h\u1ECDa.",
         "  (c) \u0110\u1ECBnh ngh\u0129a, \u0111\u1ECBnh lu\u1EADt, c\u01A1 ch\u1EBF & c\xFA ph\xE1p: ki\u1EC3m tra t\xEDnh \u0111\xFAng b\u1EA3n ch\u1EA5t c\u1EE7a kh\xE1i ni\u1EC7m, \u0111\u1ED1i t\u01B0\u1EE3ng ch\u1ECBu t\xE1c d\u1EE5ng l\u1EF1c/t\u01B0\u01A1ng t\xE1c, quan h\u1EC7 nh\xE2n qu\u1EA3/t\u1EC9 l\u1EC7 (thu\u1EADn/ngh\u1ECBch, c\xF9ng/ng\u01B0\u1EE3c chi\u1EC1u), giao th\u1EE9c/chu\u1EA9n k\u1EF9 thu\u1EADt v\xE0 quy t\u1EAFc c\xFA ph\xE1p/ch\u1EC9 s\u1ED1/bi\xEAn trong l\u1EADp tr\xECnh.",
-        "  (d) \u0110i\u1EC1u ki\u1EC7n \xE1p d\u1EE5ng & tr\u01B0\u1EDDng h\u1EE3p bi\xEAn (X\xC9T TR\xCAN TO\xC0N B\xC0I): n\u1EBFu m\u1ED9t \u0111\u1ECBnh ngh\u0129a, \u0111\u1ECBnh lu\u1EADt, c\xF4ng th\u1EE9c, ph\u01B0\u01A1ng ph\xE1p ho\u1EB7c c\u1EA5u tr\xFAc thu\u1EADt to\xE1n b\u1ECF s\xF3t \u0111i\u1EC1u ki\u1EC7n t\u1ED3n t\u1EA1i/\xE1p d\u1EE5ng b\u1EAFt bu\u1ED9c (vd: m\u1EABu/h\u1EC7 s\u1ED1 kh\xE1c 0, \u0111i\u1EC1u ki\u1EC7n l\xED t\u01B0\u1EDFng/b\u1ECF qua ma s\xE1t, chi\u1EC1u vect\u01A1, tr\u01B0\u1EDDng h\u1EE3p bi\xEAn, \u0111i\u1EC1u ki\u1EC7n d\u1EEBng, quy t\u1EAFc nh\u1EDB ho\u1EB7c y\u1EBFu t\u1ED1 c\u1ED1t l\xF5i c\u1EE7a ch\u1EE7 \u0111\u1EC1) m\xE0 TO\xC0N B\u1ED8 B\xC0I KH\xD4NG N\xCAU \u2192 B\u1EAET BU\u1ED8C \u0111\xE1nh PARTIALLY_CORRECT.",
+        "  (d) \u0110i\u1EC1u ki\u1EC7n \xE1p d\u1EE5ng, tr\u01B0\u1EDDng h\u1EE3p bi\xEAn & \xFD b\u1EAFt bu\u1ED9c (B\u1EAET BU\u1ED8C t\u1EF1 ki\u1EC3m tr\xEAn t\u1EEBng block \u0111\u01B0\u1EE3c giao, x\xE9t tr\xEAn to\xE0n b\xE0i): m\u1ECDi \u0111\u1ECBnh ngh\u0129a, c\xF4ng th\u1EE9c, \u0111\u1ECBnh lu\u1EADt, quy t\u1EAFc thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n t\u1ED3n t\u1EA1i/\xE1p d\u1EE5ng (vd: m\u1EABu/h\u1EC7 s\u1ED1 kh\xE1c 0, \u0111i\u1EC1u ki\u1EC7n l\xED t\u01B0\u1EDFng/b\u1ECF qua ma s\xE1t, \u0111i\u1EC1u ki\u1EC7n d\u1EEBng), thi\u1EBFu v\u1EBF/tr\u01B0\u1EDDng h\u1EE3p bi\xEAn, thi\u1EBFu \u0111\u01A1n v\u1ECB \u0111o ho\u1EB7c thi\u1EBFu ph\u01B0\u01A1ng/chi\u1EC1u m\xE0 TO\xC0N B\u1ED8 B\xC0I KH\xD4NG N\xCAU \u2192 B\u1EAET BU\u1ED8C ch\u1EA5m PARTIALLY_CORRECT k\xE8m errorSpan nguy\xEAn v\u0103n v\xE0 shortFix (\u226418 t\u1EEB). V\u1EDBi \xFD/quy t\u1EAFc n\u1EC1n t\u1EA3ng b\u1ECB b\u1ECF s\xF3t ho\xE0n to\xE0n (theo Rubric SGK ho\u1EB7c g\u1EAFn li\u1EC1n m\u1EE5c l\xFD thuy\u1EBFt \u0111ang tr\xECnh b\xE0y) \u2192 t\u1EA1o claim MISSING ng\u1EAFn g\u1ECDn (explanation \u226425 t\u1EEB, correctKnowledge \u226430 t\u1EEB).",
         '  (e) Ng\u1EEF c\u1EA3nh xuy\xEAn trang: CH\u1EC8 mi\u1EC5n l\u1ED7i thi\u1EBFu n\u1EBFu \u0111i\u1EC1u ki\u1EC7n/\u0111\u01A1n v\u1ECB \u0111\xF3 TH\u1EF0C S\u1EF0 \u0110\xC3 C\xD3 \u1EDF \u0111o\u1EA1n kh\xE1c trong b\xE0i ho\u1EB7c trong "NG\u1EEE C\u1EA2NH TO\xC0N B\xC0I (CH\u1EC8 \u0110\u1ECCC)". Kh\xF4ng t\u1EA1o claim ri\xEAng cho ti\xEAu \u0111\u1EC1/nh\xE3n ng\u1EAFn k\u1EBFt th\xFAc b\u1EB1ng ":".',
         "",
         "QUY T\u1EAEC TR\u1EA0NG TH\xC1I & NGUY\xCAN V\u0102N:",
         "- INCORRECT: Sai ki\u1EBFn th\u1EE9c, sai c\xF4ng th\u1EE9c, sai d\u1EA5u/h\u1EC7 s\u1ED1/\u0111\u01A1n v\u1ECB, ng\u01B0\u1EE3c \u0111\u1ECBnh ngh\u0129a/quy t\u1EAFc, t\xEDnh sai v\xED d\u1EE5. B\u1EAET BU\u1ED8C g\u1EAFn INCORRECT (c\u1EA5m h\u1EA1 nh\u1EB9).",
         "- PARTIALLY_CORRECT: \xDD ch\xEDnh \u0111\xFAng nh\u01B0ng thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n \xE1p d\u1EE5ng c\u1ED1t l\xF5i, thi\u1EBFu tr\u01B0\u1EDDng h\u1EE3p quan tr\u1ECDng, thi\u1EBFu ph\u01B0\u01A1ng/chi\u1EC1u ho\u1EB7c thi\u1EBFu quy t\u1EAFc tr\u1ECDng t\xE2m tr\xEAn to\xE0n b\u1ED9 b\xE0i.",
         "- CORRECT: \u0110\xE3 t\u1EF1 ki\u1EC3m ng\u01B0\u1EE3c \u0111\u1EE7 5 tr\u1EE5c (a\u2013e), \u0111\xFAng b\u1EA3n ch\u1EA5t v\xE0 \u0111\u1EE7 \u0111i\u1EC1u ki\u1EC7n x\xE9t tr\xEAn to\xE0n b\xE0i.",
-        rubricMode === "unscoped" ? "- MISSING: Ch\u1EC9 d\xF9ng khi m\u1ED9t m\u1EE5c l\xFD thuy\u1EBFt trong b\xE0i b\u1ECF s\xF3t ho\xE0n to\xE0n quy t\u1EAFc/c\xF4ng th\u1EE9c n\u1EC1n t\u1EA3ng \u0111i k\xE8m; kh\xF4ng b\u1ECBa y\xEAu c\u1EA7u ngo\xE0i ph\u1EA1m vi b\xE0i." : "- MISSING: D\xF9ng khi thi\u1EBFu h\u1EB3n y\xEAu c\u1EA7u b\u1EAFt bu\u1ED9c c\u1EE7a rubric/ph\u1EA1m vi tr\xEAn to\xE0n b\xE0i; kh\xF4ng t\u1EA1o errorSpan gi\u1EA3.",
+        rubricMode === "unscoped" ? "- MISSING: D\xF9ng khi m\u1ED9t m\u1EE5c l\xFD thuy\u1EBFt \u0111ang tr\xECnh b\xE0y b\u1ECF s\xF3t ho\xE0n to\xE0n \xFD/quy t\u1EAFc/c\xF4ng th\u1EE9c n\u1EC1n t\u1EA3ng \u0111i k\xE8m (explanation \u226425 t\u1EEB, correctKnowledge \u226430 t\u1EEB); kh\xF4ng t\u1EA1o errorSpan gi\u1EA3 v\xE0 kh\xF4ng b\u1ECBa y\xEAu c\u1EA7u ngo\xE0i ph\u1EA1m vi b\xE0i." : "- MISSING: D\xF9ng khi b\u1ECF s\xF3t ho\xE0n to\xE0n \xFD/quy t\u1EAFc n\u1EC1n t\u1EA3ng b\u1EAFt bu\u1ED9c c\u1EE7a Rubric SGK ho\u1EB7c ph\u1EA1m vi \u0111ang tr\xECnh b\xE0y (explanation \u226425 t\u1EEB, correctKnowledge \u226430 t\u1EEB); kh\xF4ng t\u1EA1o errorSpan gi\u1EA3.",
         hasLowConfidenceOcrBlock ? '- OCR_UNCERTAIN: D\xF9ng cho \u0111o\u1EA1n ch\u1EE9a "[KH\xD4NG NH\xCCN R\xD5]" ho\u1EB7c ocrConf < 0.65 (kh\xF4ng \u0111o\xE1n b\u1EEBa); v\u1EABn ch\u1EA5m nghi\xEAm t\xFAc c\xE1c \u0111o\u1EA1n r\xF5.' : '- OCR_UNCERTAIN: Ch\u1EC9 d\xF9ng khi c\xF3 "[KH\xD4NG NH\xCCN R\xD5]" ho\u1EB7c m\u1EA5t k\xFD t\u1EF1 kh\xF4ng \u0111\u1ECDc \u0111\u01B0\u1EE3c.',
         "- UNVERIFIED/AMBIGUOUS: C\u1EA4M d\xF9ng cho ki\u1EBFn th\u1EE9c ph\u1ED5 th\xF4ng r\xF5 r\xE0ng. OUT_OF_SCOPE: L\u1EA1c \u0111\u1EC1 ngo\xE0i m\xF4n.",
         '- NGUY\xCAN V\u0102N 100%: "sourceText" v\xE0 "errorSpan" PH\u1EA2I sao ch\xE9p nguy\xEAn v\u0103n t\u1EEB b\xE0i h\u1ECDc sinh \u2014 C\u1EA4M s\u1EEDa ch\u1EEF hay \u0111i\u1EC1n \u0111\xE1p \xE1n \u0111\xFAng v\xE0o errorSpan. M\u1ECDi claim INCORRECT/PARTIALLY_CORRECT b\u1EAFt bu\u1ED9c c\xF3 errorSpan nguy\xEAn v\u0103n + shortFix (\u226418 t\u1EEB), th\xEAm contextBefore/contextAfter (5\u201315 k\xFD t\u1EF1) n\u1EBFu c\u1EE5m l\u1EB7p l\u1EA1i.',
@@ -10322,7 +10463,7 @@ ${readOnlyContext}
       ].filter((line) => line !== void 0 && line !== "").join("\n");
     };
     const gradingClusters = buildAdaptiveGradingClusters(pages);
-    const shouldRunVerifier = process.env.BEARAPI_VERIFY_MODE === "on";
+    const shouldRunVerifier = process.env.BEARAPI_VERIFY_MODE !== "off";
     const effectiveAdaptivePlan = {
       ...adaptivePlan,
       gradeApiCount: 1,
@@ -10813,7 +10954,7 @@ ${h.chunk.content}`
         `T\u1EA7ng 3 \u2014 PH\u1EA2N BI\u1EC6N & S\u0102N L\u1ED6I B\u1ECE S\xD3T \u0110\u1ED8C L\u1EACP (${subjectName} l\u1EDBp ${grade}).`,
         '\u0110\u1ECCC K\u1EF8 "B\xC0I L\xC0M NGUY\xCAN B\u1EA2N" v\xE0 r\xE0 ng\u01B0\u1EE3c "CLAIMS \u0110\xC3 CH\u1EA4M" (m\u1EC7nh \u0111\u1EC1 CORRECT ch\u1EC9 li\u1EC7t k\xEA blockId \u0111\u1EC3 ti\u1EBFt ki\u1EC7m token \u2014 h\xE3y \u0111\u1ECDc tr\u1EF1c ti\u1EBFp text \u1EDF blockId t\u01B0\u01A1ng \u1EE9ng):',
         '1) S\u0102N L\u1ED6I SAI B\u1ECA L\u1ECCT (CORRECT \u2192 INCORRECT ho\u1EB7c claimIndex: -1): Ki\u1EC3m ng\u01B0\u1EE3c c\xF4ng th\u1EE9c (d\u1EA5u/h\u1EC7 s\u1ED1/s\u1ED1 m\u0169/sin-cos), \u0111\u01A1n v\u1ECB SI, quy \u0111\u1ED5i \u0111\u01A1n v\u1ECB/h\u1EC7 \u0111\u1EBFm, \u0111\u1ECBnh ngh\u0129a/\u0111\u1ECBnh lu\u1EADt, c\xFA ph\xE1p/ch\u1EC9 s\u1ED1 l\u1EADp tr\xECnh v\xE0 k\u1EBFt qu\u1EA3 t\xEDnh trong v\xED d\u1EE5. Sai b\u1EA3n ch\u1EA5t \u2192 th\xEAm v\xE0o "adjustments" v\u1EDBi errorSpan NGUY\xCAN V\u0102N t\u1EEB b\xE0i, shortFix \u226418 t\u1EEB, explanation, correctKnowledge, reason, evidenceBasis.',
-        '2) S\u0102N L\u1ED6I THI\u1EBEU \u0110I\u1EC0U KI\u1EC6N C\u1ED0T L\xD5I (CORRECT \u2192 PARTIALLY_CORRECT ho\u1EB7c claimIndex: -1): N\u1EBFu \u0111\u1ECBnh ngh\u0129a/c\xF4ng th\u1EE9c/\u0111\u1ECBnh lu\u1EADt/thu\u1EADt to\xE1n thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n \xE1p d\u1EE5ng b\u1EAFt bu\u1ED9c, tr\u01B0\u1EDDng h\u1EE3p bi\xEAn ho\u1EB7c ph\u01B0\u01A1ng/chi\u1EC1u m\xE0 TO\xC0N B\u1ED8 B\xC0I KH\xD4NG N\xCAU \u2192 \u0111\u01B0a v\xE0o "adjustments" v\u1EDBi evaluationStatus="PARTIALLY_CORRECT", errorSpan nguy\xEAn v\u0103n v\xE0 shortFix n\xEAu r\xF5 \xFD c\u1EA7n b\u1ED5 sung.',
+        '2) S\u0102N L\u1ED6I THI\u1EBEU \u0110I\u1EC0U KI\u1EC6N & \xDD B\u1EAET BU\u1ED8C (CORRECT \u2192 PARTIALLY_CORRECT ho\u1EB7c claimIndex: -1): N\u1EBFu \u0111\u1ECBnh ngh\u0129a/c\xF4ng th\u1EE9c/\u0111\u1ECBnh lu\u1EADt/quy t\u1EAFc thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n t\u1ED3n t\u1EA1i/\xE1p d\u1EE5ng, tr\u01B0\u1EDDng h\u1EE3p bi\xEAn, \u0111\u01A1n v\u1ECB ho\u1EB7c ph\u01B0\u01A1ng/chi\u1EC1u m\xE0 TO\xC0N B\u1ED8 B\xC0I KH\xD4NG N\xCAU \u2192 \u0111\u01B0a v\xE0o "adjustments" v\u1EDBi evaluationStatus="PARTIALLY_CORRECT", errorSpan nguy\xEAn v\u0103n v\xE0 shortFix \u226418 t\u1EEB. N\u1EBFu b\xE0i b\u1ECF s\xF3t HO\xC0N TO\xC0N \xFD/quy t\u1EAFc n\u1EC1n t\u1EA3ng theo Rubric SGK ho\u1EB7c g\u1EAFn li\u1EC1n m\u1EE5c l\xFD thuy\u1EBFt \u0111ang tr\xECnh b\xE0y \u2192 th\xEAm claimIndex: -1 v\u1EDBi evaluationStatus="MISSING", blockId li\xEAn quan, concept, explanation \u226425 t\u1EEB, correctKnowledge \u226430 t\u1EEB.',
         "3) S\u1EECA M\xC2U THU\u1EAAN: N\u1EBFu errorSpan b\u1ECB \u0111i\u1EC1n nh\u1EA7m \u0111\xE1p \xE1n \u0111\xFAng th\xEC s\u1EEDa v\u1EC1 nguy\xEAn v\u0103n. CH\u1EC8 n\xE2ng PARTIALLY_CORRECT/MISSING l\xEAn CORRECT n\u1EBFu blockId kh\xE1c trong b\xE0i TH\u1EF0C S\u1EF0 \u0111\xE3 n\xEAu \u0111\xFAng \u0111i\u1EC1u ki\u1EC7n \u0111\xF3. C\u1EA4M h\u1EA1 INCORRECT xu\u1ED1ng CORRECT n\u1EBFu thi\u1EBFu evidenceBasis ch\u1EAFc ch\u1EAFn.",
         '4) CH\u1EC8 tr\u1EA3 m\u1EE5c th\u1EF1c s\u1EF1 c\u1EA7n ch\u1EC9nh/b\u1ED5 sung trong "adjustments" (reason/explanation \u226425 t\u1EEB). N\u1EBFu \u0111\xE3 r\xE0 t\u1EEBng block m\xE0 kh\xF4ng s\xF3t l\u1ED7i n\xE0o th\xEC tr\u1EA3 {"adjustments":[]}.',
         "",
@@ -10895,9 +11036,7 @@ ${textbookSlice.slice(0, 1500)}` : ""
     const uncertainClaimCount = initialClaims.filter(
       (c) => c.evaluationStatus === "UNVERIFIED" || c.evaluationStatus === "AMBIGUOUS"
     ).length;
-    const primaryUsedFallback = anyGradeUsedFallback || Boolean(primaryRoutedResult.usedFallback);
-    const primarySucceededWithGemini = !primaryUsedFallback && initialClaims.length > 0 && gradeModelsUsed.length > 0 && gradeModelsUsed.every((m) => isGeminiModelId(m));
-    const shouldExecuteVerifySlice = process.env.BEARAPI_VERIFY_MODE !== "off" && !primarySucceededWithGemini && (primaryUsedFallback || initialClaims.length === 0);
+    const shouldExecuteVerifySlice = process.env.BEARAPI_VERIFY_MODE !== "off";
     if (shouldExecuteVerifySlice && indexedAllClaims.length > 0) {
       const slot1Provider = gradeProvidersUsed[0] || "groq";
       const v1 = await runVerifySlice({
@@ -10911,8 +11050,6 @@ ${textbookSlice.slice(0, 1500)}` : ""
         if (v1.modelUsed) verifyModelsUsed.push(v1.modelUsed);
         collectedAdjustments.push(...v1.adjustments);
       }
-    } else if (primarySucceededWithGemini) {
-      verifyExecutedApiCount = 0;
     }
     const reconciliation = validateAndApplyVerifierAdjustments(
       initialClaims,
@@ -10920,14 +11057,6 @@ ${textbookSlice.slice(0, 1500)}` : ""
       pages
     );
     verifyAdjustmentsCount = reconciliation.appliedCount;
-    const anchoredResult = anchorClaimsAndBuildAnnotations({
-      claims: reconciliation.claims,
-      pages,
-      ocrConfirmed
-    });
-    const claims = anchoredResult.claims;
-    const annotations = anchoredResult.annotations;
-    const modelUsed = gradeModelsUsed.length > 1 ? Array.from(new Set(gradeModelsUsed)).join(" + ") : primaryRoutedResult.actualModel;
     let coverageItems = [];
     let extraCoverageCount = 0;
     if (rubricMode === "fixed_textbook_rubric") {
@@ -10955,6 +11084,21 @@ ${textbookSlice.slice(0, 1500)}` : ""
         };
       });
     }
+    const coverageSyncedClaims = synthesizeMissingClaimsFromCoverage({
+      claims: reconciliation.claims,
+      coverageItems,
+      pages,
+      subject,
+      defaultChapter: selectedChapters[0] || scope || "To\xE0n b\u1ED9 t\xE0i li\u1EC7u"
+    });
+    const anchoredResult = anchorClaimsAndBuildAnnotations({
+      claims: coverageSyncedClaims.claims,
+      pages,
+      ocrConfirmed
+    });
+    const claims = anchoredResult.claims;
+    const annotations = anchoredResult.annotations;
+    const modelUsed = gradeModelsUsed.length > 1 ? Array.from(new Set(gradeModelsUsed)).join(" + ") : primaryRoutedResult.actualModel;
     const hasTextbook = Boolean(textbookReferenceId && retrievedHits.length > 0);
     const hasValidScope = rubricMode !== "unscoped";
     const baseAccuracyBreakdown = calculateAccuracyScore(claims, hasTextbook);

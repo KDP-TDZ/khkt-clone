@@ -10,9 +10,10 @@ import {
   anchorClaimsAndBuildAnnotations,
   hasMeaningfulReadableContent,
   isBlockOcrUncertain,
+  synthesizeMissingClaimsFromCoverage,
   validateAndApplyVerifierAdjustments,
 } from './verificationPostProcess.js';
-import type { ExtractedClaim, ExtractedPage } from './types.js';
+import type { ExtractedClaim, ExtractedPage, KnowledgeCoverageItem } from './types.js';
 
 function makeClaim(overrides: Partial<ExtractedClaim> = {}): ExtractedClaim {
   return {
@@ -839,5 +840,186 @@ test('Case K: multi-page INCORRECT errors and distinct-section PARTIALLY_CORRECT
   assert.equal(p3Partial?.evaluationStatus, 'PARTIALLY_CORRECT', 'Distinct-section PARTIALLY_CORRECT on page 3 must not be erased by page 1 words');
   assert.equal(annotations.length, 2, 'Both genuine errors on page 3 must remain annotated');
 });
+
+// ============================================================================
+// CASE M: Verifier claimIndex === -1 accepts MISSING + deduplicates by concept
+// ============================================================================
+test('Case M: validateAndApplyVerifierAdjustments accepts claimIndex -1 with MISSING status and sets anchor_missing', () => {
+  const pages = [
+    makePage(1, [
+      {
+        blockId: 'p1_b1',
+        pageNumber: 1,
+        textType: 'paragraph',
+        extractedText: 'Định luật Ohm cho đoạn mạch: I = U / R.',
+        confidence: 0.98,
+      },
+    ]),
+  ];
+
+  const baseClaims: ExtractedClaim[] = [
+    makeClaim({
+      claimId: 'c1',
+      blockId: 'p1_b1',
+      sourceText: 'Định luật Ohm cho đoạn mạch: I = U / R.',
+      evaluationStatus: 'CORRECT',
+      explanation: 'Đúng chuẩn.',
+    }),
+  ];
+
+  const reconciled = validateAndApplyVerifierAdjustments(
+    baseClaims,
+    [
+      {
+        claimIndex: -1,
+        evaluationStatus: 'MISSING',
+        blockId: 'p1_b1',
+        sourcePage: 1,
+        concept: 'Điều kiện nhiệt độ không đổi của định luật Ohm',
+        reason: 'Toàn bài bỏ sót điều kiện nhiệt độ dây dẫn không đổi.',
+        explanation: 'Thiếu điều kiện nhiệt độ không đổi khi áp dụng định luật Ohm.',
+        correctKnowledge: 'Định luật Ohm áp dụng cho vật dẫn kim loại ở nhiệt độ không đổi.',
+        shortFix: 'Bổ sung điều kiện nhiệt độ không đổi.',
+        errorSpan: 'I = U / R', // must be stripped for MISSING
+      },
+      // Duplicate MISSING concept should be rejected
+      {
+        claimIndex: -1,
+        evaluationStatus: 'MISSING',
+        blockId: 'p1_b1',
+        sourcePage: 1,
+        concept: 'Điều kiện nhiệt độ không đổi của định luật Ohm',
+        reason: 'Trùng lặp ý thiếu đã phát hiện.',
+      },
+    ],
+    pages
+  );
+
+  assert.equal(reconciled.addedCount, 1);
+  assert.equal(reconciled.rejectedCount, 1);
+  const added = reconciled.claims.find((c) => c.evaluationStatus === 'MISSING');
+  assert.ok(added);
+  assert.equal(added.blockId, 'p1_b1');
+  assert.equal(added.locationStatus, 'anchor_missing');
+  assert.equal(added.errorSpan, undefined);
+  assert.equal(added.startOffset, undefined);
+});
+
+// ============================================================================
+// CASE N: Coverage MISSING items auto-sync to anchored MISSING claims without affecting accuracyScore denominator
+// ============================================================================
+test('Case N: synthesizeMissingClaimsFromCoverage syncs unrepresented MISSING coverageItems into anchored orange MISSING annotations without inflating evaluatedTotal', () => {
+  const pages = [
+    makePage(1, [
+      {
+        blockId: 'p1_b1',
+        pageNumber: 1,
+        textType: 'paragraph',
+        extractedText: 'Chương 1: Chuyển động thẳng đều có công thức s = v.t.',
+        confidence: 0.98,
+      },
+      {
+        blockId: 'p1_b2',
+        pageNumber: 1,
+        textType: 'paragraph',
+        extractedText: 'Chương 2: Định luật II Newton phát biểu a = F / m.',
+        confidence: 0.97,
+      },
+    ]),
+  ];
+
+  const existingClaims: ExtractedClaim[] = [
+    makeClaim({
+      claimId: 'c1',
+      blockId: 'p1_b1',
+      sourcePage: 1,
+      chapter: 'Chương 1: Động học',
+      concept: 'Công thức chuyển động thẳng đều',
+      sourceText: 'Chương 1: Chuyển động thẳng đều có công thức s = v.t.',
+      evaluationStatus: 'CORRECT',
+      explanation: 'Đúng chuẩn.',
+    }),
+    makeClaim({
+      claimId: 'c2',
+      blockId: 'p1_b2',
+      sourcePage: 1,
+      chapter: 'Chương 2: Động lực học',
+      concept: 'Định luật II Newton thiếu chiều vectơ',
+      sourceText: 'Chương 2: Định luật II Newton phát biểu a = F / m.',
+      errorSpan: 'a = F / m',
+      evaluationStatus: 'PARTIALLY_CORRECT',
+      explanation: 'Thiếu dạng vectơ và hướng của gia tốc cùng hướng hợp lực.',
+      shortFix: 'Bổ sung vectơ: a⃗ = F⃗ / m.',
+    }),
+  ];
+
+  const coverageItems: KnowledgeCoverageItem[] = [
+    {
+      itemId: 'KT01',
+      concept: 'Công thức chuyển động thẳng đều',
+      chapter: 'Chương 1: Động học',
+      importanceWeight: 3,
+      status: 'COVERED',
+      suggestedAddition: '',
+      referenceExcerpt: 's = v.t',
+    },
+    {
+      itemId: 'KT02',
+      concept: 'Định luật II Newton thiếu chiều vectơ',
+      chapter: 'Chương 2: Động lực học',
+      importanceWeight: 3,
+      status: 'MISSING',
+      suggestedAddition: 'Nêu rõ dạng vectơ của định luật II Newton.',
+      referenceExcerpt: 'a⃗ = F⃗ / m',
+    },
+    {
+      itemId: 'KT03',
+      concept: 'Định luật III Newton về cặp lực tương tác',
+      chapter: 'Chương 2: Động lực học',
+      importanceWeight: 3,
+      status: 'MISSING',
+      suggestedAddition: 'Bổ sung phát biểu định luật III Newton: F_AB = -F_BA.',
+      referenceExcerpt: 'Khi vật A tác dụng lên vật B một lực thì vật B cũng tác dụng lại vật A một lực cùng phương, ngược chiều, cùng độ lớn.',
+      referencePage: 48,
+    },
+  ];
+
+  const synced = synthesizeMissingClaimsFromCoverage({
+    claims: existingClaims,
+    coverageItems,
+    pages,
+    subject: 'vat_ly',
+  });
+
+  // KT02 is already represented by PARTIALLY_CORRECT c2 -> only KT03 should be added
+  assert.equal(synced.addedCount, 1);
+
+  const { claims, annotations } = anchorClaimsAndBuildAnnotations({
+    claims: synced.claims,
+    pages,
+    ocrConfirmed: false,
+  });
+
+  const missingClaim = claims.find((c) => c.claimId === 'claim_cov_missing_KT03');
+  assert.ok(missingClaim, 'Unrepresented MISSING coverageItem must be synthesized as a MISSING claim');
+  assert.equal(missingClaim.evaluationStatus, 'MISSING');
+  assert.equal(missingClaim.locationStatus, 'anchor_missing');
+  // Matched Chương 2 block p1_b2
+  assert.equal(missingClaim.blockId, 'p1_b2');
+  assert.equal(missingClaim.sourcePage, 1);
+
+  const missingAnn = annotations.find((a) => a.claimId === 'claim_cov_missing_KT03');
+  assert.ok(missingAnn, 'Synthesized MISSING claim must appear in annotations');
+  assert.equal(missingAnn.annotationKind, 'missing');
+  assert.equal(missingAnn.annotationColor, 'orange');
+  assert.equal(missingAnn.locationStatus, 'anchor_missing');
+
+  // Accuracy score denominator MUST NOT include synthesized MISSING claim (1 CORRECT + 1 PARTIALLY_CORRECT = 2)
+  const acc = calculateAccuracyScore(claims, true);
+  assert.equal(acc.evaluatedTotal, 2);
+  assert.equal(acc.counts.missing, 1);
+  assert.equal(acc.accuracyScore, 75);
+});
+
 
 
