@@ -391,6 +391,94 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64;
     }
 
+    function isValidStudyRoom(data, roomCode) {
+      return data.keys().hasAll(['code', 'title', 'description', 'createdByUid', 'createdByName', 'createdAt', 'memberCount'])
+        && data.keys().hasOnly(['code', 'title', 'description', 'createdByUid', 'createdByName', 'createdAt', 'memberCount'])
+        && data.code is string && data.code == roomCode && data.code.size() >= 2 && data.code.size() <= 32
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.description is string && data.description.size() <= 300
+        && data.createdByUid is string && data.createdByUid == request.auth.uid && data.createdByUid.size() <= 128
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is number && data.createdAt > 0
+        && data.memberCount is int && data.memberCount >= 0 && data.memberCount <= 6;
+    }
+
+    function isValidStudyRoomMuteInfo(muteInfo) {
+      return muteInfo == null || (
+        muteInfo is map
+        && muteInfo.keys().hasAll(['reason', 'mutedBy', 'mutedAt'])
+        && muteInfo.keys().hasOnly(['reason', 'mutedBy', 'mutedAt'])
+        && muteInfo.reason is string && muteInfo.reason.size() >= 1 && muteInfo.reason.size() <= 200
+        && muteInfo.mutedBy is string && muteInfo.mutedBy.size() >= 1 && muteInfo.mutedBy.size() <= 100
+        && muteInfo.mutedAt is string && muteInfo.mutedAt.size() >= 1 && muteInfo.mutedAt.size() <= 64
+      );
+    }
+
+    function isValidStudyRoomMember(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'name', 'avatar', 'gradClass', 'grade', 'activity', 'subject',
+          'isRunning', 'sessionStartedAt', 'accumulatedSeconds', 'cheers', 'muteInfo', 'lastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'name', 'avatar', 'gradClass', 'grade', 'activity', 'subject',
+          'isRunning', 'sessionStartedAt', 'accumulatedSeconds', 'cheers', 'muteInfo', 'lastActiveAt'
+        ])
+        && data.uid is string && data.uid == uid && data.uid.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 8
+        && data.gradClass is string && data.gradClass.size() >= 1 && data.gradClass.size() <= 80
+        && data.grade in ['10', '11', '12']
+        && data.activity in ['verifying_doc', 'taking_quiz', 'reviewing_mistakes', 'idle']
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 40
+        && data.isRunning is bool
+        && data.sessionStartedAt is number && data.sessionStartedAt >= 0
+        && data.accumulatedSeconds is int && data.accumulatedSeconds >= 0 && data.accumulatedSeconds <= 864000
+        && data.cheers is int && data.cheers >= 0 && data.cheers <= 100000
+        && isValidStudyRoomMuteInfo(data.muteInfo)
+        && data.lastActiveAt is number && data.lastActiveAt > 0;
+    }
+
+    function isValidStudyRoomMessage(data, msgId) {
+      return data.keys().hasAll(['id', 'uid', 'senderName', 'text', 'tone', 'createdAt'])
+        && data.keys().hasOnly(['id', 'uid', 'senderName', 'text', 'tone', 'createdAt'])
+        && data.id is string && data.id == msgId && data.id.size() <= 128
+        && data.uid is string && data.uid == request.auth.uid && data.uid.size() <= 128
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 300
+        && data.tone in ['normal', 'warning']
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
+    function isValidStudyRoomMatch(data, roomCode, matchId) {
+      return data.keys().hasAll([
+          'matchId', 'roomCode', 'grade', 'hostUid', 'hostName', 'guestUid', 'guestName',
+          'hostSubject', 'guestSubject', 'hostReady', 'guestReady', 'agreedSubject',
+          'phase', 'questions', 'scores', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'matchId', 'roomCode', 'grade', 'hostUid', 'hostName', 'guestUid', 'guestName',
+          'hostSubject', 'guestSubject', 'hostReady', 'guestReady', 'agreedSubject',
+          'phase', 'questions', 'scores', 'createdAt'
+        ])
+        && data.matchId is string && data.matchId == matchId && data.matchId.size() <= 128
+        && data.roomCode is string && data.roomCode == roomCode && data.roomCode.size() <= 32
+        && data.grade in ['10', '11', '12']
+        && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 100
+        && data.guestUid is string && data.guestUid.size() >= 1 && data.guestUid.size() <= 128
+        && data.guestUid != data.hostUid
+        && data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 100
+        && data.hostSubject is string && data.hostSubject.size() >= 1 && data.hostSubject.size() <= 40
+        && data.guestSubject is string && data.guestSubject.size() >= 1 && data.guestSubject.size() <= 40
+        && data.hostReady is bool
+        && data.guestReady is bool
+        && (data.agreedSubject == null || (data.agreedSubject is string && data.agreedSubject.size() <= 40))
+        && data.phase in ['agree_subject', 'playing', 'finished']
+        && data.questions is list && data.questions.size() <= 10
+        && data.scores is map && data.scores.size() <= 2
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
     // --- Collection Rules ---
 
     // Connection test helper document (read-only ping)
@@ -688,6 +776,99 @@ service cloud.firestore {
       allow delete: if isValidId(ratingId) && (
         isSuperAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid)
       );
+    }
+
+    // Study Squad Realtime Rooms (max 6 members/room, chat, cheers, Admin mute/cleanup, Solo 1v1 matches)
+    match /studyRooms/{roomCode} {
+      allow get: if isValidId(roomCode) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(roomCode) && isSuperAdmin() && isValidStudyRoom(incoming(), roomCode);
+      allow update: if isValidId(roomCode)
+        && isVerifiedUser()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['memberCount'])
+        && incoming().memberCount is int
+        && incoming().memberCount >= 0
+        && incoming().memberCount <= 6;
+      allow delete: if isValidId(roomCode) && isSuperAdmin();
+
+      match /members/{uid} {
+        allow get: if isValidId(roomCode) && isValidId(uid) && isVerifiedUser();
+        allow list: if isValidId(roomCode) && isVerifiedUser();
+        allow create: if isValidId(roomCode)
+          && isValidId(uid)
+          && isOwner(uid)
+          && isValidStudyRoomMember(incoming(), uid)
+          && incoming().cheers == 0
+          && incoming().muteInfo == null;
+        allow update: if isValidId(roomCode) && isValidId(uid) && (
+          (
+            isOwner(uid)
+            && isValidStudyRoomMember(incoming(), uid)
+            && incoming().uid == existing().uid
+            && incoming().muteInfo == existing().muteInfo
+            && incoming().cheers == existing().cheers
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'avatar', 'gradClass', 'grade', 'activity', 'subject',
+              'isRunning', 'sessionStartedAt', 'accumulatedSeconds', 'lastActiveAt'
+            ])
+          ) || (
+            isVerifiedUser()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cheers'])
+            && incoming().cheers is int
+            && existing().cheers is int
+            && incoming().cheers == existing().cheers + 1
+          ) || (
+            isSuperAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['muteInfo'])
+            && isValidStudyRoomMuteInfo(incoming().muteInfo)
+          )
+        );
+        allow delete: if isValidId(roomCode) && isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+      }
+
+      match /messages/{msgId} {
+        allow get: if isValidId(roomCode) && isValidId(msgId) && isVerifiedUser();
+        allow list: if isValidId(roomCode) && isVerifiedUser();
+        allow create: if isValidId(roomCode)
+          && isValidId(msgId)
+          && isVerifiedUser()
+          && isValidStudyRoomMessage(incoming(), msgId)
+          && (incoming().tone == 'normal' || isSuperAdmin())
+          && (
+            isSuperAdmin()
+            || (
+              exists(/databases/$(database)/documents/studyRooms/$(roomCode)/members/$(request.auth.uid))
+              && get(/databases/$(database)/documents/studyRooms/$(roomCode)/members/$(request.auth.uid)).data.muteInfo == null
+            )
+          );
+        allow update, delete: if false;
+      }
+
+      match /matches/{matchId} {
+        allow get: if isValidId(roomCode) && isValidId(matchId) && isVerifiedUser();
+        allow list: if isValidId(roomCode) && isVerifiedUser();
+        allow create: if isValidId(roomCode)
+          && isValidId(matchId)
+          && isVerifiedUser()
+          && isValidStudyRoomMatch(incoming(), roomCode, matchId)
+          && incoming().hostUid == request.auth.uid
+          && incoming().phase == 'agree_subject';
+        allow update: if isValidId(roomCode)
+          && isValidId(matchId)
+          && isVerifiedUser()
+          && isValidStudyRoomMatch(incoming(), roomCode, matchId)
+          && (request.auth.uid == existing().hostUid || request.auth.uid == existing().guestUid)
+          && incoming().matchId == existing().matchId
+          && incoming().roomCode == existing().roomCode
+          && incoming().grade == existing().grade
+          && incoming().hostUid == existing().hostUid
+          && incoming().guestUid == existing().guestUid
+          && incoming().createdAt == existing().createdAt;
+        allow delete: if isValidId(roomCode) && isValidId(matchId) && (
+          isSuperAdmin()
+          || (isVerifiedUser() && (request.auth.uid == existing().hostUid || request.auth.uid == existing().guestUid))
+        );
+      }
     }
   }
 }
