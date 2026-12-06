@@ -16,6 +16,7 @@ import {
   filterClaimsToAssignedCluster,
   findUncoveredGradableBlocks,
   formatClusterBlocksForPrompt,
+  isWeakGradingOrVerifyModel,
   mergeClusterGradings,
   selectCrossProviderVerifierModel,
   selectSecondGraderModel,
@@ -118,6 +119,7 @@ import {
   callMistralChatCompletion,
   isMistralConfigured,
   isMistralModelId,
+  MISTRAL_LARGE_MODEL,
   MISTRAL_PRIMARY_MODEL,
 } from './mistralProvider.js';
 import {
@@ -346,6 +348,134 @@ export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledge
   return obj as RawKnowledgeEvalResult;
 }
 
+const VALID_CLAIM_STATUSES = new Set<ClaimStatus>([
+  'CORRECT',
+  'PARTIALLY_CORRECT',
+  'INCORRECT',
+  'MISSING',
+  'UNVERIFIED',
+  'AMBIGUOUS',
+  'OCR_UNCERTAIN',
+  'OUT_OF_SCOPE',
+]);
+
+const CLAIM_STATUS_ALIAS_MAP: Record<string, ClaimStatus> = {
+  WRONG: 'INCORRECT',
+  FALSE: 'INCORRECT',
+  ERROR: 'INCORRECT',
+  ERR: 'INCORRECT',
+  INVALID: 'INCORRECT',
+  NOT_CORRECT: 'INCORRECT',
+  SAI: 'INCORRECT',
+  PARTIAL: 'PARTIALLY_CORRECT',
+  PARTIALLY: 'PARTIALLY_CORRECT',
+  PARTIAL_CORRECT: 'PARTIALLY_CORRECT',
+  INCOMPLETE: 'PARTIALLY_CORRECT',
+  SEMI_CORRECT: 'PARTIALLY_CORRECT',
+  MISSING_CONDITION: 'PARTIALLY_CORRECT',
+  THIEU: 'PARTIALLY_CORRECT',
+  RIGHT: 'CORRECT',
+  TRUE: 'CORRECT',
+  VALID: 'CORRECT',
+  OK: 'CORRECT',
+  DUNG: 'CORRECT',
+  OMITTED: 'MISSING',
+  ABSENT: 'MISSING',
+  NOT_COVERED: 'MISSING',
+  UNKNOWN: 'UNVERIFIED',
+  UNCERTAIN: 'UNVERIFIED',
+};
+
+/**
+ * Normalizes raw model evaluationStatus strings (case-insensitive + common aliases)
+ * into a canonical ClaimStatus before validation.
+ */
+export function normalizeClaimEvaluationStatus(rawStatus: unknown): ClaimStatus {
+  const normalized = String(rawStatus || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
+  if (!normalized) return 'UNVERIFIED';
+  if (VALID_CLAIM_STATUSES.has(normalized as ClaimStatus)) {
+    return normalized as ClaimStatus;
+  }
+  return CLAIM_STATUS_ALIAS_MAP[normalized] || 'UNVERIFIED';
+}
+
+const NEGATED_SAFE_EXPLANATION_RE =
+  /(?:^|[\s,.;:(\[-])(?:không|chưa)\s+(?:có\s+(?:gì\s+|lỗi\s+|bất\s+kỳ\s+)?)?(?:bị\s+|thấy\s+|phát\s+hiện\s+)?(?:lỗi\s+sai|sai\s+sót|sai\s+lầm|sai|nhầm\s+lẫn|nhầm|thiếu\s+điều\s+kiện|thiếu\s+đơn\s+vị|thiếu\s+ý|thiếu|bỏ\s+sót|mắc\s+lỗi|lỗi)(?=$|[\s,.;:)\]-])/gi;
+
+const STRONG_ERROR_EXPLANATION_RE =
+  /(?:^|[\s,.;:(\[-])(?:sai(?:\s+(?:bản\s+chất|công\s+thức|kiến\s+thức|đơn\s+vị|dấu|hệ\s+số|kết\s+quả|chiều|hướng|quy\s+tắc|định\s+nghĩa|sót|lầm))?|không\s+đúng|chưa\s+đúng|không\s+chính\s+xác|chưa\s+chính\s+xác|phải\s+là|đúng\s+phải\s+là|cần\s+sửa\s+thành|nhầm(?:\s+lẫn)?|bị\s+nhầm|ngược\s+lại|trái\s+ngược|mâu\s+thuẫn|lỗi\s+sai|tính\s+sai|viết\s+sai|ghi\s+sai|đổi\s+sai)(?=$|[\s,.;:)\]-])/i;
+
+const PARTIAL_OMISSION_EXPLANATION_RE =
+  /(?:thiếu\s+điều\s+kiện|chưa\s+nêu\s+điều\s+kiện|thiếu\s+đơn\s+vị|thiếu\s+trường\s+hợp|chưa\s+đầy\s+đủ|còn\s+thiếu|thiếu\s+ý|thiếu\s+vế|thiếu\s+phương|thiếu\s+chiều|bỏ\s+sót\s+điều\s+kiện|chưa\s+xét\s+điều\s+kiện)/i;
+
+/**
+ * Normalizes a claim's evaluationStatus and prevents contradictory `CORRECT` labels when
+ * `explanation` explicitly flags an error/omission (after stripping Vietnamese negations like
+ * "không có lỗi sai") or when `errorSpan` is non-empty.
+ */
+export function enforceClaimStatusConsistency(params: {
+  evaluationStatus: unknown;
+  explanation?: string;
+  errorSpan?: string;
+}): ClaimStatus {
+  const status = normalizeClaimEvaluationStatus(params.evaluationStatus);
+  if (status !== 'CORRECT') {
+    return status;
+  }
+
+  const hasErrorSpan = typeof params.errorSpan === 'string' && params.errorSpan.trim().length >= 2;
+  const rawExplanation = String(params.explanation || '').normalize('NFC').trim();
+  const cleanedExplanation = rawExplanation
+    .replace(NEGATED_SAFE_EXPLANATION_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleanedExplanation && STRONG_ERROR_EXPLANATION_RE.test(cleanedExplanation)) {
+    return 'INCORRECT';
+  }
+  if (cleanedExplanation && PARTIAL_OMISSION_EXPLANATION_RE.test(cleanedExplanation)) {
+    return 'PARTIALLY_CORRECT';
+  }
+  if (hasErrorSpan) {
+    return 'INCORRECT';
+  }
+  return 'CORRECT';
+}
+
+/**
+ * Determines whether the independent cross-provider verification slice (`runVerifySlice`)
+ * must execute. Always runs when there is at least 1 claim (unless explicitly disabled via
+ * `verifyModeEnv === 'off'`), including when 0 errors were found — and explicitly flags the
+ * high-risk contradiction where all claims are `CORRECT` while `coverageItems` contain
+ * `PARTIALLY_COVERED` or `MISSING`.
+ */
+export function shouldRunIndependentVerifier(params: {
+  claims: ReadonlyArray<{ evaluationStatus: ClaimStatus }>;
+  coverageItems?: ReadonlyArray<{ status: CoverageStatus | string }>;
+  verifyModeEnv?: string;
+}): { shouldRun: boolean; allClaimsCorrectWithCoverageGap: boolean } {
+  const claims = params.claims || [];
+  const coverageItems = params.coverageItems || [];
+  const allClaimsCorrect =
+    claims.length > 0 && claims.every((c) => c.evaluationStatus === 'CORRECT');
+  const hasCoverageGap = coverageItems.some((item) => {
+    const st = String(item.status || '').trim().toUpperCase();
+    return st === 'PARTIALLY_COVERED' || st === 'MISSING';
+  });
+  const allClaimsCorrectWithCoverageGap = allClaimsCorrect && hasCoverageGap;
+
+  if (claims.length === 0) {
+    return { shouldRun: false, allClaimsCorrectWithCoverageGap: false };
+  }
+  if (String(params.verifyModeEnv || '').trim().toLowerCase() === 'off') {
+    return { shouldRun: false, allClaimsCorrectWithCoverageGap };
+  }
+  return { shouldRun: true, allClaimsCorrectWithCoverageGap };
+}
+
 function safeParseModelJson<T>(rawText: string, fallbackJson: string): T {
   const source = (rawText || '').trim() || fallbackJson;
   const candidate = repairJsonLikeText(source);
@@ -557,6 +687,9 @@ async function generateJsonWithProviderDetailed<T>(params: {
       ? params.strictJsonParser(rawText)
       : safeParseModelJson<T>(rawText, params.fallbackJson);
 
+  const isStrictAccuracyStage = params.stage === 'CHAM' || params.stage === 'DO';
+  const effectiveTemperature = isStrictAccuracyStage ? 0 : (params.temperature ?? 0);
+
   if (isGeminiModelId(params.modelId)) {
     const resp = await callWithTimeout(
       (signal) =>
@@ -566,9 +699,11 @@ async function generateJsonWithProviderDetailed<T>(params: {
           jsonMode: true,
           jsonSchemaHint: params.groqSchemaHint,
           maxOutputTokens: params.maxOutputTokens,
-          temperature: params.temperature ?? 0,
+          temperature: effectiveTemperature,
           seed: params.seed,
           strictModelLock: params.strictModelLock,
+          disallowLiteFallback: isStrictAccuracyStage,
+          retry429BackoffMs: isStrictAccuracyStage ? 2_500 : 0,
           signal,
         }),
       params.timeoutMs
@@ -596,7 +731,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
           jsonMode: true,
           jsonSchemaHint: params.groqSchemaHint,
           maxOutputTokens: params.maxOutputTokens,
-          temperature: params.temperature ?? 0,
+          temperature: effectiveTemperature,
           seed: params.seed,
           reasoningEffort,
           strictModelLock: params.strictModelLock,
@@ -625,9 +760,10 @@ async function generateJsonWithProviderDetailed<T>(params: {
           jsonMode: true,
           jsonSchemaHint: params.groqSchemaHint,
           maxOutputTokens: params.maxOutputTokens,
-          temperature: params.temperature ?? 0,
+          temperature: effectiveTemperature,
           seed: params.seed,
           strictModelLock: params.strictModelLock,
+          disableModelAutoFallback: isStrictAccuracyStage,
           apiKeyOverride,
           signal,
         }),
@@ -650,7 +786,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
           jsonMode: true,
           jsonSchemaHint: params.groqSchemaHint,
           maxOutputTokens: params.maxOutputTokens,
-          temperature: params.temperature ?? 0,
+          temperature: effectiveTemperature,
           seed: params.seed,
           strictModelLock: params.strictModelLock,
           signal,
@@ -665,7 +801,11 @@ async function generateJsonWithProviderDetailed<T>(params: {
     };
   }
 
-  const mistralModel = isMistralModelId(params.modelId) ? params.modelId : MISTRAL_PRIMARY_MODEL;
+  const mistralModel = isMistralModelId(params.modelId)
+    ? params.modelId
+    : isStrictAccuracyStage
+      ? MISTRAL_LARGE_MODEL
+      : MISTRAL_PRIMARY_MODEL;
   const apiKeyOverride =
     params.stage && params.slot
       ? resolveScopedApiKeyForStage('mistral', params.stage, params.slot) || undefined
@@ -678,7 +818,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
         jsonMode: true,
         jsonSchemaHint: params.groqSchemaHint,
         maxOutputTokens: params.maxOutputTokens,
-        temperature: params.temperature ?? 0,
+        temperature: effectiveTemperature,
         seed: params.seed,
         strictModelLock: params.strictModelLock,
         apiKeyOverride,
@@ -829,6 +969,7 @@ async function runTaskWithRouter<T>(params: {
   strictModelLock?: boolean;
   overallTimeoutMs?: number;
   maxFallbackRetries?: number;
+  primary429RetryBackoffMs?: number;
   extractExecutionMeta?: (data: T) => { actualModel?: string; systemFingerprint?: string };
   runWithModel: (modelId: string) => Promise<T>;
 }): Promise<RoutedAiTaskResult<T>> {
@@ -847,6 +988,7 @@ async function runTaskWithRouter<T>(params: {
     strictModelLock: params.strictModelLock,
     overallTimeoutMs: params.overallTimeoutMs,
     maxFallbackRetries: params.maxFallbackRetries,
+    primary429RetryBackoffMs: params.primary429RetryBackoffMs,
     extractExecutionMeta: params.extractExecutionMeta,
     runWithModel: params.runWithModel,
   });
@@ -1529,6 +1671,7 @@ export class KnowledgeAnalysisService {
     usedWebGrounding: boolean;
     webGroundingNotice?: string;
     modelUsed: string;
+    verificationIncomplete: boolean;
     accuracyScore: number | null;
     completenessScore: number | null;
     evidenceCoverage: number | null;
@@ -1771,6 +1914,7 @@ export class KnowledgeAnalysisService {
       const trimmed = (raw || '').trim();
       if (!trimmed) return '';
       if (!bearConfigured && isBearApiModelId(trimmed)) return '';
+      if (isWeakGradingOrVerifyModel(trimmed)) return '';
       return trimmed;
     };
 
@@ -1779,11 +1923,9 @@ export class KnowledgeAnalysisService {
     const rawSlot1Fallback = sanitizeModelId(configuredKnowledgeTask?.fallbackModel);
     const safeOverrideModel = sanitizeModelId(params.oneTimeOverrideModel);
     const safeActiveModel = sanitizeModelId(effectiveConfig.activeModel);
-    const defaultFallbackForTrio = isMistralConfigured()
-      ? MISTRAL_PRIMARY_MODEL
-      : isGroqConfigured()
-        ? GROQ_GRADE_FALLBACK_MODEL
-        : MISTRAL_PRIMARY_MODEL;
+    const defaultFallbackForTrio = isGroqConfigured()
+      ? GROQ_GRADE_FALLBACK_MODEL
+      : MISTRAL_LARGE_MODEL;
     const resolvedPrimaryModel =
       safeOverrideModel ||
       rawSlot1Primary ||
@@ -1795,7 +1937,7 @@ export class KnowledgeAnalysisService {
     const resolvedFallbackModel =
       (!safeOverrideModel && rawSlot1Fallback) ||
       configFallbackModel ||
-      (resolvedPrimaryModel === GEMINI_PRIMARY_MODEL ? defaultFallbackForTrio : GEMINI_PRIMARY_MODEL);
+      (isGeminiModelId(resolvedPrimaryModel) ? defaultFallbackForTrio : GEMINI_PRIMARY_MODEL);
     const effectiveStrictModelLock = Boolean(safeOverrideModel);
 
     const singlePassTextbookSlice =
@@ -1853,18 +1995,19 @@ export class KnowledgeAnalysisService {
       .digest('hex');
 
     const healthyConfiguredProviders = {
+      gemini: rawConfiguredProviders.gemini && !isProviderCoolingDown('gemini'),
       bearapi: rawConfiguredProviders.bearapi && !isProviderCoolingDown('bearapi'),
       mistral: rawConfiguredProviders.mistral && !isProviderCoolingDown('mistral'),
-      cloudflare: rawConfiguredProviders.cloudflare && !isProviderCoolingDown('cloudflare'),
+      cloudflare: false,
       groq: rawConfiguredProviders.groq && !isProviderCoolingDown('groq'),
     };
     const configuredProviders =
+      healthyConfiguredProviders.gemini ||
       healthyConfiguredProviders.bearapi ||
       healthyConfiguredProviders.mistral ||
-      healthyConfiguredProviders.cloudflare ||
       healthyConfiguredProviders.groq
         ? healthyConfiguredProviders
-        : rawConfiguredProviders;
+        : { ...rawConfiguredProviders, cloudflare: false };
 
     const runGradeSlot = async (slotParams: {
       promptText: string;
@@ -1887,10 +2030,12 @@ export class KnowledgeAnalysisService {
         idToken,
         strictModelLock: effectiveStrictModelLock,
         allowCrossProviderRescue: true,
+        groqRescueModelId: GROQ_GRADE_FALLBACK_MODEL,
         preferredPrimaryModelId: slotParams.preferredPrimaryModelId || resolvedPrimaryModel,
         preferredFallbackModelId: slotParams.preferredFallbackModelId || resolvedFallbackModel,
         overallTimeoutMs: slotParams.overallTimeoutMs,
         maxFallbackRetries: 0,
+        primary429RetryBackoffMs: 2_500,
         extractExecutionMeta: (res) => ({
           actualModel: res.resolvedModel,
           systemFingerprint: res.systemFingerprint,
@@ -2207,17 +2352,6 @@ export class KnowledgeAnalysisService {
       gradeProvidersUsed.push(detectProviderIdFromModel(singleGradeRes.actualModel));
     }
 
-    const validStatuses = new Set<ClaimStatus>([
-      'CORRECT',
-      'PARTIALLY_CORRECT',
-      'INCORRECT',
-      'MISSING',
-      'UNVERIFIED',
-      'AMBIGUOUS',
-      'OCR_UNCERTAIN',
-      'OUT_OF_SCOPE',
-    ]);
-
     // Filter out non-gradable standalone lead-in headers (e.g. "Công thức tính quãng đường:", "Trong đó:")
     // so bare labels can never be scored as CORRECT and inflate accuracyScore.
     const filteredRawClaims = (rawEval.claims || []).filter(
@@ -2255,9 +2389,11 @@ export class KnowledgeAnalysisService {
       const rawOcrConf = matchedBlock ? matchedBlock.confidence : 0.96;
       const ocrConf =
         rawOcrConf < OCR_BLOCK_LOW_CONFIDENCE_THRESHOLD && !ocrConfirmed ? rawOcrConf : 0.96;
-      const status: ClaimStatus = validStatuses.has(c.evaluationStatus as ClaimStatus)
-        ? (c.evaluationStatus as ClaimStatus)
-        : 'UNVERIFIED';
+      const status: ClaimStatus = enforceClaimStatusConsistency({
+        evaluationStatus: c.evaluationStatus,
+        explanation: c.explanation,
+        errorSpan: c.errorSpan,
+      });
 
       const wRaw = Number(c.importanceWeight);
       const importanceWeight: 1 | 2 | 3 = wRaw === 3 ? 3 : wRaw === 1 ? 1 : 2;
@@ -2397,12 +2533,66 @@ export class KnowledgeAnalysisService {
             .join('\n')
         : '';
 
+    // Reconcile coverageItems BEFORE running independent cross-provider verification
+    // so the verifier can inspect PARTIALLY_COVERED / MISSING coverage items directly.
+    let coverageItems: KnowledgeCoverageItem[] = [];
+    let extraCoverageCount = 0;
+
+    if (rubricMode === 'fixed_textbook_rubric') {
+      const reconciled = reconcileCoverageAgainstFixedRubric(
+        fixedRubric,
+        rawEval.coverageItems || []
+      );
+      coverageItems = reconciled.coverageItems;
+      extraCoverageCount = reconciled.extraObservations.length;
+    } else {
+      coverageItems = (rawEval.coverageItems || []).map((item, idx) => {
+        const wRaw = Number(item.importanceWeight);
+        const importanceWeight: 1 | 2 | 3 = wRaw === 3 ? 3 : wRaw === 1 ? 1 : 2;
+        const normalizedCovStatus = String(item.status || '').trim().toUpperCase();
+        const validCov =
+          normalizedCovStatus === 'COVERED' ||
+          normalizedCovStatus === 'PARTIALLY_COVERED' ||
+          normalizedCovStatus === 'MISSING' ||
+          normalizedCovStatus === 'OUT_OF_SCOPE'
+            ? (normalizedCovStatus as CoverageStatus)
+            : 'PARTIALLY_COVERED';
+        return {
+          itemId: `cov_${idx + 1}`,
+          concept: item.concept,
+          chapter: item.chapter,
+          importanceWeight,
+          status: validCov,
+          suggestedAddition: item.suggestedAddition || '',
+          referenceExcerpt: item.referenceExcerpt || '',
+          ...(hasIndexedTextbookChunks &&
+          typeof item.referencePage === 'number' &&
+          item.referencePage > 0
+            ? { referencePage: item.referencePage }
+            : {}),
+          ...(item.matchedChunkId && chunkMap.has(item.matchedChunkId)
+            ? { matchedChunkId: item.matchedChunkId }
+            : {}),
+        };
+      });
+    }
+
+    const uncoveredCoverageSummary = coverageItems
+      .filter((item) => item.status === 'PARTIALLY_COVERED' || item.status === 'MISSING')
+      .slice(0, 12)
+      .map(
+        (item) =>
+          `- [${item.status}] ${item.concept} (${item.chapter})${item.suggestedAddition ? `: ${item.suggestedAddition.slice(0, 120)}` : ''}`
+      )
+      .join('\n');
+
     const runVerifySlice = async (verifyParams: {
       indexedClaims: Array<{ index: number; claim: ExtractedClaim }>;
       gradedByProvider: AiProviderId;
       gradedByProviders?: AiProviderId[];
       slot: AdaptiveSlotNumber;
       slot1VerifyModel?: string;
+      allClaimsCorrectWithCoverageGap?: boolean;
     }): Promise<{ adjustments: VerifierAdjustment[]; modelUsed?: string; executed: boolean }> => {
       if (verifyParams.indexedClaims.length === 0) {
         return { adjustments: [], executed: false };
@@ -2447,8 +2637,13 @@ export class KnowledgeAnalysisService {
         };
       });
 
+      const contradictionAlert = verifyParams.allClaimsCorrectWithCoverageGap
+        ? 'CẢNH BÁO MÂU THUẪN: Bộ chấm chính đánh dấu 100% mệnh đề là CORRECT nhưng bảng bao phủ chương lại ghi nhận các mục PARTIALLY_COVERED/MISSING bên dưới. BẮT BUỘC rà soát cực kỹ từng công thức, con số, chiều/hướng, định nghĩa và điều kiện áp dụng để bắt toàn bộ lỗi sai hiển nhiên hoặc điều kiện bị bỏ sót!'
+        : '';
+
       const verifyPrompt = [
         `Tầng 3 — PHẢN BIỆN & SĂN LỖI BỎ SÓT ĐỘC LẬP (${subjectName} lớp ${grade}).`,
+        contradictionAlert,
         'ĐỌC KỸ "BÀI LÀM NGUYÊN BẢN" và rà ngược "CLAIMS ĐÃ CHẤM" (mệnh đề CORRECT chỉ liệt kê blockId để tiết kiệm token — hãy đọc trực tiếp text ở blockId tương ứng):',
         '1) SĂN LỖI SAI BỊ LỌT (CORRECT → INCORRECT hoặc claimIndex: -1): Kiểm ngược công thức (dấu/hệ số/số mũ/sin-cos), đơn vị SI, quy đổi đơn vị/hệ đếm, định nghĩa/định luật, cú pháp/chỉ số lập trình và kết quả tính trong ví dụ. Sai bản chất → thêm vào "adjustments" với errorSpan NGUYÊN VĂN từ bài, shortFix ≤18 từ, explanation, correctKnowledge, reason, evidenceBasis.',
         '2) SĂN LỖI THIẾU ĐIỀU KIỆN & Ý BẮT BUỘC (CORRECT → PARTIALLY_CORRECT hoặc claimIndex: -1): Nếu định nghĩa/công thức/định luật/quy tắc thiếu điều kiện tồn tại/áp dụng, trường hợp biên, đơn vị hoặc phương/chiều mà TOÀN BỘ BÀI KHÔNG NÊU → đưa vào "adjustments" với evaluationStatus="PARTIALLY_CORRECT", errorSpan nguyên văn và shortFix ≤18 từ. Nếu bài bỏ sót HOÀN TOÀN ý/quy tắc nền tảng theo Rubric SGK hoặc gắn liền mục lý thuyết đang trình bày → thêm claimIndex: -1 với evaluationStatus="MISSING", blockId liên quan, concept, explanation ≤25 từ, correctKnowledge ≤30 từ.',
@@ -2460,14 +2655,17 @@ export class KnowledgeAnalysisService {
         '',
         '=== CLAIMS ĐÃ CHẤM ===',
         JSON.stringify(fullClaimsPayload),
+        uncoveredCoverageSummary
+          ? `\n=== MỤC BAO PHỦ CHƯA ĐẠT (PARTIALLY_COVERED / MISSING) ===\n${uncoveredCoverageSummary}`
+          : '',
         verifierRubricSummary ? `\n=== RUBRIC ===\n${verifierRubricSummary}` : '',
         textbookSlice ? `\n=== SGK THAM CHIẾU ===\n${textbookSlice.slice(0, 1_500)}` : '',
       ]
         .filter(Boolean)
         .join('\n');
 
-      const verifyOverallTimeoutMs = Math.min(15_500, verifyRemainingMs);
-      const verifyHopTimeoutMs = Math.min(13_000, Math.max(4_500, verifyOverallTimeoutMs - 1_000));
+      const verifyOverallTimeoutMs = Math.min(60_000, verifyRemainingMs);
+      const verifyHopTimeoutMs = Math.min(35_000, Math.max(10_000, verifyOverallTimeoutMs - 2_000));
       const verifyDeadlineMs = Date.now() + verifyOverallTimeoutMs;
 
       try {
@@ -2477,19 +2675,22 @@ export class KnowledgeAnalysisService {
           idToken,
           strictModelLock: false,
           allowCrossProviderRescue: true,
+          groqRescueModelId: GROQ_GRADE_FALLBACK_MODEL,
           preferredPrimaryModelId: verifierChoice.primaryModel,
           preferredFallbackModelId: verifierChoice.fallbackModel,
           overallTimeoutMs: verifyOverallTimeoutMs,
           maxFallbackRetries: 0,
+          primary429RetryBackoffMs: 2_500,
           extractExecutionMeta: (out) => ({
             actualModel: out.resolvedModel,
             systemFingerprint: out.systemFingerprint,
           }),
           cacheInput: {
-            verifyRev: 'v4.9_bearapi_error_hunter',
+            verifyRev: 'v5.0_strong_cross_provider_verifier',
             slot: verifyParams.slot,
             inputHash,
             gradedByProvider: verifyParams.gradedByProvider,
+            allClaimsCorrectWithCoverageGap: Boolean(verifyParams.allClaimsCorrectWithCoverageGap),
             claimDigest: crypto
               .createHash('sha256')
               .update(JSON.stringify(fullClaimsPayload), 'utf8')
@@ -2506,7 +2707,7 @@ export class KnowledgeAnalysisService {
               prompt: verifyPrompt,
               thinkingTier: 'low',
               maxOutputTokens: 2048,
-              timeoutMs: Math.max(3_500, Math.min(verifyHopTimeoutMs, remMs - 250)),
+              timeoutMs: Math.max(5_000, Math.min(verifyHopTimeoutMs, remMs - 250)),
               temperature: 0,
               seed: DETERMINISTIC_GRADING_SEED,
               strictModelLock: false,
@@ -2518,8 +2719,22 @@ export class KnowledgeAnalysisService {
             });
           },
         });
+        const rawAdjustments = Array.isArray(res.data.data?.adjustments)
+          ? res.data.data.adjustments
+          : [];
+        const normalizedAdjustments: VerifierAdjustment[] = rawAdjustments.map((adj) => ({
+          ...adj,
+          ...(adj.previousStatus !== undefined
+            ? { previousStatus: normalizeClaimEvaluationStatus(adj.previousStatus) }
+            : {}),
+          evaluationStatus: enforceClaimStatusConsistency({
+            evaluationStatus: adj.evaluationStatus,
+            explanation: adj.explanation || adj.reason,
+            errorSpan: adj.errorSpan,
+          }),
+        }));
         return {
-          adjustments: Array.isArray(res.data.data?.adjustments) ? res.data.data.adjustments : [],
+          adjustments: normalizedAdjustments,
           modelUsed: res.actualModel,
           executed: true,
         };
@@ -2531,34 +2746,28 @@ export class KnowledgeAnalysisService {
 
     const indexedAllClaims = initialClaims.map((claim, index) => ({ index, claim }));
     const collectedAdjustments: VerifierAdjustment[] = [];
-    const bearApiVerifyMode = getBearApiVerifyMode();
-    const detectedDefectCount = initialClaims.filter(
-      (c) =>
-        c.evaluationStatus === 'INCORRECT' ||
-        c.evaluationStatus === 'PARTIALLY_CORRECT' ||
-        c.evaluationStatus === 'MISSING'
-    ).length;
-    const uncertainClaimCount = initialClaims.filter(
-      (c) => c.evaluationStatus === 'UNVERIFIED' || c.evaluationStatus === 'AMBIGUOUS'
-    ).length;
+    const verifyDecision = shouldRunIndependentVerifier({
+      claims: initialClaims,
+      coverageItems,
+      verifyModeEnv: process.env.BEARAPI_VERIFY_MODE,
+    });
+    let verificationIncomplete = false;
 
-    // 1-API Verifier checking the unified grading output against the full document context.
-    // Always run independent verification (unless explicitly disabled via BEARAPI_VERIFY_MODE=off)
-    // to maximize detection of missed errors, missing conditions, and missing core concepts.
-    const shouldExecuteVerifySlice = process.env.BEARAPI_VERIFY_MODE !== 'off';
-
-    if (shouldExecuteVerifySlice && indexedAllClaims.length > 0) {
-      const slot1Provider = gradeProvidersUsed[0] || 'groq';
+    if (verifyDecision.shouldRun) {
+      const slot1Provider = gradeProvidersUsed[0] || 'gemini';
       const v1 = await runVerifySlice({
         indexedClaims: indexedAllClaims,
         gradedByProvider: slot1Provider,
         gradedByProviders: gradeProvidersUsed,
         slot: 1,
+        allClaimsCorrectWithCoverageGap: verifyDecision.allClaimsCorrectWithCoverageGap,
       });
       if (v1.executed) {
         verifyExecutedApiCount += 1;
         if (v1.modelUsed) verifyModelsUsed.push(v1.modelUsed);
         collectedAdjustments.push(...v1.adjustments);
+      } else {
+        verificationIncomplete = true;
       }
     }
 
@@ -2569,48 +2778,6 @@ export class KnowledgeAnalysisService {
       pages
     );
     verifyAdjustmentsCount = reconciliation.appliedCount;
-
-    // Reconcile coverageItems strictly against the pre-built FixedRubric when textbook rubric exists
-    let coverageItems: KnowledgeCoverageItem[] = [];
-    let extraCoverageCount = 0;
-
-    if (rubricMode === 'fixed_textbook_rubric') {
-      const reconciled = reconcileCoverageAgainstFixedRubric(
-        fixedRubric,
-        rawEval.coverageItems || []
-      );
-      coverageItems = reconciled.coverageItems;
-      extraCoverageCount = reconciled.extraObservations.length;
-    } else {
-      coverageItems = (rawEval.coverageItems || []).map((item, idx) => {
-        const wRaw = Number(item.importanceWeight);
-        const importanceWeight: 1 | 2 | 3 = wRaw === 3 ? 3 : wRaw === 1 ? 1 : 2;
-        const validCov =
-          item.status === 'COVERED' ||
-          item.status === 'PARTIALLY_COVERED' ||
-          item.status === 'MISSING' ||
-          item.status === 'OUT_OF_SCOPE'
-            ? item.status
-            : 'PARTIALLY_COVERED';
-        return {
-          itemId: `cov_${idx + 1}`,
-          concept: item.concept,
-          chapter: item.chapter,
-          importanceWeight,
-          status: validCov,
-          suggestedAddition: item.suggestedAddition || '',
-          referenceExcerpt: item.referenceExcerpt || '',
-          ...(hasIndexedTextbookChunks &&
-          typeof item.referencePage === 'number' &&
-          item.referencePage > 0
-            ? { referencePage: item.referencePage }
-            : {}),
-          ...(item.matchedChunkId && chunkMap.has(item.matchedChunkId)
-            ? { matchedChunkId: item.matchedChunkId }
-            : {}),
-        };
-      });
-    }
 
     // Automatically synchronize unrepresented MISSING coverageItems into anchored MISSING claims
     const coverageSyncedClaims = synthesizeMissingClaimsFromCoverage({
@@ -2682,6 +2849,7 @@ export class KnowledgeAnalysisService {
       textbookCharCount: textbookContext.length,
       webGroundingEnabled: Boolean(enableWebGrounding),
       deterministicSeed: DETERMINISTIC_GRADING_SEED,
+      ...(verificationIncomplete ? { verificationIncomplete: true } : {}),
       adaptiveApiPlan: adaptiveApiPlanAudit,
     };
 
@@ -2715,6 +2883,7 @@ export class KnowledgeAnalysisService {
       usedWebGrounding,
       ...(webGroundingNotice ? { webGroundingNotice } : {}),
       modelUsed,
+      verificationIncomplete,
       accuracyScore: accuracyBreakdown.accuracyScore,
       completenessScore: completenessBreakdown.completenessScore,
       evidenceCoverage: accuracyBreakdown.evidenceCoverage,

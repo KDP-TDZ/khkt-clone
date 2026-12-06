@@ -5,8 +5,8 @@ export const ADAPTIVE_LONG_TEXT_CHAR_THRESHOLD = ADAPTIVE_LONG_TEXT_WORD_THRESHO
 export const MIN_ADAPTIVE_THRESHOLD_CHARS = 300;
 export const MAX_ADAPTIVE_THRESHOLD_CHARS = 20000;
 
-export const MISTRAL_GRADE_MODEL = 'mistral:mistral-small-latest';
-export const MISTRAL_VERIFY_MODEL = 'mistral:ministral-8b-latest';
+export const MISTRAL_GRADE_MODEL = 'mistral:mistral-large-latest';
+export const MISTRAL_VERIFY_MODEL = 'mistral:mistral-large-latest';
 export const MISTRAL_VISION_MODEL = 'mistral:mistral-small-latest';
 
 export const CF_GRADE_MODEL = 'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast';
@@ -14,10 +14,34 @@ export const CF_VERIFY_MODEL = 'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 export const CF_VERIFY_LIGHT_MODEL = 'cf:@cf/meta/llama-3.1-8b-instruct-fast';
 export const CF_VISION_MODEL = 'cf:@cf/qwen/qwen3.8-27b';
 
+export const GEMINI_STRONG_VERIFY_MODEL = 'gemini:gemini-4-hydrogen';
+
 export const GROQ_SCAN_VISION_MODEL = 'groq:qwen/qwen3.8-27b';
-export const GROQ_VERIFY_SLOT1_MODEL = 'groq:openai/gpt-oss-20b';
-export const GROQ_VERIFY_SLOT2_MODEL = 'groq:qwen/qwen3.8-27b';
+export const GROQ_VERIFY_SLOT1_MODEL = 'groq:openai/gpt-oss-120b';
+export const GROQ_VERIFY_SLOT2_MODEL = 'groq:openai/gpt-oss-120b';
 export const GROQ_GRADE_FALLBACK_MODEL = 'groq:openai/gpt-oss-120b';
+
+const WEAK_GRADING_MODEL_PATTERNS = [
+  /flash-lite/i,
+  /gpt-oss-20b/i,
+  /mistral-small/i,
+  /ministral-8b/i,
+  /ministral-3b/i,
+  /llama-3\.1-8b/i,
+  /qwen3\.8-27b/i,
+  /qwen3-32b/i,
+];
+
+/**
+ * Returns true if the given model ID is a lightweight/weak model banned from
+ * grading (`knowledge_analysis`) and independent cross-provider verification (`claim_validation`).
+ */
+export function isWeakGradingOrVerifyModel(modelId: string | null | undefined): boolean {
+  const clean = String(modelId || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (clean.startsWith('cf:') || clean.startsWith('@cf/')) return true;
+  return WEAK_GRADING_MODEL_PATTERNS.some((re) => re.test(clean));
+}
 
 export type AdaptiveStageCode = 'QUET' | 'CHAM' | 'DO';
 export type AdaptiveSlotNumber = 1 | 2;
@@ -753,12 +777,12 @@ export function selectCrossProviderVerifierModel(params: {
   configuredProviders: ConfiguredProvidersMap;
   slot1VerifyModel?: string;
 }): { primaryModel: string; fallbackModel: string; primaryProvider: AiProviderId } {
-  const { gradedByProvider, gradedByProviders, slot, configuredProviders, slot1VerifyModel } = params;
+  const { gradedByProvider, gradedByProviders, configuredProviders } = params;
 
   if (
     configuredProviders.bearapi &&
     (gradedByProvider === 'bearapi' ||
-      (!configuredProviders.mistral && !configuredProviders.groq && !configuredProviders.cloudflare))
+      (!configuredProviders.gemini && !configuredProviders.mistral && !configuredProviders.groq))
   ) {
     return {
       primaryModel: 'bear:gpt-5.6-sol',
@@ -772,40 +796,34 @@ export function selectCrossProviderVerifierModel(params: {
     ...(Array.isArray(gradedByProviders) ? gradedByProviders : []),
   ]);
 
-  const configuredList = (['mistral', 'groq', 'cloudflare'] as AiProviderId[]).filter(
-    (p) => configuredProviders[p]
-  );
+  // Strong-only verifier pool: Groq (gpt-oss-120b) -> Mistral (mistral-large-latest) -> Gemini (strong)
+  // Cloudflare and lightweight models (gpt-oss-20b, mistral-small, ministral-8b, flash-lite) are strictly excluded.
+  const preferredOrder: AiProviderId[] = ['groq', 'mistral', 'gemini'];
 
-  // Ordered candidate models tailored to slot and avoiding Groq 8K-TPM bucket collision
-  const slot1GroqModel = GROQ_VERIFY_SLOT1_MODEL; // groq:openai/gpt-oss-20b
-  const slot2GroqModel =
-    slot1VerifyModel === GROQ_VERIFY_SLOT1_MODEL
-      ? GROQ_VERIFY_SLOT2_MODEL // groq:qwen/qwen3.8-27b (separate 8K-TPM bucket)
-      : GROQ_VERIFY_SLOT1_MODEL;
-
-  const modelForProvider = (p: AiProviderId): string => {
-    if (p === 'groq') return slot === 1 ? slot1GroqModel : slot2GroqModel;
-    if (p === 'cloudflare') return CF_VERIFY_MODEL;
-    return MISTRAL_VERIFY_MODEL;
+  const isStrongConfigured = (p: AiProviderId): boolean => {
+    if (p === 'gemini') return Boolean(configuredProviders.gemini);
+    if (p === 'groq') return Boolean(configuredProviders.groq);
+    if (p === 'mistral') return Boolean(configuredProviders.mistral);
+    return false;
   };
 
-  // Preferred provider priority per slot
-  // Slot 1 (typically verifying Mistral): Groq -> Cloudflare -> Mistral
-  // Slot 2 (typically verifying Cloudflare): Groq (qwen3.8-27b bucket) -> Mistral -> Cloudflare
-  const preferredOrder: AiProviderId[] =
-    slot === 1
-      ? ['groq', 'cloudflare', 'mistral']
-      : ['groq', 'mistral', 'cloudflare'];
+  const configuredList = preferredOrder.filter((p) => isStrongConfigured(p));
 
-  // Step 1: Strictly exclude ALL grading providers (Slot 1 + Slot 2) if an independent configured provider exists
+  const modelForProvider = (p: AiProviderId): string => {
+    if (p === 'groq') return GROQ_VERIFY_SLOT1_MODEL; // groq:openai/gpt-oss-120b
+    if (p === 'mistral') return MISTRAL_VERIFY_MODEL; // mistral:mistral-large-latest
+    return GEMINI_STRONG_VERIFY_MODEL; // gemini:gemini-4-hydrogen
+  };
+
+  // Step 1: Strictly exclude ALL grading providers if an independent configured strong provider exists
   const strictlyIndependent = preferredOrder.filter(
-    (p) => !excludedSet.has(p) && configuredProviders[p]
+    (p) => !excludedSet.has(p) && isStrongConfigured(p)
   );
-  // Step 2: If all configured providers participated in dual grading, at least avoid Slot 1's primary grader
+  // Step 2: If all configured providers participated in grading, at least avoid Slot 1's primary grader
   const crossConfigured =
     strictlyIndependent.length > 0
       ? strictlyIndependent
-      : preferredOrder.filter((p) => p !== gradedByProvider && configuredProviders[p]);
+      : preferredOrder.filter((p) => p !== gradedByProvider && isStrongConfigured(p));
 
   if (crossConfigured.length >= 2) {
     return {
@@ -817,9 +835,9 @@ export function selectCrossProviderVerifierModel(params: {
 
   if (crossConfigured.length === 1) {
     const primary = crossConfigured[0];
-    // Fallback prefers another configured provider (preferring one outside excludedSet if available)
+    // Fallback prefers another configured strong provider (including grader provider as last resort if only 2 configured)
     const fallbackProvider =
-      preferredOrder.find((p) => p !== primary && !excludedSet.has(p) && configuredProviders[p]) ||
+      preferredOrder.find((p) => p !== primary && !excludedSet.has(p) && isStrongConfigured(p)) ||
       configuredList.find((p) => p !== primary) ||
       preferredOrder.find((p) => p !== primary) ||
       primary;
@@ -830,9 +848,9 @@ export function selectCrossProviderVerifierModel(params: {
     };
   }
 
-  // Only 1 provider (the grading provider itself) or 0 providers configured
+  // Only 1 strong provider (the grading provider itself) or 0 configured
   const sole = configuredList[0] || preferredOrder.find((p) => !excludedSet.has(p)) || 'groq';
-  const fallbackP = preferredOrder.find((p) => p !== sole) || 'cloudflare';
+  const fallbackP = preferredOrder.find((p) => p !== sole) || 'mistral';
   return {
     primaryModel: modelForProvider(sole),
     fallbackModel: modelForProvider(fallbackP),

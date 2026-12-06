@@ -13,6 +13,15 @@ export const GEMINI_INTERNAL_FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
 ] as const;
 
+export const GEMINI_STRONG_INTERNAL_FALLBACK_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+] as const;
+
+export function isGeminiLiteModel(modelId: string | null | undefined): boolean {
+  return /flash-lite/i.test(String(modelId || ''));
+}
+
 export interface GeminiImageInput {
   mimeType: string;
   base64Data?: string;
@@ -29,6 +38,10 @@ export interface GeminiCallParams {
   jsonMode?: boolean;
   jsonSchemaHint?: string;
   strictModelLock?: boolean;
+  /** When true, strictly excludes any `*-flash-lite` models from internal Gemini fallback. */
+  disallowLiteFallback?: boolean;
+  /** Optional single-retry backoff delay (ms) on HTTP 429 before sliding to the next model/provider. */
+  retry429BackoffMs?: number;
   seed?: number;
   images?: GeminiImageInput[];
   signal?: AbortSignal;
@@ -134,10 +147,14 @@ export async function executeGeminiChatCompletion(
     };
   }
 
-  const rawModel =
+  const rawModelInput =
     stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL)
       .replace(/^gemini:/i, '')
       .trim() || 'gemini-4-hydrogen';
+  const rawModel =
+    params.disallowLiteFallback && isGeminiLiteModel(rawModelInput)
+      ? 'gemini-4-hydrogen'
+      : rawModelInput;
   const messages: Array<{
     role: 'system' | 'user';
     content: string | Array<Record<string, unknown>>;
@@ -339,7 +356,13 @@ export async function executeGeminiChatCompletion(
   const candidateModels: string[] = [rawModel];
   if (!params.strictModelLock) {
     const seen = new Set<string>([rawModel.toLowerCase()]);
-    for (const fallbackModel of GEMINI_INTERNAL_FALLBACK_MODELS) {
+    const internalPool = params.disallowLiteFallback
+      ? GEMINI_STRONG_INTERNAL_FALLBACK_MODELS
+      : GEMINI_INTERNAL_FALLBACK_MODELS;
+    for (const fallbackModel of internalPool) {
+      if (params.disallowLiteFallback && isGeminiLiteModel(fallbackModel)) {
+        continue;
+      }
       const key = fallbackModel.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
@@ -348,12 +371,48 @@ export async function executeGeminiChatCompletion(
     }
   }
 
+  const sleepAbortable = async (ms: number): Promise<void> => {
+    if (ms <= 0) return;
+    if (params.signal?.aborted) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        params.signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      params.signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  };
+
+  const retry429BackoffMs =
+    typeof params.retry429BackoffMs === 'number' && params.retry429BackoffMs > 0
+      ? params.retry429BackoffMs
+      : 0;
+
   let lastFailure: Extract<GeminiExecutionOutcome, { ok: false }> | null = null;
   let last429Failure: Extract<GeminiExecutionOutcome, { ok: false }> | null = null;
 
   for (let i = 0; i < candidateModels.length; i += 1) {
     const candidate = candidateModels[i];
-    const outcome = await attemptSingleModel(candidate);
+    let outcome = await attemptSingleModel(candidate);
+    if (
+      !outcome.ok &&
+      outcome.status === 429 &&
+      retry429BackoffMs > 0 &&
+      !params.signal?.aborted
+    ) {
+      console.warn(
+        `[GeminiProvider] Model ${candidate} hit 429; waiting ${retry429BackoffMs}ms before retrying once`
+      );
+      await sleepAbortable(retry429BackoffMs);
+      if (!params.signal?.aborted) {
+        outcome = await attemptSingleModel(candidate);
+      }
+    }
+
     if (outcome.ok) {
       return outcome;
     }

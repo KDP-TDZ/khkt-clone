@@ -92,8 +92,8 @@ test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly without BearA
   clearAiResponseCache();
 
   try {
-    // 1) Kiểm định (knowledge_analysis): Gemini -> Mistral -> Groq automatic failover
-    const cfg = createBaseConfig('gemini:gemini-3.8-flash', 'mistral:mistral-small-latest');
+    // 1) Kiểm định (knowledge_analysis): Gemini -> Groq 120B / Mistral Large strong-only failover
+    const cfg = createBaseConfig('gemini:gemini-3.8-flash', 'groq:openai/gpt-oss-120b');
     const calledGrade: string[] = [];
 
     const gradeRes = await executeRoutedAiTask({
@@ -105,19 +105,19 @@ test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly without BearA
         if (modelId === 'gemini:gemini-3.8-flash') {
           throw new Error('503 UNAVAILABLE (Gemini gemini-3.8-flash): Gemini trả về phản hồi rỗng.');
         }
-        if (modelId === 'mistral:mistral-small-latest') {
-          throw new Error('Mistral 429 RESOURCE_EXHAUSTED (mistral-small-latest): busy');
+        if (modelId === 'groq:openai/gpt-oss-120b') {
+          throw new Error('Groq 429 RESOURCE_EXHAUSTED (openai/gpt-oss-120b): busy');
         }
         return { ok: true, used: modelId };
       },
     });
 
     assert.equal(gradeRes.usedFallback, true);
-    assert.equal(gradeRes.actualModel, 'groq:openai/gpt-oss-120b');
+    assert.equal(gradeRes.actualModel, 'mistral:mistral-large-latest');
     assert.deepEqual(calledGrade, [
       'gemini:gemini-3.8-flash',
-      'mistral:mistral-small-latest',
       'groq:openai/gpt-oss-120b',
+      'mistral:mistral-large-latest',
     ]);
 
     // 2) Quiz generation: uses Groq first when configured
@@ -254,7 +254,7 @@ test('Mistral 402 auto-fails over to Groq when legacy free providers are enabled
         return { ok: true, used: modelId };
       },
     });
-    assert.equal(calledModelsRun3[0], 'mistral:mistral-small-latest');
+    assert.equal(calledModelsRun3[0], 'mistral:mistral-large-latest');
   } finally {
     clearProviderCooldown();
     clearAiResponseCache();

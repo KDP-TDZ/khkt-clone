@@ -230,6 +230,7 @@ export interface GradingAuditMetadata {
   textbookCharCount: number;
   webGroundingEnabled: boolean;
   deterministicSeed: number;
+  verificationIncomplete?: boolean;
   adaptiveApiPlan?: AdaptiveApiPlanAudit;
 }
 
@@ -366,6 +367,7 @@ export interface AnalysisRecord {
   webGroundingNotice?: string;
   jobId?: string;
   modelUsed?: string;
+  verificationIncomplete?: boolean;
   createdAt: string;
   updatedAt: string;
 }

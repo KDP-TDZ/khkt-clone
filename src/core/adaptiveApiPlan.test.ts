@@ -267,69 +267,69 @@ describe('adaptiveApiPlan — block & claim splitting and deterministic merging'
   });
 });
 
-describe('adaptiveApiPlan — cross-provider verification & Groq bucket separation', () => {
-  it('never reuses the grading provider when >= 2 providers are configured', () => {
-    const all3 = { mistral: true, groq: true, cloudflare: true };
+describe('adaptiveApiPlan — cross-provider verification & strong-only model selection', () => {
+  it('never reuses the grading provider when >= 2 strong providers are configured', () => {
+    const allStrong = { gemini: true, mistral: true, groq: true, cloudflare: true };
 
-    // Slot 1 graded by Mistral -> must pick Groq (gpt-oss-20b)
+    // Graded by Gemini -> must pick Groq 120B primary, Mistral Large fallback (never Cloudflare or weak models)
+    const vFromGemini = selectCrossProviderVerifierModel({
+      gradedByProvider: 'gemini',
+      slot: 1,
+      configuredProviders: allStrong,
+    });
+    assert.equal(vFromGemini.primaryProvider, 'groq');
+    assert.equal(vFromGemini.primaryModel, GROQ_VERIFY_SLOT1_MODEL);
+    assert.equal(vFromGemini.fallbackModel, MISTRAL_VERIFY_MODEL);
+    assert.notEqual(vFromGemini.primaryProvider, 'gemini');
+
+    // Graded by Mistral -> must pick Groq 120B
     const v1 = selectCrossProviderVerifierModel({
       gradedByProvider: 'mistral',
       slot: 1,
-      configuredProviders: all3,
+      configuredProviders: allStrong,
     });
     assert.equal(v1.primaryProvider, 'groq');
     assert.equal(v1.primaryModel, GROQ_VERIFY_SLOT1_MODEL);
     assert.notEqual(v1.primaryProvider, 'mistral');
 
-    // Slot 2 graded by Cloudflare -> must pick Groq Qwen (different 8K-TPM bucket from gpt-oss-20b)
-    const v2 = selectCrossProviderVerifierModel({
-      gradedByProvider: 'cloudflare',
-      slot: 2,
-      configuredProviders: all3,
-      slot1VerifyModel: v1.primaryModel,
-    });
-    assert.equal(v2.primaryProvider, 'groq');
-    assert.equal(v2.primaryModel, GROQ_VERIFY_SLOT2_MODEL);
-    assert.notEqual(v2.primaryModel, v1.primaryModel);
-    assert.notEqual(v2.primaryProvider, 'cloudflare');
-
-    // If Groq graded Part 1, verifier MUST NOT be Groq
+    // If Groq graded Part 1, verifier MUST NOT be Groq (picks Mistral Large)
     const vFromGroq = selectCrossProviderVerifierModel({
       gradedByProvider: 'groq',
       slot: 1,
-      configuredProviders: all3,
+      configuredProviders: allStrong,
     });
     assert.notEqual(vFromGroq.primaryProvider, 'groq');
-    assert.equal(vFromGroq.primaryModel, CF_VERIFY_MODEL);
+    assert.equal(vFromGroq.primaryProvider, 'mistral');
+    assert.equal(vFromGroq.primaryModel, MISTRAL_VERIFY_MODEL);
 
-    // If only Mistral + Cloudflare are configured and Cloudflare graded Part 2 -> must pick Mistral
+    // If only Mistral + Gemini are configured and Gemini graded -> must pick Mistral Large
     const vNoGroq = selectCrossProviderVerifierModel({
-      gradedByProvider: 'cloudflare',
-      slot: 2,
-      configuredProviders: { mistral: true, groq: false, cloudflare: true },
+      gradedByProvider: 'gemini',
+      slot: 1,
+      configuredProviders: { gemini: true, mistral: true, groq: false, cloudflare: true },
     });
     assert.equal(vNoGroq.primaryProvider, 'mistral');
     assert.equal(vNoGroq.primaryModel, MISTRAL_VERIFY_MODEL);
 
-    // Dual-API grading (e.g. Mistral + Cloudflare) -> Verifier MUST exclude BOTH and pick Groq
+    // Dual-API grading (e.g. Gemini + Mistral) -> Verifier MUST exclude BOTH and pick Groq 120B
     const vDual = selectCrossProviderVerifierModel({
-      gradedByProvider: 'mistral',
-      gradedByProviders: ['mistral', 'cloudflare'],
+      gradedByProvider: 'gemini',
+      gradedByProviders: ['gemini', 'mistral'],
       slot: 1,
-      configuredProviders: all3,
+      configuredProviders: allStrong,
     });
     assert.equal(vDual.primaryProvider, 'groq');
     assert.equal(vDual.primaryModel, GROQ_VERIFY_SLOT1_MODEL);
 
-    // Dual-API grading by Groq + Mistral -> Verifier MUST exclude BOTH and pick Cloudflare
+    // Dual-API grading by Groq + Mistral -> Verifier MUST exclude BOTH and pick Gemini strong
     const vDualGroqMistral = selectCrossProviderVerifierModel({
       gradedByProvider: 'groq',
       gradedByProviders: ['groq', 'mistral'],
       slot: 1,
-      configuredProviders: all3,
+      configuredProviders: allStrong,
     });
-    assert.equal(vDualGroqMistral.primaryProvider, 'cloudflare');
-    assert.equal(vDualGroqMistral.primaryModel, CF_VERIFY_MODEL);
+    assert.equal(vDualGroqMistral.primaryProvider, 'gemini');
+    assert.equal(vDualGroqMistral.primaryModel, 'gemini:gemini-4-hydrogen');
   });
 });
 

@@ -385,7 +385,7 @@ test(
 
     const first = await runOnce();
     assert.equal(first.requestedModel, 'groq:openai/gpt-oss-120b');
-    assert.equal(first.actualModel, 'mistral:mistral-small-latest');
+    assert.equal(first.actualModel, 'mistral:mistral-large-latest');
     assert.equal(first.usedFallback, true);
     assert.equal(first.cached, false);
     assert.equal(first.systemFingerprint, 'fp_mistral_small_v1');
@@ -394,8 +394,8 @@ test(
     const second = await runOnce();
     assert.equal(second.cached, true);
     assert.equal(second.requestedModel, 'groq:openai/gpt-oss-120b');
-    assert.equal(second.actualModel, 'mistral:mistral-small-latest');
-    assert.equal(second.modelId, 'mistral:mistral-small-latest');
+    assert.equal(second.actualModel, 'mistral:mistral-large-latest');
+    assert.equal(second.modelId, 'mistral:mistral-large-latest');
     assert.equal(second.usedFallback, true);
     assert.equal(second.systemFingerprint, 'fp_mistral_small_v1');
     assert.equal(invocations, 2, 'Primary failed once, fallback ran once, cache served second call');

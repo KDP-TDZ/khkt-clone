@@ -1398,28 +1398,34 @@ var BoundedTtlCache = class {
   }
 };
 
-// src/server/groqProvider.ts
-import crypto3 from "node:crypto";
-
-// src/server/singleKeyService.ts
-import crypto2 from "node:crypto";
-import fs2 from "node:fs";
-import os from "node:os";
-import path2 from "node:path";
-
 // src/core/adaptiveApiPlan.ts
 var ADAPTIVE_LONG_TEXT_WORD_THRESHOLD = 1500;
 var ADAPTIVE_LONG_TEXT_CHAR_THRESHOLD = ADAPTIVE_LONG_TEXT_WORD_THRESHOLD;
 var MIN_ADAPTIVE_THRESHOLD_CHARS = 300;
 var MAX_ADAPTIVE_THRESHOLD_CHARS = 2e4;
-var MISTRAL_VERIFY_MODEL = "mistral:ministral-8b-latest";
+var MISTRAL_VERIFY_MODEL = "mistral:mistral-large-latest";
 var MISTRAL_VISION_MODEL = "mistral:mistral-small-latest";
-var CF_VERIFY_MODEL = "cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 var CF_VISION_MODEL = "cf:@cf/qwen/qwen3.8-27b";
+var GEMINI_STRONG_VERIFY_MODEL = "gemini:gemini-4-hydrogen";
 var GROQ_SCAN_VISION_MODEL = "groq:qwen/qwen3.8-27b";
-var GROQ_VERIFY_SLOT1_MODEL = "groq:openai/gpt-oss-20b";
-var GROQ_VERIFY_SLOT2_MODEL = "groq:qwen/qwen3.8-27b";
+var GROQ_VERIFY_SLOT1_MODEL = "groq:openai/gpt-oss-120b";
 var GROQ_GRADE_FALLBACK_MODEL = "groq:openai/gpt-oss-120b";
+var WEAK_GRADING_MODEL_PATTERNS = [
+  /flash-lite/i,
+  /gpt-oss-20b/i,
+  /mistral-small/i,
+  /ministral-8b/i,
+  /ministral-3b/i,
+  /llama-3\.1-8b/i,
+  /qwen3\.8-27b/i,
+  /qwen3-32b/i
+];
+function isWeakGradingOrVerifyModel(modelId) {
+  const clean = String(modelId || "").trim().toLowerCase();
+  if (!clean) return false;
+  if (clean.startsWith("cf:") || clean.startsWith("@cf/")) return true;
+  return WEAK_GRADING_MODEL_PATTERNS.some((re) => re.test(clean));
+}
 var COVERAGE_STATUS_RANK = {
   COVERED: 4,
   PARTIALLY_COVERED: 3,
@@ -1571,8 +1577,8 @@ function detectProviderIdFromModel(modelId) {
   return "mistral";
 }
 function selectCrossProviderVerifierModel(params) {
-  const { gradedByProvider, gradedByProviders, slot, configuredProviders, slot1VerifyModel } = params;
-  if (configuredProviders.bearapi && (gradedByProvider === "bearapi" || !configuredProviders.mistral && !configuredProviders.groq && !configuredProviders.cloudflare)) {
+  const { gradedByProvider, gradedByProviders, configuredProviders } = params;
+  if (configuredProviders.bearapi && (gradedByProvider === "bearapi" || !configuredProviders.gemini && !configuredProviders.mistral && !configuredProviders.groq)) {
     return {
       primaryModel: "bear:gpt-5.6-sol",
       fallbackModel: "bear:gemini-3.8-flash",
@@ -1583,21 +1589,23 @@ function selectCrossProviderVerifierModel(params) {
     gradedByProvider,
     ...Array.isArray(gradedByProviders) ? gradedByProviders : []
   ]);
-  const configuredList = ["mistral", "groq", "cloudflare"].filter(
-    (p) => configuredProviders[p]
-  );
-  const slot1GroqModel = GROQ_VERIFY_SLOT1_MODEL;
-  const slot2GroqModel = slot1VerifyModel === GROQ_VERIFY_SLOT1_MODEL ? GROQ_VERIFY_SLOT2_MODEL : GROQ_VERIFY_SLOT1_MODEL;
-  const modelForProvider = (p) => {
-    if (p === "groq") return slot === 1 ? slot1GroqModel : slot2GroqModel;
-    if (p === "cloudflare") return CF_VERIFY_MODEL;
-    return MISTRAL_VERIFY_MODEL;
+  const preferredOrder = ["groq", "mistral", "gemini"];
+  const isStrongConfigured = (p) => {
+    if (p === "gemini") return Boolean(configuredProviders.gemini);
+    if (p === "groq") return Boolean(configuredProviders.groq);
+    if (p === "mistral") return Boolean(configuredProviders.mistral);
+    return false;
   };
-  const preferredOrder = slot === 1 ? ["groq", "cloudflare", "mistral"] : ["groq", "mistral", "cloudflare"];
+  const configuredList = preferredOrder.filter((p) => isStrongConfigured(p));
+  const modelForProvider = (p) => {
+    if (p === "groq") return GROQ_VERIFY_SLOT1_MODEL;
+    if (p === "mistral") return MISTRAL_VERIFY_MODEL;
+    return GEMINI_STRONG_VERIFY_MODEL;
+  };
   const strictlyIndependent = preferredOrder.filter(
-    (p) => !excludedSet.has(p) && configuredProviders[p]
+    (p) => !excludedSet.has(p) && isStrongConfigured(p)
   );
-  const crossConfigured = strictlyIndependent.length > 0 ? strictlyIndependent : preferredOrder.filter((p) => p !== gradedByProvider && configuredProviders[p]);
+  const crossConfigured = strictlyIndependent.length > 0 ? strictlyIndependent : preferredOrder.filter((p) => p !== gradedByProvider && isStrongConfigured(p));
   if (crossConfigured.length >= 2) {
     return {
       primaryModel: modelForProvider(crossConfigured[0]),
@@ -1607,7 +1615,7 @@ function selectCrossProviderVerifierModel(params) {
   }
   if (crossConfigured.length === 1) {
     const primary = crossConfigured[0];
-    const fallbackProvider = preferredOrder.find((p) => p !== primary && !excludedSet.has(p) && configuredProviders[p]) || configuredList.find((p) => p !== primary) || preferredOrder.find((p) => p !== primary) || primary;
+    const fallbackProvider = preferredOrder.find((p) => p !== primary && !excludedSet.has(p) && isStrongConfigured(p)) || configuredList.find((p) => p !== primary) || preferredOrder.find((p) => p !== primary) || primary;
     return {
       primaryModel: modelForProvider(primary),
       fallbackModel: modelForProvider(fallbackProvider),
@@ -1615,7 +1623,7 @@ function selectCrossProviderVerifierModel(params) {
     };
   }
   const sole = configuredList[0] || preferredOrder.find((p) => !excludedSet.has(p)) || "groq";
-  const fallbackP = preferredOrder.find((p) => p !== sole) || "cloudflare";
+  const fallbackP = preferredOrder.find((p) => p !== sole) || "mistral";
   return {
     primaryModel: modelForProvider(sole),
     fallbackModel: modelForProvider(fallbackP),
@@ -2190,7 +2198,14 @@ function mergeClusterGradings(clusterPayloads) {
   };
 }
 
+// src/server/groqProvider.ts
+import crypto3 from "node:crypto";
+
 // src/server/singleKeyService.ts
+import crypto2 from "node:crypto";
+import fs2 from "node:fs";
+import os from "node:os";
+import path2 from "node:path";
 var DATA_DIR = path2.resolve(process.cwd(), ".data");
 var MISTRAL_ENCRYPTED_KEY_FILE = path2.join(DATA_DIR, "mistral-api-key.enc");
 var TMP_MISTRAL_ENCRYPTED_KEY_FILE = path2.join(os.tmpdir(), "studycheck-mistral-api-key.enc");
@@ -3970,6 +3985,13 @@ var GEMINI_INTERNAL_FALLBACK_MODELS = [
   "gemini-3.8-flash",
   "gemini-3.5-flash-lite"
 ];
+var GEMINI_STRONG_INTERNAL_FALLBACK_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash"
+];
+function isGeminiLiteModel(modelId) {
+  return /flash-lite/i.test(String(modelId || ""));
+}
 function isGeminiModelId(modelId) {
   if (!modelId) return false;
   const clean = modelId.trim().toLowerCase();
@@ -4035,7 +4057,8 @@ async function executeGeminiChatCompletion(params) {
       error: "GEMINI_API_KEY_UNCONFIGURED: M\xE1y ch\u1EE7 ch\u01B0a c\u1EA5u h\xECnh bi\u1EBFn m\xF4i tr\u01B0\u1EDDng GEMINI_API_KEY."
     };
   }
-  const rawModel = stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL).replace(/^gemini:/i, "").trim() || "gemini-4-hydrogen";
+  const rawModelInput = stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL).replace(/^gemini:/i, "").trim() || "gemini-4-hydrogen";
+  const rawModel = params.disallowLiteFallback && isGeminiLiteModel(rawModelInput) ? "gemini-4-hydrogen" : rawModelInput;
   const messages = [];
   if (params.systemInstruction && params.systemInstruction.trim()) {
     messages.push({ role: "system", content: params.systemInstruction.trim() });
@@ -4190,7 +4213,11 @@ ${params.jsonSchemaHint}` : params.prompt;
   const candidateModels = [rawModel];
   if (!params.strictModelLock) {
     const seen = /* @__PURE__ */ new Set([rawModel.toLowerCase()]);
-    for (const fallbackModel of GEMINI_INTERNAL_FALLBACK_MODELS) {
+    const internalPool = params.disallowLiteFallback ? GEMINI_STRONG_INTERNAL_FALLBACK_MODELS : GEMINI_INTERNAL_FALLBACK_MODELS;
+    for (const fallbackModel of internalPool) {
+      if (params.disallowLiteFallback && isGeminiLiteModel(fallbackModel)) {
+        continue;
+      }
       const key = fallbackModel.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
@@ -4198,11 +4225,36 @@ ${params.jsonSchemaHint}` : params.prompt;
       }
     }
   }
+  const sleepAbortable = async (ms) => {
+    if (ms <= 0) return;
+    if (params.signal?.aborted) return;
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        params.signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      params.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+  const retry429BackoffMs = typeof params.retry429BackoffMs === "number" && params.retry429BackoffMs > 0 ? params.retry429BackoffMs : 0;
   let lastFailure = null;
   let last429Failure = null;
   for (let i = 0; i < candidateModels.length; i += 1) {
     const candidate = candidateModels[i];
-    const outcome = await attemptSingleModel(candidate);
+    let outcome = await attemptSingleModel(candidate);
+    if (!outcome.ok && outcome.status === 429 && retry429BackoffMs > 0 && !params.signal?.aborted) {
+      console.warn(
+        `[GeminiProvider] Model ${candidate} hit 429; waiting ${retry429BackoffMs}ms before retrying once`
+      );
+      await sleepAbortable(retry429BackoffMs);
+      if (!params.signal?.aborted) {
+        outcome = await attemptSingleModel(candidate);
+      }
+    }
     if (outcome.ok) {
       return outcome;
     }
@@ -4247,6 +4299,7 @@ async function callGeminiChatCompletion(params) {
 // src/server/mistralProvider.ts
 var MISTRAL_API_URL = "https://api.mistral.ai/v1/chat/completions";
 var MISTRAL_PRIMARY_MODEL = "mistral:mistral-small-latest";
+var MISTRAL_LARGE_MODEL = "mistral:mistral-large-latest";
 var MISTRAL_FAST_MODEL = "mistral:ministral-8b-latest";
 function isMistralModelId(modelId) {
   if (!modelId) return false;
@@ -4690,17 +4743,6 @@ function getBearApiGradeEffort() {
 function getBearApiVerifyEffort() {
   return parseReasoningEffort(process.env.BEARAPI_VERIFY_EFFORT, "minimal");
 }
-function getBearApiVerifyMode() {
-  const legacyEnable = String(process.env.BEARAPI_ENABLE_VERIFY || "").trim().toLowerCase();
-  if (legacyEnable === "false" || legacyEnable === "0" || legacyEnable === "off") {
-    return "off";
-  }
-  const rawMode = String(process.env.BEARAPI_VERIFY_MODE || "").trim().toLowerCase();
-  if (rawMode === "always" || rawMode === "off" || rawMode === "smart") {
-    return rawMode;
-  }
-  return "smart";
-}
 var modelCapabilityCache = /* @__PURE__ */ new Map();
 function isBearApiStreamingEnabled() {
   const raw = String(process.env.BEARAPI_STREAM || "").trim().toLowerCase();
@@ -5128,8 +5170,29 @@ var VERIFICATION_CORE_TASKS = /* @__PURE__ */ new Set([
   "completeness_analysis",
   "claim_validation"
 ]);
+var STRICT_STRONG_GRADING_TASKS = /* @__PURE__ */ new Set([
+  "knowledge_analysis",
+  "completeness_analysis",
+  "claim_validation"
+]);
 function isVerificationCoreTask(taskType) {
   return VERIFICATION_CORE_TASKS.has(taskType);
+}
+function isStrictStrongGradingTask(taskType) {
+  return STRICT_STRONG_GRADING_TASKS.has(taskType);
+}
+function sanitizeStrongModelForTask(taskType, modelId) {
+  const normalized = normalizeSupportedModelId(modelId);
+  if (!isStrictStrongGradingTask(taskType) || !isWeakGradingOrVerifyModel(normalized)) {
+    return normalized;
+  }
+  if (isGeminiModelId(normalized)) return GEMINI_PRIMARY_MODEL;
+  if (isGroqModelId(normalized)) return GROQ_RESCUE_MODEL_STRONG;
+  if (isMistralModelId(normalized)) return MISTRAL_LARGE_MODEL;
+  if (isGeminiConfigured()) return GEMINI_PRIMARY_MODEL;
+  if (isGroqConfigured()) return GROQ_RESCUE_MODEL_STRONG;
+  if (isMistralConfigured()) return MISTRAL_LARGE_MODEL;
+  return GEMINI_PRIMARY_MODEL;
 }
 function defaultBearApiModelForTask(taskType) {
   switch (taskType) {
@@ -5159,6 +5222,7 @@ function defaultGeminiModelForTask(taskType) {
     case "curriculum_extraction":
     case "knowledge_analysis":
     case "completeness_analysis":
+    case "claim_validation":
       return GEMINI_PRIMARY_MODEL;
     default:
       return GEMINI_FAST_MODEL;
@@ -5166,8 +5230,11 @@ function defaultGeminiModelForTask(taskType) {
 }
 function defaultMistralRescueModelForTask(taskType) {
   switch (taskType) {
-    case "subject_classification":
+    case "knowledge_analysis":
+    case "completeness_analysis":
     case "claim_validation":
+      return MISTRAL_LARGE_MODEL;
+    case "subject_classification":
     case "quiz_validation":
     case "flashcard_generation":
     case "feedback_analysis":
@@ -5180,6 +5247,7 @@ function defaultGroqRescueModelForTask(taskType) {
   switch (taskType) {
     case "knowledge_analysis":
     case "completeness_analysis":
+    case "claim_validation":
     case "quiz_generation":
     case "quiz_blueprint":
       return GROQ_RESCUE_MODEL_STRONG;
@@ -5410,27 +5478,32 @@ function isModelProviderHealthy(modelId, taskType) {
   return isModelProviderConfigured(modelId, taskType) && !isProviderCoolingDown(getProviderForModel(modelId));
 }
 function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excludeModel) {
-  const normPreferred = normalizeSupportedModelId(preferredModel);
-  const normActive = normalizeSupportedModelId(activeModel);
+  const normPreferred = sanitizeStrongModelForTask(taskType, preferredModel);
+  const normActive = sanitizeStrongModelForTask(taskType, activeModel);
   const coreVerification = isVerificationCoreTask(taskType);
+  const strictStrong = isStrictStrongGradingTask(taskType);
   const pickFromOrder = (order, requireHealthy) => {
     for (const prov of order) {
+      if (strictStrong && prov === "cloudflare") continue;
       const active = prov === "gemini" ? isGeminiConfigured() : isFreeProviderActiveForTask(prov, taskType);
       if (!active) continue;
       if (requireHealthy && isProviderCoolingDown(prov)) continue;
       if (prov === "gemini") {
         const gm = defaultGeminiModelForTask(taskType);
         if (gm !== excludeModel) return gm;
+        if (strictStrong) continue;
         return gm === GEMINI_PRIMARY_MODEL ? GEMINI_FAST_MODEL : GEMINI_PRIMARY_MODEL;
       }
       if (prov === "mistral") {
         const m = defaultMistralRescueModelForTask(taskType);
         if (m !== excludeModel) return m;
+        if (strictStrong) continue;
         return m === MISTRAL_PRIMARY_MODEL ? MISTRAL_FAST_MODEL : MISTRAL_PRIMARY_MODEL;
       }
       if (prov === "groq") {
         const g = defaultGroqRescueModelForTask(taskType);
         if (g !== excludeModel) return g;
+        if (strictStrong) continue;
         return g === GROQ_RESCUE_MODEL_STRONG ? GROQ_RESCUE_MODEL_FAST : GROQ_VISION_MODEL;
       }
       const c = defaultCloudflareRescueModelForTask(taskType);
@@ -5447,7 +5520,7 @@ function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excl
     if (bearTaskModel !== excludeModel) return bearTaskModel;
     return defaultBearApiFallbackForTask(taskType, excludeModel);
   };
-  const officialOrder = coreVerification ? ["gemini", "mistral", "groq", "cloudflare"] : ["groq", "gemini", "mistral", "cloudflare"];
+  const officialOrder = strictStrong ? ["gemini", "groq", "mistral"] : coreVerification ? ["gemini", "mistral", "groq", "cloudflare"] : ["groq", "gemini", "mistral", "cloudflare"];
   if (isModelProviderHealthy(normPreferred, taskType) && normPreferred !== excludeModel) {
     return normPreferred;
   }
@@ -5474,21 +5547,29 @@ function resolveModelForTask(taskType, config, consumeOverride) {
   const taskCfg = config.taskModels?.[taskType] || DEFAULT_TASK_MODELS[taskType];
   const rawActive = normalizeSupportedModelId(config.activeModel || UNIFIED_PRIMARY_MODEL);
   const activeFallbackDefault = !bearConfigured && isBearApiModelId(rawActive) ? UNIFIED_PRIMARY_MODEL : rawActive;
-  const rawDefault = normalizeSupportedModelId(taskCfg.defaultModel || activeFallbackDefault);
+  const rawDefault = sanitizeStrongModelForTask(
+    taskType,
+    taskCfg.defaultModel || activeFallbackDefault
+  );
   let modelId = !bearConfigured && isBearApiModelId(rawDefault) ? activeFallbackDefault : rawDefault;
   let usedOverride = false;
   if (taskCfg.oneTimeOverrideModel && taskCfg.oneTimeOverrideModel.trim()) {
-    const normalizedOverride = normalizeSupportedModelId(taskCfg.oneTimeOverrideModel);
+    const normalizedOverride = sanitizeStrongModelForTask(taskType, taskCfg.oneTimeOverrideModel);
     if (bearConfigured || !isBearApiModelId(normalizedOverride)) {
       modelId = normalizedOverride;
       usedOverride = true;
       consumeOverride?.();
     }
   }
-  const rawFallback = normalizeSupportedModelId(
+  const rawFallback = sanitizeStrongModelForTask(
+    taskType,
     taskCfg.fallbackModel || UNIFIED_FALLBACK_MODEL
   );
   let fallbackModelId = !bearConfigured && isBearApiModelId(rawFallback) ? UNIFIED_FALLBACK_MODEL : rawFallback;
+  if (isStrictStrongGradingTask(taskType)) {
+    modelId = sanitizeStrongModelForTask(taskType, modelId);
+    fallbackModelId = sanitizeStrongModelForTask(taskType, fallbackModelId);
+  }
   if (!isModelProviderHealthy(modelId, taskType)) {
     if (isModelProviderHealthy(fallbackModelId, taskType)) {
       modelId = fallbackModelId;
@@ -5527,6 +5608,7 @@ async function executeRoutedAiTask(params) {
     strictModelLock = false,
     overallTimeoutMs,
     maxFallbackRetries = 0,
+    primary429RetryBackoffMs = 0,
     extractExecutionMeta,
     runWithModel
   } = params;
@@ -5537,8 +5619,8 @@ async function executeRoutedAiTask(params) {
   });
   const hasOfficialKeyConfigured = isGeminiConfigured() || isMistralConfigured() || isGroqConfigured() || isCloudflareConfigured();
   const ignoreStaleBearModel = !isBearApiConfigured() && hasOfficialKeyConfigured;
-  let requestedModel = preferredPrimaryModelId ? normalizeSupportedModelId(preferredPrimaryModelId) : decision.modelId;
-  let fallbackModelId = preferredFallbackModelId ? normalizeSupportedModelId(preferredFallbackModelId) : decision.fallbackModelId;
+  let requestedModel = preferredPrimaryModelId ? sanitizeStrongModelForTask(taskType, preferredPrimaryModelId) : decision.modelId;
+  let fallbackModelId = preferredFallbackModelId ? sanitizeStrongModelForTask(taskType, preferredFallbackModelId) : decision.fallbackModelId;
   if (ignoreStaleBearModel && isBearApiModelId(requestedModel)) {
     requestedModel = pickConfiguredProviderModel(
       taskType,
@@ -5702,7 +5784,22 @@ async function executeRoutedAiTask(params) {
         );
       }
       const primaryRetries = canFallback || overallDeadline !== null ? 0 : 1;
-      const result = await withExponentialBackoff(() => runWithModel(requestedModel), primaryRetries);
+      const runPrimaryWithOptional429Retry = async () => {
+        try {
+          return await withExponentialBackoff(() => runWithModel(requestedModel), primaryRetries);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const is429 = msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED");
+          if (is429 && primary429RetryBackoffMs > 0 && !isGeminiModelId(requestedModel) && !isBudgetExhausted()) {
+            await new Promise((resolve) => setTimeout(resolve, primary429RetryBackoffMs));
+            if (!isBudgetExhausted()) {
+              return await runWithModel(requestedModel);
+            }
+          }
+          throw err;
+        }
+      };
+      const result = await runPrimaryWithOptional429Retry();
       if (overrideConsumed && consumeOneTimeOverride) {
         await consumeOneTimeOverride(taskType);
       }
@@ -5787,7 +5884,7 @@ async function executeRoutedAiTask(params) {
           configured: isBearApiConfigured(),
           modelId: defaultBearApiModelForTask(taskType)
         };
-        const rescueHops = isVerificationCoreTask(taskType) ? [geminiHop, mistralHop, groqHop, cloudflareHop, bearHop] : [groqHop, geminiHop, mistralHop, cloudflareHop, bearHop];
+        const rescueHops = isStrictStrongGradingTask(taskType) ? [geminiHop, groqHop, mistralHop, bearHop] : isVerificationCoreTask(taskType) ? [geminiHop, mistralHop, groqHop, cloudflareHop, bearHop] : [groqHop, geminiHop, mistralHop, cloudflareHop, bearHop];
         for (const hop of rescueHops) {
           if (isBudgetExhausted()) break;
           if (!hop.configured || triedProviders.has(hop.provider) || isProviderCoolingDown(hop.provider)) {
@@ -9533,6 +9630,89 @@ function parseAndValidateKnowledgeEvalJson(rawText) {
   }
   return obj;
 }
+var VALID_CLAIM_STATUSES2 = /* @__PURE__ */ new Set([
+  "CORRECT",
+  "PARTIALLY_CORRECT",
+  "INCORRECT",
+  "MISSING",
+  "UNVERIFIED",
+  "AMBIGUOUS",
+  "OCR_UNCERTAIN",
+  "OUT_OF_SCOPE"
+]);
+var CLAIM_STATUS_ALIAS_MAP = {
+  WRONG: "INCORRECT",
+  FALSE: "INCORRECT",
+  ERROR: "INCORRECT",
+  ERR: "INCORRECT",
+  INVALID: "INCORRECT",
+  NOT_CORRECT: "INCORRECT",
+  SAI: "INCORRECT",
+  PARTIAL: "PARTIALLY_CORRECT",
+  PARTIALLY: "PARTIALLY_CORRECT",
+  PARTIAL_CORRECT: "PARTIALLY_CORRECT",
+  INCOMPLETE: "PARTIALLY_CORRECT",
+  SEMI_CORRECT: "PARTIALLY_CORRECT",
+  MISSING_CONDITION: "PARTIALLY_CORRECT",
+  THIEU: "PARTIALLY_CORRECT",
+  RIGHT: "CORRECT",
+  TRUE: "CORRECT",
+  VALID: "CORRECT",
+  OK: "CORRECT",
+  DUNG: "CORRECT",
+  OMITTED: "MISSING",
+  ABSENT: "MISSING",
+  NOT_COVERED: "MISSING",
+  UNKNOWN: "UNVERIFIED",
+  UNCERTAIN: "UNVERIFIED"
+};
+function normalizeClaimEvaluationStatus(rawStatus) {
+  const normalized = String(rawStatus || "").trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (!normalized) return "UNVERIFIED";
+  if (VALID_CLAIM_STATUSES2.has(normalized)) {
+    return normalized;
+  }
+  return CLAIM_STATUS_ALIAS_MAP[normalized] || "UNVERIFIED";
+}
+var NEGATED_SAFE_EXPLANATION_RE = /(?:^|[\s,.;:(\[-])(?:không|chưa)\s+(?:có\s+(?:gì\s+|lỗi\s+|bất\s+kỳ\s+)?)?(?:bị\s+|thấy\s+|phát\s+hiện\s+)?(?:lỗi\s+sai|sai\s+sót|sai\s+lầm|sai|nhầm\s+lẫn|nhầm|thiếu\s+điều\s+kiện|thiếu\s+đơn\s+vị|thiếu\s+ý|thiếu|bỏ\s+sót|mắc\s+lỗi|lỗi)(?=$|[\s,.;:)\]-])/gi;
+var STRONG_ERROR_EXPLANATION_RE = /(?:^|[\s,.;:(\[-])(?:sai(?:\s+(?:bản\s+chất|công\s+thức|kiến\s+thức|đơn\s+vị|dấu|hệ\s+số|kết\s+quả|chiều|hướng|quy\s+tắc|định\s+nghĩa|sót|lầm))?|không\s+đúng|chưa\s+đúng|không\s+chính\s+xác|chưa\s+chính\s+xác|phải\s+là|đúng\s+phải\s+là|cần\s+sửa\s+thành|nhầm(?:\s+lẫn)?|bị\s+nhầm|ngược\s+lại|trái\s+ngược|mâu\s+thuẫn|lỗi\s+sai|tính\s+sai|viết\s+sai|ghi\s+sai|đổi\s+sai)(?=$|[\s,.;:)\]-])/i;
+var PARTIAL_OMISSION_EXPLANATION_RE = /(?:thiếu\s+điều\s+kiện|chưa\s+nêu\s+điều\s+kiện|thiếu\s+đơn\s+vị|thiếu\s+trường\s+hợp|chưa\s+đầy\s+đủ|còn\s+thiếu|thiếu\s+ý|thiếu\s+vế|thiếu\s+phương|thiếu\s+chiều|bỏ\s+sót\s+điều\s+kiện|chưa\s+xét\s+điều\s+kiện)/i;
+function enforceClaimStatusConsistency(params) {
+  const status = normalizeClaimEvaluationStatus(params.evaluationStatus);
+  if (status !== "CORRECT") {
+    return status;
+  }
+  const hasErrorSpan = typeof params.errorSpan === "string" && params.errorSpan.trim().length >= 2;
+  const rawExplanation = String(params.explanation || "").normalize("NFC").trim();
+  const cleanedExplanation = rawExplanation.replace(NEGATED_SAFE_EXPLANATION_RE, " ").replace(/\s+/g, " ").trim();
+  if (cleanedExplanation && STRONG_ERROR_EXPLANATION_RE.test(cleanedExplanation)) {
+    return "INCORRECT";
+  }
+  if (cleanedExplanation && PARTIAL_OMISSION_EXPLANATION_RE.test(cleanedExplanation)) {
+    return "PARTIALLY_CORRECT";
+  }
+  if (hasErrorSpan) {
+    return "INCORRECT";
+  }
+  return "CORRECT";
+}
+function shouldRunIndependentVerifier(params) {
+  const claims = params.claims || [];
+  const coverageItems = params.coverageItems || [];
+  const allClaimsCorrect = claims.length > 0 && claims.every((c) => c.evaluationStatus === "CORRECT");
+  const hasCoverageGap = coverageItems.some((item) => {
+    const st = String(item.status || "").trim().toUpperCase();
+    return st === "PARTIALLY_COVERED" || st === "MISSING";
+  });
+  const allClaimsCorrectWithCoverageGap = allClaimsCorrect && hasCoverageGap;
+  if (claims.length === 0) {
+    return { shouldRun: false, allClaimsCorrectWithCoverageGap: false };
+  }
+  if (String(params.verifyModeEnv || "").trim().toLowerCase() === "off") {
+    return { shouldRun: false, allClaimsCorrectWithCoverageGap };
+  }
+  return { shouldRun: true, allClaimsCorrectWithCoverageGap };
+}
 function safeParseModelJson(rawText, fallbackJson) {
   const source = (rawText || "").trim() || fallbackJson;
   const candidate = repairJsonLikeText(source);
@@ -9659,6 +9839,8 @@ function parseOcrResponsePayload(rawText) {
 }
 async function generateJsonWithProviderDetailed(params) {
   const parseOutput = (rawText) => params.strictJsonParser ? params.strictJsonParser(rawText) : safeParseModelJson(rawText, params.fallbackJson);
+  const isStrictAccuracyStage = params.stage === "CHAM" || params.stage === "DO";
+  const effectiveTemperature = isStrictAccuracyStage ? 0 : params.temperature ?? 0;
   if (isGeminiModelId(params.modelId)) {
     const resp2 = await callWithTimeout(
       (signal) => callGeminiChatCompletion({
@@ -9667,9 +9849,11 @@ async function generateJsonWithProviderDetailed(params) {
         jsonMode: true,
         jsonSchemaHint: params.groqSchemaHint,
         maxOutputTokens: params.maxOutputTokens,
-        temperature: params.temperature ?? 0,
+        temperature: effectiveTemperature,
         seed: params.seed,
         strictModelLock: params.strictModelLock,
+        disallowLiteFallback: isStrictAccuracyStage,
+        retry429BackoffMs: isStrictAccuracyStage ? 2500 : 0,
         signal
       }),
       params.timeoutMs
@@ -9690,7 +9874,7 @@ async function generateJsonWithProviderDetailed(params) {
         jsonMode: true,
         jsonSchemaHint: params.groqSchemaHint,
         maxOutputTokens: params.maxOutputTokens,
-        temperature: params.temperature ?? 0,
+        temperature: effectiveTemperature,
         seed: params.seed,
         reasoningEffort,
         strictModelLock: params.strictModelLock,
@@ -9714,9 +9898,10 @@ async function generateJsonWithProviderDetailed(params) {
         jsonMode: true,
         jsonSchemaHint: params.groqSchemaHint,
         maxOutputTokens: params.maxOutputTokens,
-        temperature: params.temperature ?? 0,
+        temperature: effectiveTemperature,
         seed: params.seed,
         strictModelLock: params.strictModelLock,
+        disableModelAutoFallback: isStrictAccuracyStage,
         apiKeyOverride: apiKeyOverride2,
         signal
       }),
@@ -9737,7 +9922,7 @@ async function generateJsonWithProviderDetailed(params) {
         jsonMode: true,
         jsonSchemaHint: params.groqSchemaHint,
         maxOutputTokens: params.maxOutputTokens,
-        temperature: params.temperature ?? 0,
+        temperature: effectiveTemperature,
         seed: params.seed,
         strictModelLock: params.strictModelLock,
         signal
@@ -9751,7 +9936,7 @@ async function generateJsonWithProviderDetailed(params) {
       ...resp2.systemFingerprint ? { systemFingerprint: resp2.systemFingerprint } : {}
     };
   }
-  const mistralModel = isMistralModelId(params.modelId) ? params.modelId : MISTRAL_PRIMARY_MODEL;
+  const mistralModel = isMistralModelId(params.modelId) ? params.modelId : isStrictAccuracyStage ? MISTRAL_LARGE_MODEL : MISTRAL_PRIMARY_MODEL;
   const apiKeyOverride = params.stage && params.slot ? resolveScopedApiKeyForStage("mistral", params.stage, params.slot) || void 0 : void 0;
   const resp = await callWithTimeout(
     (signal) => callMistralChatCompletion({
@@ -9760,7 +9945,7 @@ async function generateJsonWithProviderDetailed(params) {
       jsonMode: true,
       jsonSchemaHint: params.groqSchemaHint,
       maxOutputTokens: params.maxOutputTokens,
-      temperature: params.temperature ?? 0,
+      temperature: effectiveTemperature,
       seed: params.seed,
       strictModelLock: params.strictModelLock,
       apiKeyOverride,
@@ -9871,6 +10056,7 @@ async function runTaskWithRouter(params) {
     strictModelLock: params.strictModelLock,
     overallTimeoutMs: params.overallTimeoutMs,
     maxFallbackRetries: params.maxFallbackRetries,
+    primary429RetryBackoffMs: params.primary429RetryBackoffMs,
     extractExecutionMeta: params.extractExecutionMeta,
     runWithModel: params.runWithModel
   });
@@ -10484,6 +10670,7 @@ ${readOnlyContext}
       const trimmed = (raw || "").trim();
       if (!trimmed) return "";
       if (!bearConfigured && isBearApiModelId(trimmed)) return "";
+      if (isWeakGradingOrVerifyModel(trimmed)) return "";
       return trimmed;
     };
     const configuredKnowledgeTask = effectiveConfig.taskModels?.knowledge_analysis;
@@ -10491,12 +10678,12 @@ ${readOnlyContext}
     const rawSlot1Fallback = sanitizeModelId(configuredKnowledgeTask?.fallbackModel);
     const safeOverrideModel = sanitizeModelId(params.oneTimeOverrideModel);
     const safeActiveModel = sanitizeModelId(effectiveConfig.activeModel);
-    const defaultFallbackForTrio = isMistralConfigured() ? MISTRAL_PRIMARY_MODEL : isGroqConfigured() ? GROQ_GRADE_FALLBACK_MODEL : MISTRAL_PRIMARY_MODEL;
+    const defaultFallbackForTrio = isGroqConfigured() ? GROQ_GRADE_FALLBACK_MODEL : MISTRAL_LARGE_MODEL;
     const resolvedPrimaryModel = safeOverrideModel || rawSlot1Primary || safeActiveModel || GEMINI_PRIMARY_MODEL;
     const configFallbackModel = sanitizeModelId(
       effectiveConfig.fallbackModel
     );
-    const resolvedFallbackModel = !safeOverrideModel && rawSlot1Fallback || configFallbackModel || (resolvedPrimaryModel === GEMINI_PRIMARY_MODEL ? defaultFallbackForTrio : GEMINI_PRIMARY_MODEL);
+    const resolvedFallbackModel = !safeOverrideModel && rawSlot1Fallback || configFallbackModel || (isGeminiModelId(resolvedPrimaryModel) ? defaultFallbackForTrio : GEMINI_PRIMARY_MODEL);
     const effectiveStrictModelLock = Boolean(safeOverrideModel);
     const singlePassTextbookSlice = forceSinglePass && textbookSlice.length > SINGLEPASS_TEXTBOOK_MAX_CHARS ? textbookSlice.slice(0, SINGLEPASS_TEXTBOOK_MAX_CHARS) : textbookSlice;
     const analysisPrompt = buildGradingPrompt(studentSlice, {
@@ -10529,12 +10716,13 @@ ${readOnlyContext}
       "utf8"
     ).digest("hex");
     const healthyConfiguredProviders = {
+      gemini: rawConfiguredProviders.gemini && !isProviderCoolingDown("gemini"),
       bearapi: rawConfiguredProviders.bearapi && !isProviderCoolingDown("bearapi"),
       mistral: rawConfiguredProviders.mistral && !isProviderCoolingDown("mistral"),
-      cloudflare: rawConfiguredProviders.cloudflare && !isProviderCoolingDown("cloudflare"),
+      cloudflare: false,
       groq: rawConfiguredProviders.groq && !isProviderCoolingDown("groq")
     };
-    const configuredProviders = healthyConfiguredProviders.bearapi || healthyConfiguredProviders.mistral || healthyConfiguredProviders.cloudflare || healthyConfiguredProviders.groq ? healthyConfiguredProviders : rawConfiguredProviders;
+    const configuredProviders = healthyConfiguredProviders.gemini || healthyConfiguredProviders.bearapi || healthyConfiguredProviders.mistral || healthyConfiguredProviders.groq ? healthyConfiguredProviders : { ...rawConfiguredProviders, cloudflare: false };
     const runGradeSlot = async (slotParams) => {
       const slotDeadlineMs = typeof slotParams.overallTimeoutMs === "number" && slotParams.overallTimeoutMs > 0 ? Date.now() + slotParams.overallTimeoutMs : null;
       return runTaskWithRouter({
@@ -10543,10 +10731,12 @@ ${readOnlyContext}
         idToken,
         strictModelLock: effectiveStrictModelLock,
         allowCrossProviderRescue: true,
+        groqRescueModelId: GROQ_GRADE_FALLBACK_MODEL,
         preferredPrimaryModelId: slotParams.preferredPrimaryModelId || resolvedPrimaryModel,
         preferredFallbackModelId: slotParams.preferredFallbackModelId || resolvedFallbackModel,
         overallTimeoutMs: slotParams.overallTimeoutMs,
         maxFallbackRetries: 0,
+        primary429RetryBackoffMs: 2500,
         extractExecutionMeta: (res) => ({
           actualModel: res.resolvedModel,
           systemFingerprint: res.systemFingerprint
@@ -10787,16 +10977,6 @@ ${h.chunk.content}`
       gradeModelsUsed.push(singleGradeRes.actualModel);
       gradeProvidersUsed.push(detectProviderIdFromModel(singleGradeRes.actualModel));
     }
-    const validStatuses = /* @__PURE__ */ new Set([
-      "CORRECT",
-      "PARTIALLY_CORRECT",
-      "INCORRECT",
-      "MISSING",
-      "UNVERIFIED",
-      "AMBIGUOUS",
-      "OCR_UNCERTAIN",
-      "OUT_OF_SCOPE"
-    ]);
     const filteredRawClaims = (rawEval.claims || []).filter(
       (c) => !isNonGradableLeadInClaim(c.sourceText || "")
     );
@@ -10822,7 +11002,11 @@ ${h.chunk.content}`
       const matchedBlock = primaryBlockId ? blockMap.get(primaryBlockId) : void 0;
       const rawOcrConf = matchedBlock ? matchedBlock.confidence : 0.96;
       const ocrConf = rawOcrConf < OCR_BLOCK_LOW_CONFIDENCE_THRESHOLD && !ocrConfirmed ? rawOcrConf : 0.96;
-      const status = validStatuses.has(c.evaluationStatus) ? c.evaluationStatus : "UNVERIFIED";
+      const status = enforceClaimStatusConsistency({
+        evaluationStatus: c.evaluationStatus,
+        explanation: c.explanation,
+        errorSpan: c.errorSpan
+      });
       const wRaw = Number(c.importanceWeight);
       const importanceWeight = wRaw === 3 ? 3 : wRaw === 1 ? 1 : 2;
       const evidences = [];
@@ -10910,6 +11094,37 @@ ${h.chunk.content}`
       verifierStudentBlocksJson = JSON.stringify(compactBlocks);
     }
     const verifierRubricSummary = fixedRubric.criteria.length > 0 ? fixedRubric.criteria.slice(0, 12).map((cr) => `${cr.criterionId}: ${cr.concept}`).join("\n") : "";
+    let coverageItems = [];
+    let extraCoverageCount = 0;
+    if (rubricMode === "fixed_textbook_rubric") {
+      const reconciled = reconcileCoverageAgainstFixedRubric(
+        fixedRubric,
+        rawEval.coverageItems || []
+      );
+      coverageItems = reconciled.coverageItems;
+      extraCoverageCount = reconciled.extraObservations.length;
+    } else {
+      coverageItems = (rawEval.coverageItems || []).map((item, idx) => {
+        const wRaw = Number(item.importanceWeight);
+        const importanceWeight = wRaw === 3 ? 3 : wRaw === 1 ? 1 : 2;
+        const normalizedCovStatus = String(item.status || "").trim().toUpperCase();
+        const validCov = normalizedCovStatus === "COVERED" || normalizedCovStatus === "PARTIALLY_COVERED" || normalizedCovStatus === "MISSING" || normalizedCovStatus === "OUT_OF_SCOPE" ? normalizedCovStatus : "PARTIALLY_COVERED";
+        return {
+          itemId: `cov_${idx + 1}`,
+          concept: item.concept,
+          chapter: item.chapter,
+          importanceWeight,
+          status: validCov,
+          suggestedAddition: item.suggestedAddition || "",
+          referenceExcerpt: item.referenceExcerpt || "",
+          ...hasIndexedTextbookChunks && typeof item.referencePage === "number" && item.referencePage > 0 ? { referencePage: item.referencePage } : {},
+          ...item.matchedChunkId && chunkMap.has(item.matchedChunkId) ? { matchedChunkId: item.matchedChunkId } : {}
+        };
+      });
+    }
+    const uncoveredCoverageSummary = coverageItems.filter((item) => item.status === "PARTIALLY_COVERED" || item.status === "MISSING").slice(0, 12).map(
+      (item) => `- [${item.status}] ${item.concept} (${item.chapter})${item.suggestedAddition ? `: ${item.suggestedAddition.slice(0, 120)}` : ""}`
+    ).join("\n");
     const runVerifySlice = async (verifyParams) => {
       if (verifyParams.indexedClaims.length === 0) {
         return { adjustments: [], executed: false };
@@ -10950,8 +11165,10 @@ ${h.chunk.content}`
           explanation: (claim.explanation || "").slice(0, 140)
         };
       });
+      const contradictionAlert = verifyParams.allClaimsCorrectWithCoverageGap ? "C\u1EA2NH B\xC1O M\xC2U THU\u1EAAN: B\u1ED9 ch\u1EA5m ch\xEDnh \u0111\xE1nh d\u1EA5u 100% m\u1EC7nh \u0111\u1EC1 l\xE0 CORRECT nh\u01B0ng b\u1EA3ng bao ph\u1EE7 ch\u01B0\u01A1ng l\u1EA1i ghi nh\u1EADn c\xE1c m\u1EE5c PARTIALLY_COVERED/MISSING b\xEAn d\u01B0\u1EDBi. B\u1EAET BU\u1ED8C r\xE0 so\xE1t c\u1EF1c k\u1EF9 t\u1EEBng c\xF4ng th\u1EE9c, con s\u1ED1, chi\u1EC1u/h\u01B0\u1EDBng, \u0111\u1ECBnh ngh\u0129a v\xE0 \u0111i\u1EC1u ki\u1EC7n \xE1p d\u1EE5ng \u0111\u1EC3 b\u1EAFt to\xE0n b\u1ED9 l\u1ED7i sai hi\u1EC3n nhi\xEAn ho\u1EB7c \u0111i\u1EC1u ki\u1EC7n b\u1ECB b\u1ECF s\xF3t!" : "";
       const verifyPrompt = [
         `T\u1EA7ng 3 \u2014 PH\u1EA2N BI\u1EC6N & S\u0102N L\u1ED6I B\u1ECE S\xD3T \u0110\u1ED8C L\u1EACP (${subjectName} l\u1EDBp ${grade}).`,
+        contradictionAlert,
         '\u0110\u1ECCC K\u1EF8 "B\xC0I L\xC0M NGUY\xCAN B\u1EA2N" v\xE0 r\xE0 ng\u01B0\u1EE3c "CLAIMS \u0110\xC3 CH\u1EA4M" (m\u1EC7nh \u0111\u1EC1 CORRECT ch\u1EC9 li\u1EC7t k\xEA blockId \u0111\u1EC3 ti\u1EBFt ki\u1EC7m token \u2014 h\xE3y \u0111\u1ECDc tr\u1EF1c ti\u1EBFp text \u1EDF blockId t\u01B0\u01A1ng \u1EE9ng):',
         '1) S\u0102N L\u1ED6I SAI B\u1ECA L\u1ECCT (CORRECT \u2192 INCORRECT ho\u1EB7c claimIndex: -1): Ki\u1EC3m ng\u01B0\u1EE3c c\xF4ng th\u1EE9c (d\u1EA5u/h\u1EC7 s\u1ED1/s\u1ED1 m\u0169/sin-cos), \u0111\u01A1n v\u1ECB SI, quy \u0111\u1ED5i \u0111\u01A1n v\u1ECB/h\u1EC7 \u0111\u1EBFm, \u0111\u1ECBnh ngh\u0129a/\u0111\u1ECBnh lu\u1EADt, c\xFA ph\xE1p/ch\u1EC9 s\u1ED1 l\u1EADp tr\xECnh v\xE0 k\u1EBFt qu\u1EA3 t\xEDnh trong v\xED d\u1EE5. Sai b\u1EA3n ch\u1EA5t \u2192 th\xEAm v\xE0o "adjustments" v\u1EDBi errorSpan NGUY\xCAN V\u0102N t\u1EEB b\xE0i, shortFix \u226418 t\u1EEB, explanation, correctKnowledge, reason, evidenceBasis.',
         '2) S\u0102N L\u1ED6I THI\u1EBEU \u0110I\u1EC0U KI\u1EC6N & \xDD B\u1EAET BU\u1ED8C (CORRECT \u2192 PARTIALLY_CORRECT ho\u1EB7c claimIndex: -1): N\u1EBFu \u0111\u1ECBnh ngh\u0129a/c\xF4ng th\u1EE9c/\u0111\u1ECBnh lu\u1EADt/quy t\u1EAFc thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n t\u1ED3n t\u1EA1i/\xE1p d\u1EE5ng, tr\u01B0\u1EDDng h\u1EE3p bi\xEAn, \u0111\u01A1n v\u1ECB ho\u1EB7c ph\u01B0\u01A1ng/chi\u1EC1u m\xE0 TO\xC0N B\u1ED8 B\xC0I KH\xD4NG N\xCAU \u2192 \u0111\u01B0a v\xE0o "adjustments" v\u1EDBi evaluationStatus="PARTIALLY_CORRECT", errorSpan nguy\xEAn v\u0103n v\xE0 shortFix \u226418 t\u1EEB. N\u1EBFu b\xE0i b\u1ECF s\xF3t HO\xC0N TO\xC0N \xFD/quy t\u1EAFc n\u1EC1n t\u1EA3ng theo Rubric SGK ho\u1EB7c g\u1EAFn li\u1EC1n m\u1EE5c l\xFD thuy\u1EBFt \u0111ang tr\xECnh b\xE0y \u2192 th\xEAm claimIndex: -1 v\u1EDBi evaluationStatus="MISSING", blockId li\xEAn quan, concept, explanation \u226425 t\u1EEB, correctKnowledge \u226430 t\u1EEB.',
@@ -10963,6 +11180,9 @@ ${h.chunk.content}`
         "",
         "=== CLAIMS \u0110\xC3 CH\u1EA4M ===",
         JSON.stringify(fullClaimsPayload),
+        uncoveredCoverageSummary ? `
+=== M\u1EE4C BAO PH\u1EE6 CH\u01AFA \u0110\u1EA0T (PARTIALLY_COVERED / MISSING) ===
+${uncoveredCoverageSummary}` : "",
         verifierRubricSummary ? `
 === RUBRIC ===
 ${verifierRubricSummary}` : "",
@@ -10970,8 +11190,8 @@ ${verifierRubricSummary}` : "",
 === SGK THAM CHI\u1EBEU ===
 ${textbookSlice.slice(0, 1500)}` : ""
       ].filter(Boolean).join("\n");
-      const verifyOverallTimeoutMs = Math.min(15500, verifyRemainingMs);
-      const verifyHopTimeoutMs = Math.min(13e3, Math.max(4500, verifyOverallTimeoutMs - 1e3));
+      const verifyOverallTimeoutMs = Math.min(6e4, verifyRemainingMs);
+      const verifyHopTimeoutMs = Math.min(35e3, Math.max(1e4, verifyOverallTimeoutMs - 2e3));
       const verifyDeadlineMs = Date.now() + verifyOverallTimeoutMs;
       try {
         const res = await runTaskWithRouter({
@@ -10980,19 +11200,22 @@ ${textbookSlice.slice(0, 1500)}` : ""
           idToken,
           strictModelLock: false,
           allowCrossProviderRescue: true,
+          groqRescueModelId: GROQ_GRADE_FALLBACK_MODEL,
           preferredPrimaryModelId: verifierChoice.primaryModel,
           preferredFallbackModelId: verifierChoice.fallbackModel,
           overallTimeoutMs: verifyOverallTimeoutMs,
           maxFallbackRetries: 0,
+          primary429RetryBackoffMs: 2500,
           extractExecutionMeta: (out) => ({
             actualModel: out.resolvedModel,
             systemFingerprint: out.systemFingerprint
           }),
           cacheInput: {
-            verifyRev: "v4.9_bearapi_error_hunter",
+            verifyRev: "v5.0_strong_cross_provider_verifier",
             slot: verifyParams.slot,
             inputHash,
             gradedByProvider: verifyParams.gradedByProvider,
+            allClaimsCorrectWithCoverageGap: Boolean(verifyParams.allClaimsCorrectWithCoverageGap),
             claimDigest: crypto6.createHash("sha256").update(JSON.stringify(fullClaimsPayload), "utf8").digest("hex").slice(0, 24)
           },
           runWithModel: async (modelId) => {
@@ -11005,7 +11228,7 @@ ${textbookSlice.slice(0, 1500)}` : ""
               prompt: verifyPrompt,
               thinkingTier: "low",
               maxOutputTokens: 2048,
-              timeoutMs: Math.max(3500, Math.min(verifyHopTimeoutMs, remMs - 250)),
+              timeoutMs: Math.max(5e3, Math.min(verifyHopTimeoutMs, remMs - 250)),
               temperature: 0,
               seed: DETERMINISTIC_GRADING_SEED,
               strictModelLock: false,
@@ -11017,8 +11240,18 @@ ${textbookSlice.slice(0, 1500)}` : ""
             });
           }
         });
+        const rawAdjustments = Array.isArray(res.data.data?.adjustments) ? res.data.data.adjustments : [];
+        const normalizedAdjustments = rawAdjustments.map((adj) => ({
+          ...adj,
+          ...adj.previousStatus !== void 0 ? { previousStatus: normalizeClaimEvaluationStatus(adj.previousStatus) } : {},
+          evaluationStatus: enforceClaimStatusConsistency({
+            evaluationStatus: adj.evaluationStatus,
+            explanation: adj.explanation || adj.reason,
+            errorSpan: adj.errorSpan
+          })
+        }));
         return {
-          adjustments: Array.isArray(res.data.data?.adjustments) ? res.data.data.adjustments : [],
+          adjustments: normalizedAdjustments,
           modelUsed: res.actualModel,
           executed: true
         };
@@ -11029,26 +11262,27 @@ ${textbookSlice.slice(0, 1500)}` : ""
     };
     const indexedAllClaims = initialClaims.map((claim, index) => ({ index, claim }));
     const collectedAdjustments = [];
-    const bearApiVerifyMode = getBearApiVerifyMode();
-    const detectedDefectCount = initialClaims.filter(
-      (c) => c.evaluationStatus === "INCORRECT" || c.evaluationStatus === "PARTIALLY_CORRECT" || c.evaluationStatus === "MISSING"
-    ).length;
-    const uncertainClaimCount = initialClaims.filter(
-      (c) => c.evaluationStatus === "UNVERIFIED" || c.evaluationStatus === "AMBIGUOUS"
-    ).length;
-    const shouldExecuteVerifySlice = process.env.BEARAPI_VERIFY_MODE !== "off";
-    if (shouldExecuteVerifySlice && indexedAllClaims.length > 0) {
-      const slot1Provider = gradeProvidersUsed[0] || "groq";
+    const verifyDecision = shouldRunIndependentVerifier({
+      claims: initialClaims,
+      coverageItems,
+      verifyModeEnv: process.env.BEARAPI_VERIFY_MODE
+    });
+    let verificationIncomplete = false;
+    if (verifyDecision.shouldRun) {
+      const slot1Provider = gradeProvidersUsed[0] || "gemini";
       const v1 = await runVerifySlice({
         indexedClaims: indexedAllClaims,
         gradedByProvider: slot1Provider,
         gradedByProviders: gradeProvidersUsed,
-        slot: 1
+        slot: 1,
+        allClaimsCorrectWithCoverageGap: verifyDecision.allClaimsCorrectWithCoverageGap
       });
       if (v1.executed) {
         verifyExecutedApiCount += 1;
         if (v1.modelUsed) verifyModelsUsed.push(v1.modelUsed);
         collectedAdjustments.push(...v1.adjustments);
+      } else {
+        verificationIncomplete = true;
       }
     }
     const reconciliation = validateAndApplyVerifierAdjustments(
@@ -11057,33 +11291,6 @@ ${textbookSlice.slice(0, 1500)}` : ""
       pages
     );
     verifyAdjustmentsCount = reconciliation.appliedCount;
-    let coverageItems = [];
-    let extraCoverageCount = 0;
-    if (rubricMode === "fixed_textbook_rubric") {
-      const reconciled = reconcileCoverageAgainstFixedRubric(
-        fixedRubric,
-        rawEval.coverageItems || []
-      );
-      coverageItems = reconciled.coverageItems;
-      extraCoverageCount = reconciled.extraObservations.length;
-    } else {
-      coverageItems = (rawEval.coverageItems || []).map((item, idx) => {
-        const wRaw = Number(item.importanceWeight);
-        const importanceWeight = wRaw === 3 ? 3 : wRaw === 1 ? 1 : 2;
-        const validCov = item.status === "COVERED" || item.status === "PARTIALLY_COVERED" || item.status === "MISSING" || item.status === "OUT_OF_SCOPE" ? item.status : "PARTIALLY_COVERED";
-        return {
-          itemId: `cov_${idx + 1}`,
-          concept: item.concept,
-          chapter: item.chapter,
-          importanceWeight,
-          status: validCov,
-          suggestedAddition: item.suggestedAddition || "",
-          referenceExcerpt: item.referenceExcerpt || "",
-          ...hasIndexedTextbookChunks && typeof item.referencePage === "number" && item.referencePage > 0 ? { referencePage: item.referencePage } : {},
-          ...item.matchedChunkId && chunkMap.has(item.matchedChunkId) ? { matchedChunkId: item.matchedChunkId } : {}
-        };
-      });
-    }
     const coverageSyncedClaims = synthesizeMissingClaimsFromCoverage({
       claims: reconciliation.claims,
       coverageItems,
@@ -11140,6 +11347,7 @@ ${textbookSlice.slice(0, 1500)}` : ""
       textbookCharCount: textbookContext.length,
       webGroundingEnabled: Boolean(enableWebGrounding),
       deterministicSeed: DETERMINISTIC_GRADING_SEED,
+      ...verificationIncomplete ? { verificationIncomplete: true } : {},
       adaptiveApiPlan: adaptiveApiPlanAudit
     };
     const accuracyBreakdown = {
@@ -11169,6 +11377,7 @@ ${textbookSlice.slice(0, 1500)}` : ""
       usedWebGrounding,
       ...webGroundingNotice ? { webGroundingNotice } : {},
       modelUsed,
+      verificationIncomplete,
       accuracyScore: accuracyBreakdown.accuracyScore,
       completenessScore: completenessBreakdown.completenessScore,
       evidenceCoverage: accuracyBreakdown.evidenceCoverage,
@@ -13226,10 +13435,11 @@ function createApiApp() {
       const wasDegradedDualGrading = Boolean(
         adaptiveAudit && adaptiveAudit.gradeApiCount === 2 && (adaptiveAudit.gradeModels?.length ?? 0) < 2
       );
-      if (scopedUserIdempotencyKey && !wasDegradedDualGrading) {
+      const skipResultCache = wasDegradedDualGrading || result.verificationIncomplete === true;
+      if (scopedUserIdempotencyKey && !skipResultCache) {
         setIdempotentResult(scopedUserIdempotencyKey, payload);
       }
-      if (!result.gradingAudit?.usedOverride && !wasDegradedDualGrading) {
+      if (!result.gradingAudit?.usedOverride && !skipResultCache) {
         setIdempotentResult(canonicalAnalyzeCacheKey, payload);
       }
       recordUsageEvent({

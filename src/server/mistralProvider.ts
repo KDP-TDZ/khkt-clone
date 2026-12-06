@@ -4,6 +4,7 @@ import { extractJsonStringFromModelOutput } from './groqProvider.js';
 export const MISTRAL_API_URL = 'https://api.mistral.ai/v1/chat/completions';
 
 export const MISTRAL_PRIMARY_MODEL = 'mistral:mistral-small-latest';
+export const MISTRAL_LARGE_MODEL = 'mistral:mistral-large-latest';
 export const MISTRAL_FAST_MODEL = 'mistral:ministral-8b-latest';
 export const MISTRAL_FALLBACK_MODEL = 'mistral:ministral-14b-latest';
 export const MISTRAL_VISION_MODEL = 'mistral:mistral-small-latest';

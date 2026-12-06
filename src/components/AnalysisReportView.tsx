@@ -63,6 +63,7 @@ interface AnalysisReportViewProps {
   onOpenFlashcards?: () => void;
   onBack?: () => void;
   onStartNewUpload?: () => void;
+  onReverify?: () => void;
 }
 
 const FEEDBACK_CATEGORIES: FeedbackEntry['category'][] = [
@@ -80,6 +81,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
   onOpenFlashcards,
   onBack,
   onStartNewUpload,
+  onReverify,
 }) => {
   const reportRef = useRef<HTMLDivElement>(null);
   const { user, profile } = useAuth();
@@ -526,6 +528,16 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
     }
   };
 
+  const isVerificationIncomplete = Boolean(
+    analysis.verificationIncomplete ||
+      analysis.accuracyBreakdown?.gradingAudit?.verificationIncomplete
+  );
+  const reverifyHandler = onReverify ?? onStartNewUpload;
+  const verifierModels =
+    analysis.accuracyBreakdown?.gradingAudit?.adaptiveApiPlan?.verifyModels ?? [];
+  const displayedModelUsed =
+    analysis.modelUsed || analysis.accuracyBreakdown?.gradingAudit?.actualModel || '';
+
   const reportInteractiveSteps: VerificationStepId[] = [
     ...(onStartNewUpload ? ([1] as VerificationStepId[]) : []),
     4,
@@ -542,9 +554,13 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
         statusSummaryText={
           activeWorkflowStep === 4
             ? actionableQueue.length === 0
-              ? 'Bài làm đạt chuẩn — Không có lỗi kiến thức cần chỉnh sửa'
+              ? isVerificationIncomplete
+                ? 'Chưa hoàn tất kiểm định chéo độc lập — khuyên bấm Kiểm định lại'
+                : 'Bài làm đạt chuẩn — Không có lỗi kiến thức cần chỉnh sửa'
               : `Đã rà soát & sửa ${resolvedItemsCount}/${actionableQueue.length} mục cần khắc phục`
-            : `Đã hoàn tất kiểm định · ${analysis.claims.length} mệnh đề đã đối chiếu · Đã sửa ${resolvedItemsCount}/${actionableQueue.length} mục`
+            : isVerificationIncomplete
+              ? `Chưa hoàn tất kiểm định chéo · ${analysis.claims.length} mệnh đề đã đối chiếu sơ bộ`
+              : `Đã hoàn tất kiểm định · ${analysis.claims.length} mệnh đề đã đối chiếu · Đã sửa ${resolvedItemsCount}/${actionableQueue.length} mục`
         }
         onSelectStep={(stepId) => {
           if (stepId === 1 && onStartNewUpload) {
@@ -554,6 +570,34 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
           }
         }}
       />
+
+      {isVerificationIncomplete && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/45 px-4 py-3.5 text-amber-950 dark:text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-0.5">
+              <p className="text-sm font-bold">
+                Chưa hoàn tất kiểm định chéo độc lập — khuyên bấm Kiểm định lại
+              </p>
+              <p className="text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                Bước phản biện độc lập bị gián đoạn hoặc quá thời gian chờ nên có thể còn sót lỗi kiến thức hoặc điều kiện áp dụng.
+              </p>
+            </div>
+          </div>
+          {reverifyHandler && (
+            <button
+              type="button"
+              onClick={reverifyHandler}
+              className="min-h-[38px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
+            >
+              Kiểm định lại
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Header, Concrete Verification Breakdown & Workspace Switcher */}
       <div className="report-hero-block rounded-2xl border border-[#E2ECF4] dark:border-[#2A2926] bg-[#FCFDFE] dark:bg-[#141413] p-4 sm:p-5 space-y-4 no-print">
@@ -985,26 +1029,60 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
 
         {activeWorkflowStep === 4 ? (
           actionableQueue.length === 0 ? (
-            /* Zero-error positive empty state required by contract */
-            <div className="rounded-2xl border border-emerald-200/90 dark:border-emerald-800/70 bg-emerald-50/75 dark:bg-emerald-950/35 p-6 text-center space-y-3">
-              <CheckCircle2 className="w-10 h-10 text-emerald-600 dark:text-emerald-400 mx-auto" />
-              <div className="space-y-1">
-                <h3 className="font-display text-base font-bold text-emerald-950 dark:text-emerald-200">
-                  Bài làm không có lỗi kiến thức cần chỉnh sửa
-                </h3>
-                <p className="text-xs text-slate-700 dark:text-slate-300 max-w-xl mx-auto leading-relaxed">
-                  Toàn bộ mệnh đề đã kiểm chứng trong bài làm đều chính xác và các mục tiêu chương
-                  tham chiếu đã được bao phủ đầy đủ. Bạn có thể chuyển thẳng sang Bước 5 để xuất
-                  phiếu xác nhận hoặc luyện đề nâng cao.
-                </p>
+            isVerificationIncomplete ? (
+              <div className="rounded-2xl border border-amber-300 dark:border-amber-700/80 bg-amber-50/85 dark:bg-amber-950/40 p-6 text-center space-y-3">
+                <AlertTriangle className="w-10 h-10 text-amber-600 dark:text-amber-400 mx-auto" />
+                <div className="space-y-1">
+                  <h3 className="font-display text-base font-bold text-amber-950 dark:text-amber-100">
+                    Chưa hoàn tất kiểm định chéo độc lập — khuyên bấm Kiểm định lại
+                  </h3>
+                  <p className="text-xs text-amber-900 dark:text-amber-200 max-w-xl mx-auto leading-relaxed">
+                    Hiện chưa ghi nhận lỗi sai ở vòng chấm sơ bộ, nhưng vòng kiểm định chéo độc lập chưa hoàn tất.
+                    Vui lòng kiểm định lại để đảm bảo không bỏ sót lỗi công thức hoặc kiến thức hiển nhiên.
+                  </p>
+                </div>
+                <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
+                  {reverifyHandler && (
+                    <button
+                      type="button"
+                      onClick={reverifyHandler}
+                      className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <AlertTriangle className="w-4 h-4" />
+                      Kiểm định lại ngay
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveWorkflowStep(5)}
+                    className="glass-control min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold text-[#172033] dark:text-[#E6EFFC] cursor-pointer"
+                  >
+                    Vẫn xem Bước 5 →
+                  </button>
+                </div>
               </div>
-              <div className="pt-1">
-                <WaterRippleButton onClick={() => setActiveWorkflowStep(5)}>
-                  <CheckCircle2 className="w-4 h-4" />
-                  Chuyển thẳng sang Bước 5: Hoàn tất →
-                </WaterRippleButton>
+            ) : (
+              /* Zero-error positive empty state required by contract */
+              <div className="rounded-2xl border border-emerald-200/90 dark:border-emerald-800/70 bg-emerald-50/75 dark:bg-emerald-950/35 p-6 text-center space-y-3">
+                <CheckCircle2 className="w-10 h-10 text-emerald-600 dark:text-emerald-400 mx-auto" />
+                <div className="space-y-1">
+                  <h3 className="font-display text-base font-bold text-emerald-950 dark:text-emerald-200">
+                    Bài làm không có lỗi kiến thức cần chỉnh sửa
+                  </h3>
+                  <p className="text-xs text-slate-700 dark:text-slate-300 max-w-xl mx-auto leading-relaxed">
+                    Toàn bộ mệnh đề đã kiểm chứng trong bài làm đều chính xác và các mục tiêu chương
+                    tham chiếu đã được bao phủ đầy đủ. Bạn có thể chuyển thẳng sang Bước 5 để xuất
+                    phiếu xác nhận hoặc luyện đề nâng cao.
+                  </p>
+                </div>
+                <div className="pt-1">
+                  <WaterRippleButton onClick={() => setActiveWorkflowStep(5)}>
+                    <CheckCircle2 className="w-4 h-4" />
+                    Chuyển thẳng sang Bước 5: Hoàn tất →
+                  </WaterRippleButton>
+                </div>
               </div>
-            </div>
+            )
           ) : (
             <div className="space-y-4">
               {/* Filter Tabs & Bulk Complete Action */}
@@ -1671,6 +1749,36 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* Compact AI Model Transparency Footer */}
+      {(displayedModelUsed || isVerificationIncomplete) && (
+        <footer className="rounded-2xl border border-[#E2ECF4] dark:border-[#2A2926] bg-[#FCFDFE] dark:bg-[#141413] px-4 py-2.5 text-[11px] text-[#475B78] dark:text-[#94A3B8] flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {displayedModelUsed && (
+              <span>
+                Model chấm:{' '}
+                <code className="font-mono text-[#16243E] dark:text-[#E6EFFC]">
+                  {displayedModelUsed}
+                </code>
+              </span>
+            )}
+            {verifierModels.length > 0 && (
+              <span>
+                · Kiểm định chéo:{' '}
+                <code className="font-mono text-[#16243E] dark:text-[#E6EFFC]">
+                  {Array.from(new Set(verifierModels)).join(', ')}
+                </code>
+              </span>
+            )}
+          </div>
+          {isVerificationIncomplete && (
+            <span className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-400">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              Chưa hoàn tất kiểm định chéo độc lập
+            </span>
+          )}
+        </footer>
       )}
 
       <SummaryExportModal

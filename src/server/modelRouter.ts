@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { BoundedTtlCache, buildDeterministicCacheKey } from '../core/cache.js';
+import { isWeakGradingOrVerifyModel } from '../core/adaptiveApiPlan.js';
 import type {
   AiExecutionLog,
   AiProviderId,
@@ -19,6 +20,7 @@ import {
   isMistralConfigured,
   isMistralModelId,
   MISTRAL_FAST_MODEL,
+  MISTRAL_LARGE_MODEL,
   MISTRAL_PRIMARY_MODEL,
   normalizeMistralModelId,
 } from './mistralProvider.js';
@@ -73,8 +75,33 @@ export const VERIFICATION_CORE_TASKS = new Set<AiTaskType>([
   'claim_validation',
 ]);
 
+export const STRICT_STRONG_GRADING_TASKS = new Set<AiTaskType>([
+  'knowledge_analysis',
+  'completeness_analysis',
+  'claim_validation',
+]);
+
 export function isVerificationCoreTask(taskType: AiTaskType): boolean {
   return VERIFICATION_CORE_TASKS.has(taskType);
+}
+
+export function isStrictStrongGradingTask(taskType: AiTaskType): boolean {
+  return STRICT_STRONG_GRADING_TASKS.has(taskType);
+}
+
+export function sanitizeStrongModelForTask(taskType: AiTaskType, modelId: string): string {
+  const normalized = normalizeSupportedModelId(modelId);
+  if (!isStrictStrongGradingTask(taskType) || !isWeakGradingOrVerifyModel(normalized)) {
+    return normalized;
+  }
+  if (isGeminiModelId(normalized)) return GEMINI_PRIMARY_MODEL;
+  if (isGroqModelId(normalized)) return GROQ_RESCUE_MODEL_STRONG;
+  if (isMistralModelId(normalized)) return MISTRAL_LARGE_MODEL;
+  // Cloudflare or unknown weak model -> upgrade to strongest configured grading provider
+  if (isGeminiConfigured()) return GEMINI_PRIMARY_MODEL;
+  if (isGroqConfigured()) return GROQ_RESCUE_MODEL_STRONG;
+  if (isMistralConfigured()) return MISTRAL_LARGE_MODEL;
+  return GEMINI_PRIMARY_MODEL;
 }
 
 function defaultBearApiModelForTask(taskType: AiTaskType): string {
@@ -122,6 +149,7 @@ function defaultGeminiModelForTask(taskType: AiTaskType): string {
     case 'curriculum_extraction':
     case 'knowledge_analysis':
     case 'completeness_analysis':
+    case 'claim_validation':
       return GEMINI_PRIMARY_MODEL;
     default:
       return GEMINI_FAST_MODEL;
@@ -130,8 +158,11 @@ function defaultGeminiModelForTask(taskType: AiTaskType): string {
 
 function defaultMistralRescueModelForTask(taskType: AiTaskType): string {
   switch (taskType) {
-    case 'subject_classification':
+    case 'knowledge_analysis':
+    case 'completeness_analysis':
     case 'claim_validation':
+      return MISTRAL_LARGE_MODEL;
+    case 'subject_classification':
     case 'quiz_validation':
     case 'flashcard_generation':
     case 'feedback_analysis':
@@ -145,6 +176,7 @@ function defaultGroqRescueModelForTask(taskType: AiTaskType): string {
   switch (taskType) {
     case 'knowledge_analysis':
     case 'completeness_analysis':
+    case 'claim_validation':
     case 'quiz_generation':
     case 'quiz_blueprint':
       return GROQ_RESCUE_MODEL_STRONG;
@@ -511,15 +543,17 @@ function pickConfiguredProviderModel(
   activeModel: string,
   excludeModel?: string
 ): string {
-  const normPreferred = normalizeSupportedModelId(preferredModel);
-  const normActive = normalizeSupportedModelId(activeModel);
+  const normPreferred = sanitizeStrongModelForTask(taskType, preferredModel);
+  const normActive = sanitizeStrongModelForTask(taskType, activeModel);
   const coreVerification = isVerificationCoreTask(taskType);
+  const strictStrong = isStrictStrongGradingTask(taskType);
 
   const pickFromOrder = (
     order: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare'>,
     requireHealthy: boolean
   ): string | null => {
     for (const prov of order) {
+      if (strictStrong && prov === 'cloudflare') continue;
       const active =
         prov === 'gemini' ? isGeminiConfigured() : isFreeProviderActiveForTask(prov, taskType);
       if (!active) continue;
@@ -527,16 +561,19 @@ function pickConfiguredProviderModel(
       if (prov === 'gemini') {
         const gm = defaultGeminiModelForTask(taskType);
         if (gm !== excludeModel) return gm;
+        if (strictStrong) continue;
         return gm === GEMINI_PRIMARY_MODEL ? GEMINI_FAST_MODEL : GEMINI_PRIMARY_MODEL;
       }
       if (prov === 'mistral') {
         const m = defaultMistralRescueModelForTask(taskType);
         if (m !== excludeModel) return m;
+        if (strictStrong) continue;
         return m === MISTRAL_PRIMARY_MODEL ? MISTRAL_FAST_MODEL : MISTRAL_PRIMARY_MODEL;
       }
       if (prov === 'groq') {
         const g = defaultGroqRescueModelForTask(taskType);
         if (g !== excludeModel) return g;
+        if (strictStrong) continue;
         return g === GROQ_RESCUE_MODEL_STRONG ? GROQ_RESCUE_MODEL_FAST : GROQ_VISION_MODEL;
       }
       const c = defaultCloudflareRescueModelForTask(taskType);
@@ -556,11 +593,14 @@ function pickConfiguredProviderModel(
   };
 
   // Official provider order:
-  // - Core Verification (OCR, Kiểm định): Gemini -> Mistral -> Groq -> Cloudflare
+  // - Strict strong grading/verifying: Gemini -> Groq (gpt-oss-120b) -> Mistral (mistral-large-latest) (no Cloudflare)
+  // - OCR (curriculum_extraction): Gemini -> Mistral -> Groq -> Cloudflare
   // - Auxiliary / Quiz / Fast tasks: Groq -> Gemini -> Mistral -> Cloudflare
-  const officialOrder: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare'> = coreVerification
-    ? ['gemini', 'mistral', 'groq', 'cloudflare']
-    : ['groq', 'gemini', 'mistral', 'cloudflare'];
+  const officialOrder: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare'> = strictStrong
+    ? ['gemini', 'groq', 'mistral']
+    : coreVerification
+      ? ['gemini', 'mistral', 'groq', 'cloudflare']
+      : ['groq', 'gemini', 'mistral', 'cloudflare'];
 
   if (isModelProviderHealthy(normPreferred, taskType) && normPreferred !== excludeModel) {
     return normPreferred;
@@ -600,13 +640,16 @@ export function resolveModelForTask(
   const activeFallbackDefault =
     !bearConfigured && isBearApiModelId(rawActive) ? UNIFIED_PRIMARY_MODEL : rawActive;
 
-  const rawDefault = normalizeSupportedModelId(taskCfg.defaultModel || activeFallbackDefault);
+  const rawDefault = sanitizeStrongModelForTask(
+    taskType,
+    taskCfg.defaultModel || activeFallbackDefault
+  );
   let modelId =
     !bearConfigured && isBearApiModelId(rawDefault) ? activeFallbackDefault : rawDefault;
   let usedOverride = false;
 
   if (taskCfg.oneTimeOverrideModel && taskCfg.oneTimeOverrideModel.trim()) {
-    const normalizedOverride = normalizeSupportedModelId(taskCfg.oneTimeOverrideModel);
+    const normalizedOverride = sanitizeStrongModelForTask(taskType, taskCfg.oneTimeOverrideModel);
     if (bearConfigured || !isBearApiModelId(normalizedOverride)) {
       modelId = normalizedOverride;
       usedOverride = true;
@@ -614,11 +657,16 @@ export function resolveModelForTask(
     }
   }
 
-  const rawFallback = normalizeSupportedModelId(
+  const rawFallback = sanitizeStrongModelForTask(
+    taskType,
     taskCfg.fallbackModel || UNIFIED_FALLBACK_MODEL
   );
   let fallbackModelId =
     !bearConfigured && isBearApiModelId(rawFallback) ? UNIFIED_FALLBACK_MODEL : rawFallback;
+  if (isStrictStrongGradingTask(taskType)) {
+    modelId = sanitizeStrongModelForTask(taskType, modelId);
+    fallbackModelId = sanitizeStrongModelForTask(taskType, fallbackModelId);
+  }
 
   // Bidirectionally route to whichever configured & healthy provider key is available for this task
   if (!isModelProviderHealthy(modelId, taskType)) {
@@ -666,6 +714,8 @@ export async function executeRoutedAiTask<T>(params: {
   overallTimeoutMs?: number;
   /** Number of retries per fallback/rescue hop (default 0 to avoid multi-provider timeout cascades). */
   maxFallbackRetries?: number;
+  /** Optional single-retry backoff (ms) when a non-Gemini primary model hits HTTP 429 before provider failover. */
+  primary429RetryBackoffMs?: number;
   extractExecutionMeta?: (data: T) => { actualModel?: string; systemFingerprint?: string };
   runWithModel: (modelId: string) => Promise<T>;
 }): Promise<RoutedAiTaskResult<T>> {
@@ -681,6 +731,7 @@ export async function executeRoutedAiTask<T>(params: {
     strictModelLock = false,
     overallTimeoutMs,
     maxFallbackRetries = 0,
+    primary429RetryBackoffMs = 0,
     extractExecutionMeta,
     runWithModel,
   } = params;
@@ -701,10 +752,10 @@ export async function executeRoutedAiTask<T>(params: {
   const ignoreStaleBearModel = !isBearApiConfigured() && hasOfficialKeyConfigured;
 
   let requestedModel = preferredPrimaryModelId
-    ? normalizeSupportedModelId(preferredPrimaryModelId)
+    ? sanitizeStrongModelForTask(taskType, preferredPrimaryModelId)
     : decision.modelId;
   let fallbackModelId = preferredFallbackModelId
-    ? normalizeSupportedModelId(preferredFallbackModelId)
+    ? sanitizeStrongModelForTask(taskType, preferredFallbackModelId)
     : decision.fallbackModelId;
 
   if (ignoreStaleBearModel && isBearApiModelId(requestedModel)) {
@@ -907,9 +958,30 @@ export async function executeRoutedAiTask<T>(params: {
                   : 'MISTRAL_API_KEY_UNCONFIGURED'
         );
       }
-      // When fallback is active, transition immediately on transient 429/503 within Vercel's timeout budget
+      // When fallback is active, transition immediately on transient 429/503 within Vercel's timeout budget,
+      // except when an explicit 429 single-retry backoff is requested (Gemini handles per-model 429 retry internally).
       const primaryRetries = canFallback || overallDeadline !== null ? 0 : 1;
-      const result = await withExponentialBackoff(() => runWithModel(requestedModel), primaryRetries);
+      const runPrimaryWithOptional429Retry = async (): Promise<T> => {
+        try {
+          return await withExponentialBackoff(() => runWithModel(requestedModel), primaryRetries);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const is429 = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+          if (
+            is429 &&
+            primary429RetryBackoffMs > 0 &&
+            !isGeminiModelId(requestedModel) &&
+            !isBudgetExhausted()
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, primary429RetryBackoffMs));
+            if (!isBudgetExhausted()) {
+              return await runWithModel(requestedModel);
+            }
+          }
+          throw err;
+        }
+      };
+      const result = await runPrimaryWithOptional429Retry();
       if (overrideConsumed && consumeOneTimeOverride) {
         await consumeOneTimeOverride(taskType);
       }
@@ -1009,9 +1081,11 @@ export async function executeRoutedAiTask<T>(params: {
           configured: isBearApiConfigured(),
           modelId: defaultBearApiModelForTask(taskType),
         };
-        const rescueHops = isVerificationCoreTask(taskType)
-          ? [geminiHop, mistralHop, groqHop, cloudflareHop, bearHop]
-          : [groqHop, geminiHop, mistralHop, cloudflareHop, bearHop];
+        const rescueHops = isStrictStrongGradingTask(taskType)
+          ? [geminiHop, groqHop, mistralHop, bearHop]
+          : isVerificationCoreTask(taskType)
+            ? [geminiHop, mistralHop, groqHop, cloudflareHop, bearHop]
+            : [groqHop, geminiHop, mistralHop, cloudflareHop, bearHop];
 
         for (const hop of rescueHops) {
           if (isBudgetExhausted()) break;

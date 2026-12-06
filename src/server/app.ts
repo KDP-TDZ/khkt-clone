@@ -1055,10 +1055,11 @@ export function createApiApp(): express.Express {
           adaptiveAudit.gradeApiCount === 2 &&
           (adaptiveAudit.gradeModels?.length ?? 0) < 2
       );
-      if (scopedUserIdempotencyKey && !wasDegradedDualGrading) {
+      const skipResultCache = wasDegradedDualGrading || result.verificationIncomplete === true;
+      if (scopedUserIdempotencyKey && !skipResultCache) {
         setIdempotentResult(scopedUserIdempotencyKey, payload);
       }
-      if (!result.gradingAudit?.usedOverride && !wasDegradedDualGrading) {
+      if (!result.gradingAudit?.usedOverride && !skipResultCache) {
         setIdempotentResult(canonicalAnalyzeCacheKey, payload);
       }
 
