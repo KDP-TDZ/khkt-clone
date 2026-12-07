@@ -12633,22 +12633,29 @@ function createApiApp() {
     try {
       let token;
       const authHeader = req.headers.authorization;
-      if (authHeader?.startsWith("Bearer ")) {
-        token = authHeader.slice(7).trim();
-      }
+      if (authHeader?.startsWith("Bearer ")) token = authHeader.slice(7).trim();
       const forceRefresh = req.query.force === "1" || req.query.force === "true";
       const cfg = await loadAuthoritativeAiConfig(token, forceRefresh);
-      res.json({
-        enabled: cfg.enabled,
-        maintenanceMessage: cfg.maintenanceMessage,
-        disabledReason: cfg.disabledReason,
-        rateLimitConfig: cfg.rateLimitConfig,
-        adaptiveLongTextThresholdChars: cfg.adaptiveLongTextThresholdChars,
-        configVersion: cfg.configVersion,
-        updatedAt: cfg.updatedAt
-      });
+      res.json({ enabled: cfg.enabled, maintenanceMessage: cfg.maintenanceMessage, disabledReason: cfg.disabledReason, rateLimitConfig: cfg.rateLimitConfig, adaptiveLongTextThresholdChars: cfg.adaptiveLongTextThresholdChars, configVersion: cfg.configVersion, updatedAt: cfg.updatedAt });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 \u0111\u1ECDc tr\u1EA1ng th\xE1i h\u1EC7 th\u1ED1ng." });
+    }
+  });
+  app.get("/api/system/announcement", async (req, res) => {
+    try {
+      const token = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7).trim() : "";
+      if (!token) {
+        res.json({ announcement: null });
+        return;
+      }
+      const raw = await firestoreRestGet("systemAnnouncements/current", token);
+      if (!raw || raw.active !== true) {
+        res.json({ announcement: null });
+        return;
+      }
+      res.json({ announcement: { id: "current", ...raw } });
+    } catch {
+      res.json({ announcement: null });
     }
   });
   app.post("/api/auth/session", async (req, res) => {
@@ -13462,8 +13469,27 @@ function createApiApp() {
         experienceRatingConfig: getExperienceRatingConfig(),
         coldStartReadiness: evaluateColdStartReadiness(updated.activeModel)
       });
+      return;
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 c\u1EADp nh\u1EADt c\u1EA5u h\xECnh d\u1ECBch v\u1EE5 AI." });
+      res.status(500).json({ error: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 c\u1EADp nh\u1EADt c\u1EA5u h\xECnh." });
+    }
+  });
+  app.patch("/api/admin/announcement", requireSuperAdmin, async (req, res) => {
+    const user = req.authUser;
+    const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 120) : "";
+    const message = typeof req.body?.message === "string" ? req.body.message.trim().slice(0, 2e3) : "";
+    const tone = ["info", "success", "warning", "critical"].includes(req.body?.tone) ? req.body.tone : "info";
+    const active = req.body?.active === true;
+    if (active && !message) {
+      res.status(400).json({ error: "N\u1ED9i dung th\xF4ng b\xE1o kh\xF4ng \u0111\u01B0\u1EE3c \u0111\u1EC3 tr\u1ED1ng." });
+      return;
+    }
+    try {
+      const announcement = { title: title || "Th\xF4ng b\xE1o t\u1EEB StudyCheck", message, tone, active, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), updatedBy: user.email || user.uid };
+      await firestoreRestSet("systemAnnouncements/current", announcement, user.idToken);
+      res.json({ ok: true, announcement: { id: "current", ...announcement } });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 l\u01B0u th\xF4ng b\xE1o." });
     }
   });
   app.patch("/api/admin/experience-ratings/config", requireSuperAdmin, async (req, res) => {

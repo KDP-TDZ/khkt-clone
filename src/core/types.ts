@@ -850,6 +850,16 @@ export interface RateLimitConfig {
   adaptiveLongTextThresholdChars?: number;
 }
 
+export interface SystemAnnouncement {
+  id: string;
+  title: string;
+  message: string;
+  tone: 'info' | 'success' | 'warning' | 'critical';
+  active: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export interface SystemAiConfig {
   enabled: boolean;
   disabledReason: string;

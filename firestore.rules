@@ -725,6 +725,20 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // One active system-wide announcement. Signed-in users may read; only Super Admin may publish.
+    match /systemAnnouncements/{announcementId} {
+      allow get: if isValidId(announcementId) && isSignedIn();
+      allow list: if false;
+      allow create, update: if announcementId == 'current' && isSuperAdmin()
+        && incoming().keys().hasOnly(['title', 'message', 'tone', 'active', 'updatedAt', 'updatedBy'])
+        && incoming().title is string && incoming().title.size() <= 120
+        && incoming().message is string && incoming().message.size() <= 2000
+        && incoming().tone in ['info', 'success', 'warning', 'critical']
+        && incoming().active is bool
+        && incoming().updatedAt is string;
+      allow delete: if false;
+    }
+
     // Encrypted Provider API Keys (strictly Super Admin read/write; never exposed to regular student users)
     match /adminSecrets/{secretId} {
       allow get: if isValidId(secretId) && isSuperAdmin();

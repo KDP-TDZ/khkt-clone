@@ -26,6 +26,7 @@ import type {
   KnowledgeProgress,
   PracticeItem,
   QuizAttempt,
+  SystemAnnouncement,
 } from '../core/types';
 import {
   listPracticeItems,
@@ -33,10 +34,12 @@ import {
   listUserKnowledgeProgress,
   listUserQuizAttempts,
 } from '../services/firestoreService';
+import { authorizedFetch } from '../services/apiClient';
 import { AccountMenu } from './LiquidGlass/AccountMenu';
 import { CommandPalette } from './LiquidGlass/CommandPalette';
 import { GlassSurface } from './LiquidGlass/GlassSurface';
 import { MaintenanceBanner } from './LiquidGlass/MaintenanceBanner';
+import { SystemAnnouncementBanner } from './LiquidGlass/SystemAnnouncementBanner';
 import { MobileBottomNav } from './LiquidGlass/MobileBottomNav';
 import { HamburgerButton, NavigationDrawer } from './LiquidGlass/NavigationDrawer';
 import { TabContentFade } from './LiquidGlass/SlidingTabs';
@@ -194,6 +197,8 @@ export const AuthenticatedShell: React.FC = () => {
   } | null>(null);
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
   const [quizSourceAnalysis, setQuizSourceAnalysis] = useState<AnalysisRecord | null>(null);
+  const [systemAnnouncement, setSystemAnnouncement] = useState<SystemAnnouncement | null>(null);
+  const [dismissedAnnouncementId, setDismissedAnnouncementId] = useState<string | null>(() => localStorage.getItem('studycheck:dismissed-announcement'));
   const [practiceInitialTab, setPracticeInitialTab] = useState<'bank' | 'sprint10' | 'flashcards'>('bank');
   const [verificationMsg, setVerificationMsg] = useState<string | null>(null);
 
@@ -229,6 +234,23 @@ export const AuthenticatedShell: React.FC = () => {
       setQuizAttempts([]);
     }
   }, [user, loadStudentData]);
+
+  useEffect(() => {
+    if (!user?.emailVerified) return;
+    let cancelled = false;
+    authorizedFetch('/api/system/announcement', { timeoutMs: 8000 })
+      .then((res) => res.ok ? res.json() : null)
+      .then((data) => { if (!cancelled) setSystemAnnouncement(data?.announcement || null); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [user?.emailVerified]);
+
+  const visibleAnnouncement = systemAnnouncement && dismissedAnnouncementId !== systemAnnouncement.id ? systemAnnouncement : null;
+  const dismissAnnouncement = () => {
+    if (!systemAnnouncement) return;
+    localStorage.setItem('studycheck:dismissed-announcement', systemAnnouncement.id);
+    setDismissedAnnouncementId(systemAnnouncement.id);
+  };
 
   const { contextSafe } = useGSAP(
     () => {
@@ -711,6 +733,7 @@ export const AuthenticatedShell: React.FC = () => {
       </header>
 
       <MaintenanceBanner config={systemStatus} />
+      <SystemAnnouncementBanner announcement={visibleAnnouncement} onDismiss={dismissAnnouncement} />
 
       {/* Mobile & tablet drawer */}
       <NavigationDrawer

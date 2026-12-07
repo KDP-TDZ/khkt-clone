@@ -289,6 +289,11 @@ export const AdminControlCenter: React.FC = () => {
 
   // Overview / AI Switch form
   const [maintenanceMessage, setMaintenanceMessage] = useState('');
+  const [announcementTitle, setAnnouncementTitle] = useState('');
+  const [announcementMessage, setAnnouncementMessage] = useState('');
+  const [announcementTone, setAnnouncementTone] = useState<'info' | 'success' | 'warning' | 'critical'>('info');
+  const [announcementActive, setAnnouncementActive] = useState(false);
+  const [savingAnnouncement, setSavingAnnouncement] = useState(false);
   const [disabledReason, setDisabledReason] = useState('');
   const [activeModel, setActiveModel] = useState('mistral:mistral-small-latest');
   const [unifiedFallbackModel, setUnifiedFallbackModel] = useState('groq:openai/gpt-oss-120b');
@@ -488,6 +493,17 @@ export const AdminControlCenter: React.FC = () => {
       }
 
       const data = await parseApiResponse<any>(overviewRes, 'Không thể tải dữ liệu Super Admin từ máy chủ.');
+      const announcementRes = await authorizedFetch('/api/system/announcement');
+      if (announcementRes.ok) {
+        const announcementData = await announcementRes.json();
+        const announcement = announcementData?.announcement as { title?: string; message?: string; tone?: 'info' | 'success' | 'warning' | 'critical'; active?: boolean } | null;
+        if (announcement) {
+          setAnnouncementTitle(announcement.title || '');
+          setAnnouncementMessage(announcement.message || '');
+          setAnnouncementTone(announcement.tone || 'info');
+          setAnnouncementActive(Boolean(announcement.active));
+        }
+      }
       setConfig(data.config);
       if (typeof data.experienceRatingConfig?.enabled === 'boolean') {
         setExperienceRatingEnabled(data.experienceRatingConfig.enabled);
@@ -663,6 +679,30 @@ export const AdminControlCenter: React.FC = () => {
       );
     } finally {
       setSavingRatingToggle(false);
+    }
+  };
+  const handleSaveAnnouncement = async () => {
+    if (announcementActive && !announcementMessage.trim()) {
+      setError('Vui lòng nhập nội dung thông báo.');
+      return;
+    }
+    setSavingAnnouncement(true);
+    setError(null);
+    try {
+      const res = await authorizedFetch('/api/admin/announcement', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: announcementTitle, message: announcementMessage, tone: announcementTone, active: announcementActive }),
+      });
+      const data = await parseApiResponse<any>(res, 'Không thể lưu thông báo toàn hệ thống.');
+      setAnnouncementTitle(data.announcement?.title || announcementTitle);
+      setAnnouncementMessage(data.announcement?.message || announcementMessage);
+      setAnnouncementActive(Boolean(data.announcement?.active));
+      setNotice(announcementActive ? 'Đã phát thông báo cho toàn bộ người dùng.' : 'Đã tắt thông báo toàn hệ thống.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu thông báo.');
+    } finally {
+      setSavingAnnouncement(false);
     }
   };
 
@@ -2431,6 +2471,28 @@ export const AdminControlCenter: React.FC = () => {
                   </div>
                 </GlassSurface>
               )}
+
+              <GlassSurface className="rounded-3xl p-6 space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[#16243E] dark:text-[#E6EFFC]">Thông báo cho toàn bộ người dùng</h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">Nội dung sẽ hiển thị trên màn hình của mọi tài khoản đã đăng nhập.</p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold">
+                    <input type="checkbox" checked={announcementActive} onChange={(e) => setAnnouncementActive(e.target.checked)} />
+                    Đang phát
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <input className={INPUT_CLASS} value={announcementTitle} onChange={(e) => setAnnouncementTitle(e.target.value)} placeholder="Tiêu đề (không bắt buộc)" maxLength={120} />
+                  <select className={INPUT_CLASS} value={announcementTone} onChange={(e) => setAnnouncementTone(e.target.value as typeof announcementTone)}>
+                    <option value="info">Thông tin</option><option value="success">Thành công</option><option value="warning">Cảnh báo</option><option value="critical">Khẩn cấp</option>
+                  </select>
+                  <WaterRippleButton disabled={savingAnnouncement} onClick={handleSaveAnnouncement}><Save className="w-4 h-4" /> Lưu & phát</WaterRippleButton>
+                </div>
+                <textarea rows={3} className={INPUT_CLASS} value={announcementMessage} onChange={(e) => setAnnouncementMessage(e.target.value)} placeholder="Nhập nội dung muốn thông báo..." maxLength={2000} />
+              </GlassSurface>
+
 
               <GlassSurface className="rounded-3xl p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

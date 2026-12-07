@@ -110,6 +110,7 @@ import {
   type QuizScope,
   type ReferenceChunk,
   type SubjectId,
+  type SystemAnnouncement,
 } from '../core/types.js';
 import {
   buildFileNameSuggestionCacheKey,
@@ -487,24 +488,27 @@ export function createApiApp(): express.Express {
     try {
       let token: string | undefined;
       const authHeader = req.headers.authorization;
-      if (authHeader?.startsWith('Bearer ')) {
-        token = authHeader.slice(7).trim();
-      }
+      if (authHeader?.startsWith('Bearer ')) token = authHeader.slice(7).trim();
       const forceRefresh = req.query.force === '1' || req.query.force === 'true';
       const cfg = await loadAuthoritativeAiConfig(token, forceRefresh);
-      res.json({
-        enabled: cfg.enabled,
-        maintenanceMessage: cfg.maintenanceMessage,
-        disabledReason: cfg.disabledReason,
-        rateLimitConfig: cfg.rateLimitConfig,
-        adaptiveLongTextThresholdChars: cfg.adaptiveLongTextThresholdChars,
-        configVersion: cfg.configVersion,
-        updatedAt: cfg.updatedAt,
-      });
+      res.json({ enabled: cfg.enabled, maintenanceMessage: cfg.maintenanceMessage, disabledReason: cfg.disabledReason, rateLimitConfig: cfg.rateLimitConfig, adaptiveLongTextThresholdChars: cfg.adaptiveLongTextThresholdChars, configVersion: cfg.configVersion, updatedAt: cfg.updatedAt });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể đọc trạng thái hệ thống.' });
     }
   });
+
+  app.get('/api/system/announcement', async (req, res) => {
+    try {
+      const token = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '';
+      if (!token) { res.json({ announcement: null }); return; }
+      const raw = await firestoreRestGet<Omit<SystemAnnouncement, 'id'>>('systemAnnouncements/current', token);
+      if (!raw || raw.active !== true) { res.json({ announcement: null }); return; }
+      res.json({ announcement: { id: 'current', ...raw } satisfies SystemAnnouncement });
+    } catch {
+      res.json({ announcement: null });
+    }
+  });
+
 
   app.post('/api/auth/session', async (req, res) => {
     try {
@@ -1473,8 +1477,25 @@ export function createApiApp(): express.Express {
         experienceRatingConfig: getExperienceRatingConfig(),
         coldStartReadiness: evaluateColdStartReadiness(updated.activeModel),
       });
+      return;
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể cập nhật cấu hình dịch vụ AI.' });
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể cập nhật cấu hình.' });
+    }
+  });
+
+  app.patch('/api/admin/announcement', requireSuperAdmin, async (req, res) => {
+    const user = req.authUser!;
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 2000) : '';
+    const tone = ['info', 'success', 'warning', 'critical'].includes(req.body?.tone) ? req.body.tone : 'info';
+    const active = req.body?.active === true;
+    if (active && !message) { res.status(400).json({ error: 'Nội dung thông báo không được để trống.' }); return; }
+    try {
+      const announcement = { title: title || 'Thông báo từ StudyCheck', message, tone, active, updatedAt: new Date().toISOString(), updatedBy: user.email || user.uid };
+      await firestoreRestSet('systemAnnouncements/current', announcement, user.idToken);
+      res.json({ ok: true, announcement: { id: 'current', ...announcement } });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể lưu thông báo.' });
     }
   });
 
