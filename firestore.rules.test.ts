@@ -36,4 +36,7 @@ test('firestore.rules enforces Eight Pillars and Dirty Dozen defenses', () => {
   assert.match(rules, /data\.comment\s+is\s+string\s*&&\s*data\.comment\.trim\(\)\.size\(\)\s*>=\s*5\s*&&\s*data\.comment\.size\(\)\s*<=\s*400/);
   assert.match(rules, /'experienceRatingEnabled'/);
   assert.match(rules, /data\.experienceRatingEnabled\s+is\s+bool/);
+  assert.match(rules, /function\s+isValidAnalysis\(data\)[\s\S]*?'processingTimings'/);
+  assert.match(rules, /data\.processingTimings\s+is\s+map\s*&&\s*data\.processingTimings\.size\(\)\s*<=\s*10/);
+  assert.match(rules, /match\s+\/analyses\/\{analysisId\}[\s\S]*?affectedKeys\(\)\.hasOnly\(\[[\s\S]*?'processingTimings'/);
 });

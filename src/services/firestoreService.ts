@@ -164,6 +164,15 @@ export async function saveAnalysisRecord(record: AnalysisRecord): Promise<void> 
       webSources: (record.webSources || []).slice(0, 30),
       ...(record.modelUsed ? { modelUsed: String(record.modelUsed).slice(0, 100) } : {}),
       ...(record.jobId ? { jobId: String(record.jobId).slice(0, 128) } : {}),
+      ...(record.processingTimings && typeof record.processingTimings === 'object'
+        ? {
+            processingTimings: Object.fromEntries(
+              Object.entries(record.processingTimings)
+                .filter(([, v]) => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+                .slice(0, 10)
+            ),
+          }
+        : {}),
     });
     await setDoc(doc(db, 'analyses', safeId), sanitized);
   } catch (error) {

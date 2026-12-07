@@ -71,7 +71,7 @@ service cloud.firestore {
           'accuracyScore', 'completenessScore', 'evidenceCoverage', 'confidenceLevel',
           'confidenceReason', 'accuracyBreakdown', 'completenessBreakdown', 'strengths',
           'weaknesses', 'suggestions', 'webSources', 'usedWebGrounding', 'webGroundingNotice',
-          'jobId', 'modelUsed', 'createdAt', 'updatedAt'
+          'jobId', 'modelUsed', 'processingTimings', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.analysisId)
         && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128
@@ -99,6 +99,7 @@ service cloud.firestore {
         && (!('webSources' in data) || (data.webSources is list && data.webSources.size() <= 30))
         && (!('jobId' in data) || (data.jobId is string && data.jobId.size() <= 128))
         && (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 100))
+        && (!('processingTimings' in data) || (data.processingTimings is map && data.processingTimings.size() <= 10))
         && data.createdAt is string && data.createdAt.size() <= 64
         && data.updatedAt is string && data.updatedAt.size() <= 64;
     }
@@ -561,7 +562,7 @@ service cloud.firestore {
               'completenessScore', 'evidenceCoverage', 'confidenceLevel', 'confidenceReason',
               'accuracyBreakdown', 'completenessBreakdown', 'strengths', 'weaknesses',
               'suggestions', 'webSources', 'usedWebGrounding', 'webGroundingNotice',
-              'jobId', 'modelUsed', 'updatedAt'
+              'jobId', 'modelUsed', 'processingTimings', 'updatedAt'
             ])
           )
         );
