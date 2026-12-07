@@ -145,7 +145,7 @@ test('buildColdStartReadinessReport returns ready_24_7 when active provider env 
   assert.equal(report.warnings.length, 0);
 });
 
-test('getColdStartEnvTemplate lists Gemini first and required official env var names without BearAPI', () => {
+test('getColdStartEnvTemplate lists Gemini and optional BearAPI environment variables', () => {
   const tpl = getColdStartEnvTemplate();
   assert.match(tpl, /^GEMINI_API_KEY=$/m);
   assert.match(tpl, /^MISTRAL_API_KEY=$/m);
@@ -154,7 +154,8 @@ test('getColdStartEnvTemplate lists Gemini first and required official env var n
   assert.match(tpl, /^CLOUDFLARE_API_TOKEN=$/m);
   assert.match(tpl, /^KEY_ENCRYPTION_SECRET=$/m);
   assert.match(tpl, /^ALLOWED_ORIGIN=$/m);
-  assert.equal(/BEARAPI/i.test(tpl), false);
+  assert.match(tpl, /^BEAR_API_KEY=$/m);
+  assert.match(tpl, /^BEAR_API_BASE_URL=https:\/\//m);
 });
 
 test('executeRoutedAiTask routes cleanly across official Gemini + Mistral + Groq', async () => {

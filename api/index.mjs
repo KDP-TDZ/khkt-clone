@@ -1205,6 +1205,15 @@ var MODEL_CATALOG = [
     strengths: "D\u1EF1 ph\xF2ng si\xEAu nh\u1EB9 cho flashcard v\xE0 ph\xE2n t\xEDch ph\u1EA3n h\u1ED3i.",
     supportsMultimodal: false,
     supportsGoogleSearch: false
+  },
+  {
+    modelId: "bear:gemini-4-neon",
+    displayName: "BearAPI \xB7 Gemini 4 Neon (T\u1EF1 \u0111\u1ED9ng effort)",
+    provider: "bearapi",
+    tier: "paid",
+    strengths: "T\u1EF1 \u0111\u1ED9ng ch\u1ECDn effort: high cho ch\u1EA5m v\xE0 ph\u1EA3n bi\u1EC7n, medium cho OCR/t\u1EA1o \u0111\u1EC1, low cho t\xE1c v\u1EE5 nh\u1EB9.",
+    supportsMultimodal: true,
+    supportsGoogleSearch: false
   }
 ];
 var UNIFIED_PRIMARY_MODEL = "gemini:gemini-4-hydrogen";
@@ -1291,6 +1300,77 @@ var DEFAULT_TASK_MODELS = {
     promptVersion: TASK_MODELS_SCHEMA_VERSION
   }
 };
+
+// src/server/bearProvider.ts
+var BEAR_PRIMARY_MODEL = "bear:gemini-4-neon";
+var runtimeApiKey = "";
+function setBearRuntimeApiKey(key) {
+  runtimeApiKey = key.trim();
+}
+function getBearApiKey() {
+  return runtimeApiKey || (process.env.BEAR_API_KEY || "").trim();
+}
+function isBearConfigured() {
+  return Boolean(getBearApiKey());
+}
+function isBearModelId(modelId) {
+  return /^(bear|bearapi):/i.test(modelId.trim());
+}
+function normalizeBearModelId(modelId) {
+  const raw = modelId.trim().replace(/^(bear|bearapi):/i, "").trim();
+  return raw === "gemini-4-neon" ? `bear:${raw}` : BEAR_PRIMARY_MODEL;
+}
+function bearEffortForTask(task) {
+  if (["knowledge_analysis", "completeness_analysis", "claim_validation", "CHAM", "DO"].includes(task || "")) return "high";
+  if (["curriculum_extraction", "quiz_generation", "quiz_blueprint", "answer_explanation", "QUET"].includes(task || "")) return "medium";
+  return "low";
+}
+async function callBearChatCompletion(params) {
+  const key = getBearApiKey();
+  if (!key) throw new Error("BEAR_API_KEY ch\u01B0a \u0111\u01B0\u1EE3c c\u1EA5u h\xECnh.");
+  const base = (process.env.BEAR_API_BASE_URL || "https://api.bearapiai.com/v1").trim().replace(/\/+$/, "");
+  const url = new URL(`${base}/chat/completions`);
+  if (url.protocol !== "https:") throw new Error("BEAR_API_BASE_URL ph\u1EA3i d\xF9ng HTTPS.");
+  const modelId = normalizeBearModelId(params.modelId || params.model || BEAR_PRIMARY_MODEL);
+  const prompt = `${params.prompt || ""}${params.jsonMode && params.jsonSchemaHint ? `
+Tr\u1EA3 v\u1EC1 JSON \u0111\xFAng c\u1EA5u tr\xFAc: ${params.jsonSchemaHint}` : ""}`;
+  const content = params.images?.length ? [{ type: "text", text: prompt }, ...params.images.map((image) => ({ type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.base64}` } }))] : prompt;
+  const timeoutSignal = AbortSignal.timeout(params.timeoutMs ?? 6e4);
+  const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
+  const response = await fetch(url, {
+    method: "POST",
+    signal,
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: modelId.slice(5),
+      messages: params.messages || [{ role: "user", content }],
+      temperature: params.temperature ?? 0,
+      max_tokens: params.max_tokens ?? params.maxOutputTokens ?? 4096,
+      reasoning_effort: params.reasoning_effort || bearEffortForTask(params.taskType),
+      ...params.seed !== void 0 ? { seed: params.seed } : {},
+      ...params.response_format || params.jsonMode ? { response_format: params.response_format || { type: "json_object" } } : {},
+      stream: false
+    })
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`BearAPI HTTP ${response.status}`);
+  }
+  const data = await response.json();
+  if (data.choices?.[0]?.finish_reason === "length") throw new Error("BearAPI: output truncated (token limit).");
+  const text = data.choices?.[0]?.message?.content;
+  if (typeof text !== "string" || !text.trim()) throw new Error("BearAPI tr\u1EA3 v\u1EC1 n\u1ED9i dung r\u1ED7ng ho\u1EB7c kh\xF4ng h\u1EE3p l\u1EC7.");
+  return {
+    ...data,
+    text,
+    resolvedModel: modelId,
+    candidateTokens: data.usage?.completion_tokens || 0,
+    promptTokens: data.usage?.prompt_tokens || 0,
+    completionTokens: data.usage?.completion_tokens || 0,
+    totalTokens: data.usage?.total_tokens || 0,
+    systemFingerprint: data.system_fingerprint
+  };
+}
 
 // src/server/modelRouter.ts
 import crypto4 from "node:crypto";
@@ -1537,6 +1617,7 @@ function mergeGradedHalves(part1, part2) {
 }
 function detectProviderIdFromModel(modelId) {
   const clean = String(modelId || "").trim().toLowerCase();
+  if (/^(bear|bearapi):/.test(clean)) return "bearapi";
   if (clean.startsWith("gemini:") || clean.startsWith("gemini-")) {
     return "gemini";
   }
@@ -1552,8 +1633,9 @@ function selectCrossProviderVerifierModel(params) {
     gradedByProvider,
     ...Array.isArray(gradedByProviders) ? gradedByProviders : []
   ]);
-  const preferredOrder = ["groq", "mistral", "gemini"];
+  const preferredOrder = ["groq", "mistral", "gemini", "bearapi"];
   const isStrongConfigured = (p) => {
+    if (p === "bearapi") return Boolean(configuredProviders.bearapi);
     if (p === "gemini") return Boolean(configuredProviders.gemini);
     if (p === "groq") return Boolean(configuredProviders.groq);
     if (p === "mistral") return Boolean(configuredProviders.mistral);
@@ -1561,6 +1643,7 @@ function selectCrossProviderVerifierModel(params) {
   };
   const configuredList = preferredOrder.filter((p) => isStrongConfigured(p));
   const modelForProvider = (p) => {
+    if (p === "bearapi") return "bear:gemini-4-neon";
     if (p === "groq") return GROQ_VERIFY_SLOT1_MODEL;
     if (p === "mistral") return MISTRAL_VERIFY_MODEL;
     return GEMINI_STRONG_VERIFY_MODEL;
@@ -2176,6 +2259,9 @@ var FIRESTORE_MISTRAL_DOC = "adminSecrets/mistral";
 var GROQ_ENCRYPTED_KEY_FILE = path2.join(DATA_DIR, "groq-api-key.enc");
 var TMP_GROQ_ENCRYPTED_KEY_FILE = path2.join(os.tmpdir(), "studycheck-groq-api-key.enc");
 var FIRESTORE_GROQ_DOC = "adminSecrets/groq";
+var BEAR_ENCRYPTED_KEY_FILE = path2.join(DATA_DIR, "bearapi-api-key.enc");
+var TMP_BEAR_ENCRYPTED_KEY_FILE = path2.join(os.tmpdir(), "studycheck-bearapi-api-key.enc");
+var FIRESTORE_BEAR_DOC = "adminSecrets/bearapi";
 var CF_ENCRYPTED_KEY_FILE = path2.join(DATA_DIR, "cloudflare-ai-key.enc");
 var TMP_CF_ENCRYPTED_KEY_FILE = path2.join(os.tmpdir(), "studycheck-cloudflare-ai-key.enc");
 var FIRESTORE_CF_DOC = "adminSecrets/cloudflare";
@@ -2280,6 +2366,7 @@ function validateCloudflareToken(apiToken) {
 }
 var cachedMistralKey = null;
 var cachedGroqKey = null;
+var cachedBearKey = null;
 var cachedCloudflareCreds = null;
 function writeEncryptedSecretFiles(primaryFile, tmpFile, record) {
   const serialized = JSON.stringify(record, null, 2);
@@ -2390,6 +2477,15 @@ function loadLocalEncryptedFiles() {
       cachedGroqKey = null;
     }
   }
+  const bearDoc = readLocalEncryptedRecord(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE);
+  if (bearDoc) {
+    try {
+      restoreBearKey(bearDoc);
+    } catch {
+      cachedBearKey = null;
+      setBearRuntimeApiKey("");
+    }
+  }
   const cfDoc = readLocalEncryptedRecord(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE);
   if (cfDoc) {
     cachedCloudflareCreds = parseStoredCloudflareDoc(cfDoc);
@@ -2424,6 +2520,9 @@ function getEnvFallbackGroqKey() {
   }
   return null;
 }
+function getEnvFallbackBearKey() {
+  return process.env.BEAR_API_KEY?.trim() || null;
+}
 function getEnvFallbackCloudflareCredentials() {
   const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
   const apiToken = (process.env.CLOUDFLARE_API_TOKEN || "").trim();
@@ -2434,6 +2533,7 @@ var MISSING_KEY_CACHE_TTL_MS = 5 * 60 * 1e3;
 var lastMissingCheckAt = {
   mistral: 0,
   groq: 0,
+  bearapi: 0,
   cloudflare: 0
 };
 async function hydrateMistralSecretFromFirestore(idToken) {
@@ -2522,6 +2622,7 @@ async function hydrateAllProviderKeysFromFirestore(idToken) {
   await Promise.allSettled([
     hydrateMistralSecretFromFirestore(idToken),
     hydrateGroqSecretFromFirestore(idToken),
+    hydrateBearSecretFromFirestore(idToken),
     hydrateCloudflareSecretFromFirestore(idToken)
   ]);
 }
@@ -2649,12 +2750,13 @@ async function getCloudflareKeyStatus(idToken) {
   };
 }
 async function getProviderKeysStatus(idToken) {
-  const [mistral, groq, cloudflare] = await Promise.all([
+  const [mistral, groq, cloudflare, bearapi] = await Promise.all([
     getMistralKeyStatus(idToken),
     getGroqKeyStatus(idToken),
-    getCloudflareKeyStatus(idToken)
+    getCloudflareKeyStatus(idToken),
+    getBearKeyStatus(idToken)
   ]);
-  return { mistral, groq, cloudflare };
+  return { mistral, groq, cloudflare, bearapi };
 }
 async function setMistralApiKey(params) {
   const { rawKey, label, actorUid, actorEmail, idToken } = params;
@@ -3461,6 +3563,8 @@ function getColdStartEnvTemplate() {
     "# Mistral AI, Groq & Cloudflare Workers AI (Ch\xEDnh h\xE3ng \u2014 D\u1EF1 ph\xF2ng ch\xE9o & Tr\u1EAFc nghi\u1EC7m/Flashcard)",
     "MISTRAL_API_KEY=",
     "GROQ_API_KEY=",
+    "BEAR_API_KEY=",
+    "BEAR_API_BASE_URL=https://api.bearapiai.com/v1",
     "CLOUDFLARE_ACCOUNT_ID=",
     "CLOUDFLARE_API_TOKEN="
   ].join("\n");
@@ -3471,6 +3575,7 @@ function detectProviderFromModelId(modelId) {
     return "gemini";
   }
   if (lower.startsWith("groq:")) return "groq";
+  if (lower.startsWith("bear:") || lower.startsWith("bearapi:")) return "bearapi";
   if (lower.startsWith("cf:") || lower.startsWith("cloudflare:") || lower.startsWith("@cf/")) {
     return "cloudflare";
   }
@@ -3506,6 +3611,15 @@ function buildColdStartReadinessReport(input) {
     configuredNow: input.groqEnvConfigured || input.groqAdminOverrideActive,
     survivesColdStartWhenAdminOffline: input.groqEnvConfigured
   };
+  const bearapi = {
+    provider: "bearapi",
+    label: "BearAPI",
+    envVarNames: ["BEAR_API_KEY"],
+    envConfigured: Boolean(input.bearEnvConfigured),
+    adminOverrideActive: Boolean(input.bearAdminOverrideActive),
+    configuredNow: Boolean(input.bearEnvConfigured || input.bearAdminOverrideActive),
+    survivesColdStartWhenAdminOffline: Boolean(input.bearEnvConfigured)
+  };
   const cloudflare = {
     provider: "cloudflare",
     label: "Cloudflare Workers AI",
@@ -3515,14 +3629,14 @@ function buildColdStartReadinessReport(input) {
     configuredNow: input.cloudflareEnvConfigured || input.cloudflareAdminOverrideActive,
     survivesColdStartWhenAdminOffline: input.cloudflareEnvConfigured
   };
-  const providers = { gemini, mistral, groq, cloudflare };
+  const providers = { gemini, mistral, groq, cloudflare, bearapi };
   const activeProviderInfo = providers[activeProvider];
   const activeModelCoveredByEnv = activeProviderInfo.envConfigured || gemini.envConfigured;
-  const anyProviderCoveredByEnv = gemini.envConfigured || mistral.envConfigured || groq.envConfigured || cloudflare.envConfigured;
+  const anyProviderCoveredByEnv = gemini.envConfigured || mistral.envConfigured || groq.envConfigured || bearapi.envConfigured || cloudflare.envConfigured;
   const warnings = [];
   if (!anyProviderCoveredByEnv) {
     warnings.push(
-      "Ch\u01B0a c\xF3 API key n\xE0o trong bi\u1EBFn m\xF4i tr\u01B0\u1EDDng m\xE1y ch\u1EE7 (GEMINI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY / CLOUDFLARE_*). Khi Vercel ho\u1EB7c Render t\u1EF1 ng\u1EE7 v\xE0 kh\u1EDFi \u0111\u1ED9ng l\u1EA1i l\xFAc Admin ngo\u1EA1i tuy\u1EBFn, h\u1ECDc sinh s\u1EBD g\u1EB7p l\u1ED7i 503."
+      "Ch\u01B0a c\xF3 API key n\xE0o trong bi\u1EBFn m\xF4i tr\u01B0\u1EDDng m\xE1y ch\u1EE7 (GEMINI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY / BEAR_API_KEY / CLOUDFLARE_*). Khi Vercel ho\u1EB7c Render t\u1EF1 ng\u1EE7 v\xE0 kh\u1EDFi \u0111\u1ED9ng l\u1EA1i l\xFAc Admin ngo\u1EA1i tuy\u1EBFn, h\u1ECDc sinh s\u1EBD g\u1EB7p l\u1ED7i 503."
     );
   } else if (!activeModelCoveredByEnv) {
     warnings.push(
@@ -3534,9 +3648,9 @@ function buildColdStartReadinessReport(input) {
       "Ch\u01B0a c\u1EA5u h\xECnh KEY_ENCRYPTION_SECRET tr\xEAn m\xE1y ch\u1EE7. M\u1ECDi API key d\xE1n tr\u1EF1c ti\u1EBFp trong trang Admin ch\u1EC9 c\xF3 t\xE1c d\u1EE5ng t\u1EA1m th\u1EDDi trong RAM v\xE0 s\u1EBD kh\xF4ng gi\u1EA3i m\xE3 \u0111\u01B0\u1EE3c sau khi server kh\u1EDFi \u0111\u1ED9ng l\u1EA1i."
     );
   }
-  const anyAdminOnlyWithoutEnv = mistral.adminOverrideActive && !mistral.envConfigured || groq.adminOverrideActive && !groq.envConfigured || cloudflare.adminOverrideActive && !cloudflare.envConfigured;
+  const anyAdminOnlyWithoutEnv = mistral.adminOverrideActive && !mistral.envConfigured || groq.adminOverrideActive && !groq.envConfigured || bearapi.adminOverrideActive && !bearapi.envConfigured || cloudflare.adminOverrideActive && !cloudflare.envConfigured;
   if (anyAdminOnlyWithoutEnv && anyProviderCoveredByEnv) {
-    const missingEnvLabels = [mistral, groq, cloudflare].filter((p) => p.adminOverrideActive && !p.envConfigured).map((p) => `${p.label} (${p.envVarNames.join(" + ")})`);
+    const missingEnvLabels = [mistral, groq, cloudflare, bearapi].filter((p) => p.adminOverrideActive && !p.envConfigured).map((p) => `${p.label} (${p.envVarNames.join(" + ")})`);
     warnings.push(
       `C\xE1c kh\xF3a \u0111ang d\xE1n trong Admin nh\u01B0ng ch\u01B0a c\xF3 bi\u1EBFn m\xF4i tr\u01B0\u1EDDng d\u1EF1 ph\xF2ng tr\xEAn server: ${missingEnvLabels.join(", ")}.`
     );
@@ -3571,11 +3685,218 @@ function evaluateColdStartReadiness(activeModel) {
     mistralAdminOverrideActive: Boolean(cachedMistralKey?.rawKey),
     groqEnvConfigured: Boolean(getEnvFallbackGroqKey()),
     groqAdminOverrideActive: Boolean(cachedGroqKey?.rawKey),
+    bearEnvConfigured: Boolean(getEnvFallbackBearKey()),
+    bearAdminOverrideActive: Boolean(cachedBearKey?.rawKey),
     cloudflareEnvConfigured: Boolean(getEnvFallbackCloudflareCredentials()),
     cloudflareAdminOverrideActive: Boolean(
       cachedCloudflareCreds?.accountId && cachedCloudflareCreds?.apiToken
     )
   });
+}
+function restoreBearKey(doc) {
+  const rawKey = decryptSecretPayload(doc);
+  if (!rawKey) return;
+  cachedBearKey = {
+    rawKey,
+    maskedKey: doc.maskedIdentifier || maskApiKey(rawKey),
+    label: doc.label || "BearAPI Key",
+    updatedAt: doc.updatedAt || (/* @__PURE__ */ new Date()).toISOString(),
+    updatedBy: doc.updatedBy || "admin",
+    lastTestStatus: doc.lastTestStatus,
+    lastTestAt: doc.lastTestAt,
+    lastTestMessage: doc.lastTestMessage
+  };
+  setBearRuntimeApiKey(rawKey);
+}
+async function hydrateBearSecretFromFirestore(idToken) {
+  if (cachedBearKey || Date.now() - lastMissingCheckAt.bearapi < MISSING_KEY_CACHE_TTL_MS) return;
+  try {
+    const doc = await firestoreRestGet(FIRESTORE_BEAR_DOC, idToken);
+    if (doc?.ciphertext && doc.iv && doc.authTag) {
+      restoreBearKey(doc);
+      if (cachedBearKey) {
+        writeEncryptedSecretFiles(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE, doc);
+        lastMissingCheckAt.bearapi = 0;
+        return;
+      }
+    }
+  } catch {
+  }
+  lastMissingCheckAt.bearapi = Date.now();
+}
+function resolveActiveBearApiKey() {
+  return cachedBearKey?.rawKey || getEnvFallbackBearKey() || "";
+}
+async function getBearKeyStatus(idToken) {
+  if (idToken && !cachedBearKey) await hydrateBearSecretFromFirestore(idToken);
+  const envKey = getEnvFallbackBearKey();
+  if (cachedBearKey) {
+    const { rawKey: _rawKey, ...status } = cachedBearKey;
+    return {
+      ...status,
+      configured: true,
+      source: "admin",
+      hasEnvFallbackKey: Boolean(envKey),
+      lastTestStatus: cachedBearKey.lastTestStatus || "Untested"
+    };
+  }
+  return {
+    configured: Boolean(envKey),
+    source: envKey ? "server_env" : "none",
+    maskedKey: envKey ? maskApiKey(envKey) : "",
+    label: envKey ? "Bi\u1EBFn m\xF4i tr\u01B0\u1EDDng m\xE1y ch\u1EE7 (BEAR_API_KEY)" : "",
+    hasEnvFallbackKey: Boolean(envKey),
+    lastTestStatus: "Untested"
+  };
+}
+async function persistBearKey(idToken) {
+  if (!cachedBearKey || !isPersistentEncryptionSecretConfigured()) return;
+  const { rawKey, maskedKey, ...metadata } = cachedBearKey;
+  const doc = {
+    secretId: "bearapi",
+    ...encryptSecretPayload(rawKey),
+    maskedIdentifier: maskedKey,
+    ...metadata
+  };
+  writeEncryptedSecretFiles(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE, doc);
+  try {
+    await firestoreRestSet(FIRESTORE_BEAR_DOC, doc, idToken);
+  } catch {
+    if (process.env.VERCEL === "1") {
+      throw new Error("Kh\xF4ng th\u1EC3 l\u01B0u kh\xF3a BearAPI m\xE3 h\xF3a l\xEAn Cloud Firestore (adminSecrets/bearapi).");
+    }
+    console.warn("Could not persist encrypted BearAPI key to Firestore.");
+  }
+}
+async function setBearApiKey(params) {
+  const rawKey = params.rawKey.trim();
+  const check = validateApiKeyInput(rawKey);
+  if (!check.valid) return { ok: false, error: check.reason || "BearAPI key kh\xF4ng h\u1EE3p l\u1EC7." };
+  cachedBearKey = {
+    rawKey,
+    maskedKey: maskApiKey(rawKey),
+    label: (params.label?.trim() || "BearAPI Key").slice(0, 100),
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    updatedBy: (params.actorEmail || params.actorUid).slice(0, 128),
+    lastTestStatus: "Untested"
+  };
+  lastMissingCheckAt.bearapi = 0;
+  setBearRuntimeApiKey(rawKey);
+  try {
+    await persistBearKey(params.idToken);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 l\u01B0u BearAPI key." };
+  }
+  await recordAuditLog({
+    actorUid: params.actorUid,
+    actorEmail: params.actorEmail,
+    action: "BEAR_API_KEY_SAVED",
+    resourceType: "adminSecrets",
+    resourceId: "bearapi",
+    status: "success",
+    metadata: { maskedIdentifier: cachedBearKey.maskedKey }
+  }, params.idToken);
+  return { ok: true, status: await getBearKeyStatus() };
+}
+async function clearBearApiKey(params) {
+  await firestoreRestDelete(FIRESTORE_BEAR_DOC, params.idToken);
+  cachedBearKey = null;
+  setBearRuntimeApiKey("");
+  lastMissingCheckAt.bearapi = Date.now();
+  removeEncryptedSecretFiles(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE);
+  await recordAuditLog({
+    actorUid: params.actorUid,
+    actorEmail: params.actorEmail,
+    action: "BEAR_API_KEY_CLEARED",
+    resourceType: "adminSecrets",
+    resourceId: "bearapi",
+    status: "success",
+    metadata: {}
+  }, params.idToken);
+  return { ok: true, status: await getBearKeyStatus() };
+}
+async function testBearApiKey(params) {
+  await hydrateBearSecretFromFirestore(params.idToken);
+  const override = (params.rawKeyOverride ?? params.rawKey)?.trim();
+  const rawKey = override || resolveActiveBearApiKey();
+  const testedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const started = Date.now();
+  let status = "Temporary provider error";
+  let message = "Ch\u01B0a c\u1EA5u h\xECnh BearAPI Key.";
+  const check = rawKey ? validateApiKeyInput(rawKey) : null;
+  if (!rawKey || check && !check.valid) {
+    status = "Invalid key";
+    if (check && !check.valid) message = check.reason || "BearAPI key kh\xF4ng h\u1EE3p l\u1EC7.";
+  }
+  if (check?.valid) {
+    try {
+      const baseUrl = (process.env.BEAR_API_BASE_URL?.trim() || "https://api.bearapiai.com/v1").replace(/\/+$/, "");
+      if (new URL(baseUrl).protocol !== "https:") throw new Error("BEAR_API_BASE_URL must use HTTPS.");
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${rawKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: BEAR_PRIMARY_MODEL.replace(/^bear:/, ""),
+          messages: [{ role: "user", content: "Reply with OK." }],
+          max_tokens: 128,
+          reasoning_effort: "low",
+          stream: false
+        }),
+        signal: AbortSignal.timeout(2e4)
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (typeof data.choices?.[0]?.message?.content === "string" && data.choices[0].message.content.trim()) {
+          status = "Connected";
+          message = "K\u1EBFt n\u1ED1i BearAPI th\xE0nh c\xF4ng. Model v\xE0 m\u1EE9c suy lu\u1EADn \u0111\u01B0\u1EE3c ch\u1ECDn t\u1EF1 \u0111\u1ED9ng.";
+        } else {
+          message = "BearAPI tr\u1EA3 v\u1EC1 ph\u1EA3n h\u1ED3i chat kh\xF4ng h\u1EE3p l\u1EC7.";
+        }
+      } else {
+        status = response.status === 401 ? "Invalid key" : response.status === 403 ? "Permission denied" : response.status === 429 ? "Quota exceeded" : response.status === 404 ? "Model unavailable" : "Temporary provider error";
+        message = response.status === 401 || response.status === 403 ? "BearAPI key kh\xF4ng h\u1EE3p l\u1EC7 ho\u1EB7c kh\xF4ng c\xF3 quy\u1EC1n truy c\u1EADp." : response.status === 429 ? "BearAPI \u0111ang ch\u1EA1m h\u1EA1n m\u1EE9c (429)." : `BearAPI ph\u1EA3n h\u1ED3i HTTP ${response.status}.`;
+      }
+    } catch {
+      message = "Kh\xF4ng th\u1EC3 k\u1EBFt n\u1ED1i BearAPI ho\u1EB7c y\xEAu c\u1EA7u \u0111\xE3 h\u1EBFt th\u1EDDi gian ch\u1EDD.";
+    }
+  }
+  if (status === "Connected" && override) {
+    const saved = await setBearApiKey({ ...params, rawKey });
+    if (!saved.ok) {
+      status = "Temporary provider error";
+      message = saved.error;
+    }
+  }
+  if (cachedBearKey?.rawKey === rawKey) {
+    cachedBearKey.lastTestStatus = status;
+    cachedBearKey.lastTestAt = testedAt;
+    cachedBearKey.lastTestMessage = message;
+    try {
+      await persistBearKey(params.idToken);
+    } catch {
+      status = "Temporary provider error";
+      message = "\u0110\xE3 ki\u1EC3m tra BearAPI nh\u01B0ng kh\xF4ng th\u1EC3 l\u01B0u tr\u1EA1ng th\xE1i m\xE3 h\xF3a l\xEAn Firestore.";
+      cachedBearKey.lastTestStatus = status;
+      cachedBearKey.lastTestMessage = message;
+    }
+  }
+  await recordAuditLog({
+    actorUid: params.actorUid,
+    actorEmail: params.actorEmail,
+    action: "BEAR_API_KEY_TESTED",
+    resourceType: "adminSecrets",
+    resourceId: "bearapi",
+    status: status === "Connected" ? "success" : "failure",
+    metadata: { message }
+  }, params.idToken);
+  return {
+    ok: status === "Connected",
+    status,
+    message,
+    testedAt,
+    latencyMs: Date.now() - started,
+    keyStatus: await getBearKeyStatus()
+  };
 }
 
 // src/server/groqProvider.ts
@@ -4632,6 +4953,7 @@ function sanitizeStrongModelForTask(taskType, modelId) {
   return GEMINI_PRIMARY_MODEL;
 }
 function isProviderConfiguredForTask(provider) {
+  if (provider === "bearapi") return isBearConfigured();
   if (provider === "mistral") return isMistralConfigured();
   if (provider === "groq") return isGroqConfigured();
   return isCloudflareConfigured();
@@ -4688,6 +5010,7 @@ function defaultCloudflareRescueModelForTask(taskType) {
 function normalizeSupportedModelId(modelId) {
   const trimmed = String(modelId || "").trim();
   if (!trimmed) return UNIFIED_PRIMARY_MODEL;
+  if (isBearModelId(trimmed)) return normalizeBearModelId(trimmed);
   if (isGeminiModelId(trimmed)) return normalizeGeminiModelId(trimmed);
   if (isGroqModelId(trimmed)) return normalizeGroqModelId(trimmed);
   if (isCloudflareModelId(trimmed)) return trimmed;
@@ -4702,6 +5025,7 @@ var providerCooldowns = /* @__PURE__ */ new Map();
 var BILLING_COOLDOWN_MS = 10 * 60 * 1e3;
 var AUTH_COOLDOWN_MS = 5 * 60 * 1e3;
 function getProviderForModel(modelId) {
+  if (isBearModelId(modelId)) return "bearapi";
   if (isGeminiModelId(modelId)) return "gemini";
   if (isGroqModelId(modelId)) return "groq";
   if (isCloudflareModelId(modelId)) return "cloudflare";
@@ -4806,7 +5130,8 @@ function getProviderHealthSnapshot() {
     gemini: build("gemini", isGeminiConfigured()),
     mistral: build("mistral", isMistralConfigured()),
     groq: build("groq", isGroqConfigured()),
-    cloudflare: build("cloudflare", isCloudflareConfigured())
+    cloudflare: build("cloudflare", isCloudflareConfigured()),
+    bearapi: build("bearapi", isBearConfigured())
   };
 }
 function clearAiResponseCache() {
@@ -4867,6 +5192,7 @@ async function withExponentialBackoff(fn, maxRetries = 2) {
   }
 }
 function isProviderKeyConfigured(modelId) {
+  if (isBearModelId(modelId)) return isBearConfigured();
   if (isGeminiModelId(modelId)) return isGeminiConfigured();
   if (isGroqModelId(modelId)) return isGroqConfigured();
   if (isCloudflareModelId(modelId)) return isCloudflareConfigured();
@@ -4874,6 +5200,7 @@ function isProviderKeyConfigured(modelId) {
   return false;
 }
 function isModelProviderConfigured(modelId) {
+  if (isBearModelId(modelId)) return isBearConfigured();
   if (isGeminiModelId(modelId)) return isGeminiConfigured();
   if (isGroqModelId(modelId)) return isProviderConfiguredForTask("groq");
   if (isCloudflareModelId(modelId)) return isProviderConfiguredForTask("cloudflare");
@@ -4894,6 +5221,10 @@ function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excl
       const active = prov === "gemini" ? isGeminiConfigured() : isProviderConfiguredForTask(prov);
       if (!active) continue;
       if (requireHealthy && isProviderCoolingDown(prov)) continue;
+      if (prov === "bearapi") {
+        if (BEAR_PRIMARY_MODEL !== excludeModel) return BEAR_PRIMARY_MODEL;
+        continue;
+      }
       if (prov === "gemini") {
         const gm = defaultGeminiModelForTask(taskType);
         if (gm !== excludeModel) return gm;
@@ -4918,7 +5249,7 @@ function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excl
     }
     return null;
   };
-  const officialOrder = strictStrong ? ["gemini", "groq", "mistral"] : coreVerification ? ["gemini", "mistral", "groq", "cloudflare"] : ["groq", "gemini", "mistral", "cloudflare"];
+  const officialOrder = strictStrong ? ["gemini", "groq", "mistral", "bearapi"] : coreVerification ? ["gemini", "mistral", "groq", "bearapi", "cloudflare"] : ["groq", "gemini", "mistral", "bearapi", "cloudflare"];
   if (isModelProviderHealthy(normPreferred) && normPreferred !== excludeModel) {
     return normPreferred;
   }
@@ -5245,7 +5576,8 @@ async function executeRoutedAiTask(params) {
           configured: isProviderConfiguredForTask("cloudflare"),
           modelId: defaultCloudflareRescueModelForTask(taskType)
         };
-        const rescueHops = isStrictStrongGradingTask(taskType) ? [geminiHop, groqHop, mistralHop] : isVerificationCoreTask(taskType) ? [geminiHop, mistralHop, groqHop, cloudflareHop] : [groqHop, geminiHop, mistralHop, cloudflareHop];
+        const bearHop = { provider: "bearapi", configured: isBearConfigured(), modelId: BEAR_PRIMARY_MODEL };
+        const rescueHops = isStrictStrongGradingTask(taskType) ? [geminiHop, groqHop, mistralHop, bearHop] : isVerificationCoreTask(taskType) ? [geminiHop, mistralHop, groqHop, bearHop, cloudflareHop] : [groqHop, geminiHop, mistralHop, bearHop, cloudflareHop];
         for (const hop of rescueHops) {
           if (isBudgetExhausted()) break;
           if (!hop.configured || triedProviders.has(hop.provider) || isProviderCoolingDown(hop.provider)) {
@@ -5299,6 +5631,10 @@ async function testModelConnectivity(modelId) {
   const start = Date.now();
   const targetModel = normalizeSupportedModelId(modelId);
   try {
+    if (isBearModelId(targetModel)) {
+      const resp2 = await callBearChatCompletion({ modelId: targetModel, prompt: "Tr\u1EA3 l\u1EDDi duy nh\u1EA5t: OK", maxOutputTokens: 256, timeoutMs: 2e4 });
+      return { ok: Boolean(resp2.text.trim()), modelId: resp2.resolvedModel, latencyMs: Date.now() - start, message: "BearAPI \xB7 Gemini 4 Neon k\u1EBFt n\u1ED1i th\xE0nh c\xF4ng." };
+    }
     if (isGeminiModelId(targetModel)) {
       if (!isGeminiConfigured()) {
         return {
@@ -9173,6 +9509,21 @@ async function generateJsonWithProviderDetailed(params) {
   const parseOutput = (rawText) => params.strictJsonParser ? params.strictJsonParser(rawText) : safeParseModelJson(rawText, params.fallbackJson);
   const isStrictAccuracyStage = params.stage === "CHAM" || params.stage === "DO";
   const effectiveTemperature = isStrictAccuracyStage ? 0 : params.temperature ?? 0;
+  if (isBearModelId(params.modelId)) {
+    const resp2 = await callWithTimeout((signal) => callBearChatCompletion({
+      modelId: params.modelId,
+      prompt: params.prompt,
+      jsonMode: true,
+      jsonSchemaHint: params.groqSchemaHint,
+      maxOutputTokens: params.maxOutputTokens,
+      temperature: effectiveTemperature,
+      seed: params.seed,
+      reasoning_effort: bearEffortForTask(params.stage || params.taskType),
+      signal
+    }), params.timeoutMs);
+    accumulateRawTokens(params.tokensOut, resp2);
+    return { data: parseOutput(resp2.text), resolvedModel: resp2.resolvedModel, systemFingerprint: resp2.systemFingerprint };
+  }
   if (isGeminiModelId(params.modelId)) {
     const resp2 = await callWithTimeout(
       (signal) => callGeminiChatCompletion({
@@ -9273,6 +9624,17 @@ async function generateJsonWithProvider(params) {
   return res.data;
 }
 async function generatePlainTextWithProvider(params) {
+  if (isBearModelId(params.modelId)) {
+    const resp2 = await callWithTimeout((signal) => callBearChatCompletion({
+      modelId: params.modelId,
+      prompt: params.prompt,
+      maxOutputTokens: params.maxOutputTokens,
+      reasoning_effort: bearEffortForTask(params.stage || params.taskType),
+      signal
+    }), params.timeoutMs);
+    accumulateRawTokens(params.tokensOut, resp2);
+    return resp2.text.trim();
+  }
   if (isGeminiModelId(params.modelId)) {
     const resp2 = await callWithTimeout(
       (signal) => callGeminiChatCompletion({
@@ -9390,6 +9752,24 @@ var DocumentExtractionService = class {
     const jsonHint = '{"rawText":"...","ocrConfidence":0.95,"suggestedGrade":"10|11|12","suggestedSubject":"toan|vat_ly|hoa_hoc|sinh_hoc|ngu_van|lich_su|dia_ly|tieng_anh|tin_hoc|gdkt_pl|khac","suggestedChapters":["..."],"suggestedTitle":"...","diagramBoxes":[[ymin,xmin,ymax,xmax]]}';
     const runVisionWithFallback = async (params) => {
       const runners = {
+        bearapi: {
+          name: "BearAPI",
+          enabled: isBearConfigured(),
+          run: async () => {
+            const resp = await callWithTimeout((signal) => callBearChatCompletion({
+              modelId: BEAR_PRIMARY_MODEL,
+              prompt: params.prompt,
+              images: [{ mimeType: params.mimeType, base64: params.base64 }],
+              jsonMode: true,
+              jsonSchemaHint: jsonHint,
+              maxOutputTokens: 3500,
+              taskType: "QUET",
+              signal
+            }), OCR_FAST_TIMEOUT_MS);
+            accumulateRawTokens(tokensOut, resp);
+            return parseOcrResponsePayload(resp.text);
+          }
+        },
         gemini: {
           name: "Gemini",
           enabled: isGeminiConfigured(),
@@ -9552,6 +9932,10 @@ var DocumentExtractionService = class {
                 '- Nh\u1EADn di\u1EC7n lu\xF4n l\u1EDBp ("10"|"11"|"12"), m\xF4n h\u1ECDc THPT, t\xEAn ch\u01B0\u01A1ng v\xE0 ti\xEAu \u0111\u1EC1 b\xE0i ghi.'
               ].join("\n");
               const order = opts?.forceMistralOcr ? ["mistral"] : isGeminiModelId(modelId) ? ["gemini", "mistral", "groq", "cloudflare"] : isMistralModelId(modelId) ? ["mistral", "gemini", "groq", "cloudflare"] : isGroqModelId(modelId) ? ["groq", "gemini", "mistral", "cloudflare"] : isCloudflareModelId(modelId) ? ["cloudflare", "gemini", "mistral", "groq"] : ["gemini", "mistral", "groq", "cloudflare"];
+              if (!opts?.forceMistralOcr) {
+                if (isBearModelId(modelId)) order.unshift("bearapi");
+                else order.push("bearapi");
+              }
               return runVisionWithFallback({
                 base64,
                 mimeType: file.mimeType,
@@ -9928,7 +10312,8 @@ ${readOnlyContext}
       gemini: isGeminiConfigured(),
       mistral: isMistralConfigured(),
       cloudflare: isCloudflareConfigured(),
-      groq: isGroqConfigured()
+      groq: isGroqConfigured(),
+      bearapi: isBearConfigured()
     };
     const sanitizeModelId = (raw) => {
       const trimmed = (raw || "").trim();
@@ -9981,9 +10366,10 @@ ${readOnlyContext}
       gemini: rawConfiguredProviders.gemini && !isProviderCoolingDown("gemini"),
       mistral: rawConfiguredProviders.mistral && !isProviderCoolingDown("mistral"),
       cloudflare: false,
-      groq: rawConfiguredProviders.groq && !isProviderCoolingDown("groq")
+      groq: rawConfiguredProviders.groq && !isProviderCoolingDown("groq"),
+      bearapi: rawConfiguredProviders.bearapi && !isProviderCoolingDown("bearapi")
     };
-    const configuredProviders = healthyConfiguredProviders.gemini || healthyConfiguredProviders.mistral || healthyConfiguredProviders.groq ? healthyConfiguredProviders : { ...rawConfiguredProviders, cloudflare: false };
+    const configuredProviders = healthyConfiguredProviders.gemini || healthyConfiguredProviders.mistral || healthyConfiguredProviders.groq || healthyConfiguredProviders.bearapi ? healthyConfiguredProviders : { ...rawConfiguredProviders, cloudflare: false };
     const runGradeSlot = async (slotParams) => {
       const slotDeadlineMs = typeof slotParams.overallTimeoutMs === "number" && slotParams.overallTimeoutMs > 0 ? Date.now() + slotParams.overallTimeoutMs : null;
       return runTaskWithRouter({
@@ -10823,6 +11209,7 @@ var QuizGenerationService = class {
           } : void 0,
           runWithModel: async (modelId) => generateJsonWithProvider({
             modelId,
+            taskType: "quiz_generation",
             prompt,
             thinkingTier: "minimal",
             maxOutputTokens: quizMaxTokens,
@@ -10977,6 +11364,7 @@ ${relevant}` : ""
       },
       runWithModel: async (modelId) => generateJsonWithProvider({
         modelId,
+        taskType: "quiz_blueprint",
         prompt,
         thinkingTier: "low",
         maxOutputTokens: 1536,
@@ -11088,6 +11476,7 @@ ${contextChunks}` : ""
       allowGroqRescue: true,
       runWithModel: async (modelId) => generateJsonWithProvider({
         modelId,
+        taskType: "quiz_generation",
         prompt,
         thinkingTier: "low",
         maxOutputTokens: 4096,
@@ -11294,6 +11683,20 @@ ${extractedTextContent.slice(0, 48e3)}` : ""
           );
           accumulateRawTokens(tokensOut, resp2);
           return safeParseModelJson(resp2.text || "", '{"questions":[]}');
+        }
+        if (isBearModelId(modelId)) {
+          const resp2 = await callWithTimeout((signal) => callBearChatCompletion({
+            modelId,
+            prompt: promptText,
+            images: imageParts,
+            jsonMode: true,
+            jsonSchemaHint: sampleSchemaHint,
+            maxOutputTokens: 6144,
+            taskType: "curriculum_extraction",
+            signal
+          }));
+          accumulateRawTokens(tokensOut, resp2);
+          return safeParseModelJson(resp2.text, '{"questions":[]}');
         }
         if (isGroqModelId(modelId)) {
           const resp2 = await callWithTimeout(
@@ -12060,6 +12463,7 @@ function mapGeminiErrorResponse(err, includeDebug = false) {
     gemini: isGeminiConfigured(),
     mistral: isMistralConfigured(),
     groq: isGroqConfigured(),
+    bearapi: isBearConfigured(),
     cloudflare: isCloudflareConfigured()
   };
   const providerHealth = getProviderHealthSnapshot();
@@ -12114,6 +12518,14 @@ function mapGeminiErrorResponse(err, includeDebug = false) {
       ...debugExtras
     };
   }
+  if (msg.includes("BEAR_API_KEY_UNCONFIGURED") || msg.includes("BEAR_API_KEY ch\u01B0a \u0111\u01B0\u1EE3c c\u1EA5u h\xECnh")) {
+    return {
+      status: 503,
+      code: "BEAR_KEY_MISSING",
+      error: includeDebug ? "Ch\u01B0a c\xF3 BearAPI Key. H\xE3y \u0111\u1EB7t BEAR_API_KEY tr\xEAn m\xE1y ch\u1EE7 ho\u1EB7c th\xEAm kh\xF3a trong Qu\u1EA3n tr\u1ECB h\u1EC7 th\u1ED1ng \u2192 API Key & B\u1EA3o m\u1EADt." : "H\u1EC7 th\u1ED1ng AI v\u1EEBa kh\u1EDFi \u0111\u1ED9ng l\u1EA1i v\xE0 \u0111ang ch\u1EDD c\u1EA5u h\xECnh kh\xF3a k\u1EBFt n\u1ED1i. Vui l\xF2ng th\u1EED l\u1EA1i sau \xEDt ph\xFAt ho\u1EB7c b\xE1o cho qu\u1EA3n tr\u1ECB vi\xEAn.",
+      ...debugExtras
+    };
+  }
   if (msg.includes("CLOUDFLARE_CREDENTIALS_UNCONFIGURED") || msg.includes("Ch\u01B0a c\u1EA5u h\xECnh Cloudflare")) {
     return {
       status: 503,
@@ -12123,7 +12535,7 @@ function mapGeminiErrorResponse(err, includeDebug = false) {
     };
   }
   if (msg.includes("MISTRAL_BILLING_REQUIRED") || msg.includes("HTTP 402") || msg.includes(" 402 ") || lowerMsg.includes("need a subscription") || lowerMsg.includes("payment required")) {
-    const hasBackup = configuredProviders.groq || configuredProviders.cloudflare;
+    const hasBackup = configuredProviders.groq || configuredProviders.cloudflare || configuredProviders.bearapi;
     return {
       status: 402,
       code: "MISTRAL_BILLING_REQUIRED",
@@ -12144,6 +12556,7 @@ function mapGeminiErrorResponse(err, includeDebug = false) {
       configuredProviders.gemini ? "Google Gemini" : "",
       configuredProviders.mistral ? "Mistral AI" : "",
       configuredProviders.groq ? "Groq" : "",
+      configuredProviders.bearapi ? "BearAPI" : "",
       configuredProviders.cloudflare ? "Cloudflare" : ""
     ].filter(Boolean).join(", ") || "Ch\u01B0a c\xF3 kh\xF3a n\xE0o";
     const hasSecondaryAuthErr = msg.includes("PERMISSION_DENIED") || msg.includes("API_KEY_INVALID") || msg.includes("401") || msg.includes("403");
@@ -12960,6 +13373,14 @@ function createApiApp() {
             hasEnvFallbackKey: false,
             lastTestStatus: "Untested"
           },
+          bearapi: {
+            configured: false,
+            source: "none",
+            maskedKey: "",
+            label: "",
+            hasEnvFallbackKey: false,
+            lastTestStatus: "Untested"
+          },
           cloudflare: {
             configured: false,
             source: "none",
@@ -12986,6 +13407,7 @@ function createApiApp() {
         geminiConfigured: isGeminiConfigured(),
         mistralConfigured: isMistralConfigured(),
         groqConfigured: isGroqConfigured(),
+        bearConfigured: isBearConfigured(),
         cloudflareConfigured: isCloudflareConfigured(),
         executionLogs: getRecentExecutionLogs(),
         modelCatalog: MODEL_CATALOG
@@ -13133,6 +13555,7 @@ function createApiApp() {
           gemini: isGeminiConfigured(),
           mistral: isMistralConfigured(),
           groq: isGroqConfigured(),
+          bearapi: isBearConfigured(),
           cloudflare: isCloudflareConfigured()
         },
         singleKeyStatus: mistralStatus,
@@ -13151,6 +13574,17 @@ function createApiApp() {
     try {
       const config = await loadAuthoritativeAiConfig(user.idToken);
       const checks = [];
+      const bearCheck = await testBearApiKey({ actorUid: user.uid, actorEmail: user.email, idToken: user.idToken });
+      checks.push({
+        provider: "bearapi",
+        mode: "text",
+        configured: isBearConfigured(),
+        ok: bearCheck.ok,
+        requestedModel: BEAR_PRIMARY_MODEL,
+        resolvedModel: BEAR_PRIMARY_MODEL,
+        latencyMs: bearCheck.latencyMs,
+        detail: bearCheck.message
+      });
       if (isMistralConfigured()) {
         const targetMistral = config.activeModel.startsWith("mistral:") ? config.activeModel : MISTRAL_PRIMARY_MODEL;
         const mStart = Date.now();
@@ -13533,6 +13967,7 @@ function createApiApp() {
         coldStartReadiness: evaluateColdStartReadiness(cfg.activeModel),
         mistralConfigured: isMistralConfigured(),
         groqConfigured: isGroqConfigured(),
+        bearConfigured: isBearConfigured(),
         cloudflareConfigured: isCloudflareConfigured()
       });
     } catch (err) {
@@ -13690,6 +14125,76 @@ function createApiApp() {
       res.status(500).json({
         error: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 g\u1EE1 Groq API Key."
       });
+    }
+  });
+  app.post("/api/admin/provider-keys/bearapi", requireSuperAdmin, async (req, res) => {
+    const user = req.authUser;
+    try {
+      const { apiKey, label } = req.body || {};
+      if (typeof apiKey !== "string" || !apiKey.trim() || label !== void 0 && typeof label !== "string") {
+        res.status(400).json({ error: "Vui l\xF2ng nh\u1EADp BearAPI Key h\u1EE3p l\u1EC7." });
+        return;
+      }
+      const result = await setBearApiKey({
+        rawKey: apiKey,
+        label,
+        actorUid: user.uid,
+        actorEmail: user.email,
+        idToken: user.idToken
+      });
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      clearProviderCooldown("bearapi");
+      res.json({
+        bearStatus: result.status,
+        bearConfigured: isBearConfigured(),
+        providerKeys: await getProviderKeysStatus(user.idToken)
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 l\u01B0u BearAPI Key." });
+    }
+  });
+  app.post("/api/admin/provider-keys/bearapi/test", requireSuperAdmin, async (req, res) => {
+    const user = req.authUser;
+    try {
+      const { apiKey } = req.body || {};
+      if (apiKey !== void 0 && typeof apiKey !== "string") {
+        res.status(400).json({ error: "BearAPI Key ph\u1EA3i l\xE0 chu\u1ED7i k\xFD t\u1EF1." });
+        return;
+      }
+      const result = await testBearApiKey({
+        rawKey: apiKey,
+        actorUid: user.uid,
+        actorEmail: user.email,
+        idToken: user.idToken
+      });
+      if (result.ok) clearProviderCooldown("bearapi");
+      res.json({
+        ...result,
+        bearConfigured: isBearConfigured(),
+        providerKeys: await getProviderKeysStatus(user.idToken)
+      });
+    } catch (err) {
+      res.status(500).json({
+        status: "Temporary provider error",
+        message: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 ki\u1EC3m tra BearAPI Key."
+      });
+    }
+  });
+  app.delete("/api/admin/provider-keys/bearapi", requireSuperAdmin, async (req, res) => {
+    const user = req.authUser;
+    try {
+      const result = await clearBearApiKey({ actorUid: user.uid, actorEmail: user.email, idToken: user.idToken });
+      clearProviderCooldown("bearapi");
+      res.json({
+        bearStatus: result.status,
+        bearConfigured: isBearConfigured(),
+        providerKeys: await getProviderKeysStatus(user.idToken)
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 g\u1EE1 BearAPI Key." });
     }
   });
   app.post("/api/admin/provider-keys/cloudflare", requireSuperAdmin, async (req, res) => {

@@ -329,6 +329,10 @@ export const AdminControlCenter: React.FC = () => {
     availableModels?: string[];
   } | null>(null);
 
+  const [bearRawKey, setBearRawKey] = useState('');
+  const [bearKeyAction, setBearKeyAction] = useState<'save' | 'test' | 'delete' | null>(null);
+  const [bearTestResult, setBearTestResult] = useState<{ status: string; message: string } | null>(null);
+
   // Cloudflare Workers AI credentials state (Admin in-web)
   const [cfKeyLabel, setCfKeyLabel] = useState('Cloudflare Workers AI Free');
   const [cfAccountIdInput, setCfAccountIdInput] = useState('');
@@ -830,6 +834,37 @@ export const AdminControlCenter: React.FC = () => {
       await loadAllAdminData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi xóa Mistral API key.');
+    }
+  };
+
+  const handleBearKeyAction = async (action: 'save' | 'test' | 'delete', useInput = false) => {
+    if (action === 'delete' && !window.confirm('Gỡ BearAPI Key quản trị? Hệ thống sẽ dùng BEAR_API_KEY nếu có.')) return;
+    setBearKeyAction(action);
+    setError('');
+    setNotice('');
+    try {
+      const res = await authorizedFetch(`/api/admin/provider-keys/bearapi${action === 'test' ? '/test' : ''}`, {
+        method: action === 'delete' ? 'DELETE' : 'POST',
+        ...(action === 'delete' ? {} : {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apiKey: action === 'save' || useInput ? bearRawKey : undefined }),
+        }),
+      });
+      const data = await parseApiResponse<any>(res, 'Không thể cập nhật BearAPI Key.');
+      if (data.providerKeys) setProviderKeys(data.providerKeys);
+      if (action === 'test') {
+        setBearTestResult(data);
+        if (data.ok && useInput) setBearRawKey('');
+      } else {
+        setBearTestResult(null);
+        setBearRawKey('');
+        setNotice(action === 'save' ? 'Đã lưu và kích hoạt BearAPI Key.' : 'Đã gỡ BearAPI Key Admin; dùng BEAR_API_KEY nếu có.');
+      }
+      await loadAllAdminData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể cập nhật BearAPI Key.');
+    } finally {
+      setBearKeyAction(null);
     }
   };
 
@@ -3043,6 +3078,7 @@ export const AdminControlCenter: React.FC = () => {
                         {[
                           coldStartReadiness.providers.mistral,
                           coldStartReadiness.providers.groq,
+                          ...(coldStartReadiness.providers.bearapi ? [coldStartReadiness.providers.bearapi] : []),
                           coldStartReadiness.providers.cloudflare,
                         ].filter(Boolean).map((item) => {
                           const isActiveProvider = coldStartReadiness.activeProvider === item.provider;
@@ -3265,6 +3301,57 @@ export const AdminControlCenter: React.FC = () => {
                     >
                       Thử nghiệm key đang nhập
                     </button>
+                  </div>
+                </form>
+              </GlassSurface>
+
+              {/* BEARAPI KEY (IN-WEB SUPER ADMIN) */}
+              <GlassSurface className="rounded-3xl p-6 space-y-4">
+                <div>
+                  <h2 className="font-display text-base font-bold text-[#16243E] dark:text-[#E6EFFC]">BearAPI Key</h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                    Chỉ cần API key; model và mức suy luận được chọn tự động. Khóa Admin được mã hóa AES-256-GCM tại <code className="font-mono">adminSecrets/bearapi</code> khi có <code className="font-mono">KEY_ENCRYPTION_SECRET</code>; nếu chưa có, khóa chỉ lưu trong RAM.
+                    Đặt <code className="font-mono">BEAR_API_KEY</code> trên máy chủ để dự phòng khi khởi động lại.
+                  </p>
+                </div>
+                <div className="glass-panel-subtle rounded-2xl p-4 text-xs grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div><p className="text-slate-500 dark:text-slate-400">Trạng thái / nguồn</p>
+                    <p className="font-semibold mt-0.5">{providerKeys?.bearapi?.configured
+                      ? providerKeys.bearapi.source === 'admin' ? 'Đang dùng Key Admin' : 'Đang dùng BEAR_API_KEY'
+                      : 'Chưa cấu hình'}</p></div>
+                  <div><p className="text-slate-500 dark:text-slate-400">Mã nhận diện (đã che)</p>
+                    <p className="font-mono font-semibold mt-0.5">{providerKeys?.bearapi?.maskedKey || '—'}</p></div>
+                  <div><p className="text-slate-500 dark:text-slate-400">Kiểm tra gần nhất</p>
+                    <p className="font-semibold mt-0.5">{providerKeys?.bearapi?.lastTestStatus || 'Untested'}</p></div>
+                </div>
+                {(bearTestResult || providerKeys?.bearapi?.lastTestMessage) && (
+                  <p role="status" className="glass-panel-subtle rounded-xl p-3 text-xs">
+                    {bearTestResult ? `${bearTestResult.status}: ${bearTestResult.message}` : providerKeys?.bearapi?.lastTestMessage}
+                  </p>
+                )}
+                <form onSubmit={(e) => { e.preventDefault(); void handleBearKeyAction('save'); }} className="space-y-3">
+                  <label htmlFor="bear-api-key" className="block text-xs font-medium text-slate-700 dark:text-slate-300">BearAPI Key mới</label>
+                  <input id="bear-api-key" type="password" autoComplete="new-password" required
+                    value={bearRawKey} onChange={(e) => setBearRawKey(e.target.value)}
+                    placeholder="Dán BearAPI key" className={`${INPUT_CLASS} font-mono`} disabled={bearKeyAction !== null} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <WaterRippleButton type="submit" size="sm" disabled={bearKeyAction !== null || !bearRawKey.trim()}>
+                      {bearKeyAction === 'save' ? 'Đang lưu...' : 'Lưu & áp dụng ngay'}
+                    </WaterRippleButton>
+                    <WaterRippleButton type="button" size="sm" variant="secondary"
+                      disabled={bearKeyAction !== null || !bearRawKey.trim()} onClick={() => void handleBearKeyAction('test', true)}>
+                      Thử key đang nhập
+                    </WaterRippleButton>
+                    <WaterRippleButton type="button" size="sm" variant="secondary"
+                      disabled={bearKeyAction !== null || !providerKeys?.bearapi?.configured} onClick={() => void handleBearKeyAction('test')}>
+                      {bearKeyAction === 'test' ? 'Đang kiểm tra...' : 'Test key đang dùng'}
+                    </WaterRippleButton>
+                    {providerKeys?.bearapi?.source === 'admin' && (
+                      <button type="button" disabled={bearKeyAction !== null} onClick={() => void handleBearKeyAction('delete')}
+                        className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold disabled:opacity-45 cursor-pointer">
+                        {bearKeyAction === 'delete' ? 'Đang gỡ...' : 'Gỡ Key Admin'}
+                      </button>
+                    )}
                   </div>
                 </form>
               </GlassSurface>

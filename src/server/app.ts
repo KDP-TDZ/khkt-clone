@@ -33,6 +33,7 @@ import { validateAdminRateLimitPatch } from '../core/rateLimitConfig.js';
 import {
   clearCloudflareCredentials,
   clearGroqApiKey,
+  clearBearApiKey,
   clearMistralApiKey,
   evaluateColdStartReadiness,
   getMistralKeyStatus,
@@ -40,9 +41,11 @@ import {
   hydrateSingleKeyForSuperAdmin,
   setCloudflareCredentials,
   setGroqApiKey,
+  setBearApiKey,
   setMistralApiKey,
   testCloudflareCredentials,
   testGroqApiKey,
+  testBearApiKey,
   testMistralApiKey,
 } from './singleKeyService.js';
 import {
@@ -87,6 +90,7 @@ import {
 } from './groqProvider.js';
 import { callCloudflareChatCompletion, isCloudflareConfigured } from './cloudflareProvider.js';
 import { isGeminiConfigured } from './geminiProvider.js';
+import { BEAR_PRIMARY_MODEL, isBearConfigured } from './bearProvider.js';
 import { UNIFIED_PRIMARY_MODEL } from './modelDefaults.js';
 import { clampAdaptiveThresholdChars } from '../core/adaptiveApiPlan.js';
 import { computeLeaderboardUpdate, gradeExamSubmission } from '../core/examScoring.js';
@@ -243,8 +247,8 @@ function mapGeminiErrorResponse(
   technicalDetail?: string;
   debug?: {
     activeModel: string;
-    configuredProviders: { gemini: boolean; mistral: boolean; groq: boolean; cloudflare: boolean };
-    providerHealth: Record<'gemini' | 'mistral' | 'groq' | 'cloudflare', ProviderHealthSnapshotItem>;
+    configuredProviders: { gemini: boolean; mistral: boolean; groq: boolean; cloudflare: boolean; bearapi: boolean };
+    providerHealth: Record<'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi', ProviderHealthSnapshotItem>;
     attemptTrace?: RoutedAttemptTrace[];
     recentExecutions: ReturnType<typeof getRecentExecutionLogs>;
     timestamp: string;
@@ -261,6 +265,7 @@ function mapGeminiErrorResponse(
     gemini: isGeminiConfigured(),
     mistral: isMistralConfigured(),
     groq: isGroqConfigured(),
+    bearapi: isBearConfigured(),
     cloudflare: isCloudflareConfigured(),
   };
   const providerHealth = getProviderHealthSnapshot();
@@ -324,6 +329,16 @@ function mapGeminiErrorResponse(
       ...debugExtras,
     };
   }
+  if (msg.includes('BEAR_API_KEY_UNCONFIGURED') || msg.includes('BEAR_API_KEY chưa được cấu hình')) {
+    return {
+      status: 503,
+      code: 'BEAR_KEY_MISSING',
+      error: includeDebug
+        ? 'Chưa có BearAPI Key. Hãy đặt BEAR_API_KEY trên máy chủ hoặc thêm khóa trong Quản trị hệ thống → API Key & Bảo mật.'
+        : 'Hệ thống AI vừa khởi động lại và đang chờ cấu hình khóa kết nối. Vui lòng thử lại sau ít phút hoặc báo cho quản trị viên.',
+      ...debugExtras,
+    };
+  }
   if (
     msg.includes('CLOUDFLARE_CREDENTIALS_UNCONFIGURED') ||
     msg.includes('Chưa cấu hình Cloudflare')
@@ -344,7 +359,7 @@ function mapGeminiErrorResponse(
     lowerMsg.includes('need a subscription') ||
     lowerMsg.includes('payment required')
   ) {
-    const hasBackup = configuredProviders.groq || configuredProviders.cloudflare;
+    const hasBackup = configuredProviders.groq || configuredProviders.cloudflare || configuredProviders.bearapi;
     return {
       status: 402,
       code: 'MISTRAL_BILLING_REQUIRED',
@@ -372,6 +387,7 @@ function mapGeminiErrorResponse(
         configuredProviders.gemini ? 'Google Gemini' : '',
         configuredProviders.mistral ? 'Mistral AI' : '',
         configuredProviders.groq ? 'Groq' : '',
+        configuredProviders.bearapi ? 'BearAPI' : '',
         configuredProviders.cloudflare ? 'Cloudflare' : '',
       ]
         .filter(Boolean)
@@ -1362,6 +1378,14 @@ export function createApiApp(): express.Express {
             hasEnvFallbackKey: false,
             lastTestStatus: 'Untested' as const,
           },
+          bearapi: {
+            configured: false,
+            source: 'none' as const,
+            maskedKey: '',
+            label: '',
+            hasEnvFallbackKey: false,
+            lastTestStatus: 'Untested' as const,
+          },
           cloudflare: {
             configured: false,
             source: 'none' as const,
@@ -1388,6 +1412,7 @@ export function createApiApp(): express.Express {
         geminiConfigured: isGeminiConfigured(),
         mistralConfigured: isMistralConfigured(),
         groqConfigured: isGroqConfigured(),
+        bearConfigured: isBearConfigured(),
         cloudflareConfigured: isCloudflareConfigured(),
         executionLogs: getRecentExecutionLogs(),
         modelCatalog: MODEL_CATALOG,
@@ -1548,6 +1573,7 @@ export function createApiApp(): express.Express {
           gemini: isGeminiConfigured(),
           mistral: isMistralConfigured(),
           groq: isGroqConfigured(),
+          bearapi: isBearConfigured(),
           cloudflare: isCloudflareConfigured(),
         },
         singleKeyStatus: mistralStatus,
@@ -1567,7 +1593,7 @@ export function createApiApp(): express.Express {
     try {
       const config = await loadAuthoritativeAiConfig(user.idToken);
       const checks: Array<{
-        provider: 'gemini' | 'mistral' | 'groq' | 'cloudflare';
+        provider: 'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi';
         mode: 'text' | 'json_schema';
         configured: boolean;
         ok: boolean;
@@ -1578,6 +1604,12 @@ export function createApiApp(): express.Express {
         availableModels?: string[];
       }> = [];
 
+      const bearCheck = await testBearApiKey({ actorUid: user.uid, actorEmail: user.email, idToken: user.idToken });
+      checks.push({
+        provider: 'bearapi', mode: 'text', configured: isBearConfigured(),
+        ok: bearCheck.ok, requestedModel: BEAR_PRIMARY_MODEL, resolvedModel: BEAR_PRIMARY_MODEL,
+        latencyMs: bearCheck.latencyMs, detail: bearCheck.message,
+      });
       // 1. Probe Mistral AI (JSON mode)
       if (isMistralConfigured()) {
         const targetMistral = config.activeModel.startsWith('mistral:')
@@ -1982,7 +2014,7 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // --- Super Admin 3-Provider Keys (Mistral AI, Groq Cloud & Cloudflare Workers AI) ---
+  // --- Super Admin provider key management ---
   app.get('/api/admin/provider-keys', requireSuperAdmin, async (req, res) => {
     const user = req.authUser!;
     try {
@@ -1993,6 +2025,7 @@ export function createApiApp(): express.Express {
         coldStartReadiness: evaluateColdStartReadiness(cfg.activeModel),
         mistralConfigured: isMistralConfigured(),
         groqConfigured: isGroqConfigured(),
+        bearConfigured: isBearConfigured(),
         cloudflareConfigured: isCloudflareConfigured(),
       });
     } catch (err) {
@@ -2156,6 +2189,61 @@ export function createApiApp(): express.Express {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Không thể gỡ Groq API Key.',
       });
+    }
+  });
+
+  app.post('/api/admin/provider-keys/bearapi', requireSuperAdmin, async (req, res) => {
+    const user = req.authUser!;
+    try {
+      const { apiKey, label } = req.body || {};
+      if (typeof apiKey !== 'string' || !apiKey.trim() || (label !== undefined && typeof label !== 'string')) {
+        res.status(400).json({ error: 'Vui lòng nhập BearAPI Key hợp lệ.' });
+        return;
+      }
+      const result = await setBearApiKey({
+        rawKey: apiKey, label, actorUid: user.uid, actorEmail: user.email, idToken: user.idToken,
+      });
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      clearProviderCooldown('bearapi');
+      res.json({ bearStatus: result.status, bearConfigured: isBearConfigured(),
+        providerKeys: await getProviderKeysStatus(user.idToken) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể lưu BearAPI Key.' });
+    }
+  });
+
+  app.post('/api/admin/provider-keys/bearapi/test', requireSuperAdmin, async (req, res) => {
+    const user = req.authUser!;
+    try {
+      const { apiKey } = req.body || {};
+      if (apiKey !== undefined && typeof apiKey !== 'string') {
+        res.status(400).json({ error: 'BearAPI Key phải là chuỗi ký tự.' });
+        return;
+      }
+      const result = await testBearApiKey({
+        rawKey: apiKey, actorUid: user.uid, actorEmail: user.email, idToken: user.idToken,
+      });
+      if (result.ok) clearProviderCooldown('bearapi');
+      res.json({ ...result, bearConfigured: isBearConfigured(),
+        providerKeys: await getProviderKeysStatus(user.idToken) });
+    } catch (err) {
+      res.status(500).json({ status: 'Temporary provider error',
+        message: err instanceof Error ? err.message : 'Không thể kiểm tra BearAPI Key.' });
+    }
+  });
+
+  app.delete('/api/admin/provider-keys/bearapi', requireSuperAdmin, async (req, res) => {
+    const user = req.authUser!;
+    try {
+      const result = await clearBearApiKey({ actorUid: user.uid, actorEmail: user.email, idToken: user.idToken });
+      clearProviderCooldown('bearapi');
+      res.json({ bearStatus: result.status, bearConfigured: isBearConfigured(),
+        providerKeys: await getProviderKeysStatus(user.idToken) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể gỡ BearAPI Key.' });
     }
   });
 

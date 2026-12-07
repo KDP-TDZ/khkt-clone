@@ -73,6 +73,7 @@ export interface AdaptiveTextPageLike {
 
 export interface ConfiguredProvidersMap {
   gemini?: boolean;
+  bearapi?: boolean;
   mistral: boolean;
   groq: boolean;
   cloudflare: boolean;
@@ -693,13 +694,14 @@ export function selectSecondGraderModel(params: {
 }): { primaryModel: string; fallbackModel: string; primaryProvider: AiProviderId } {
   const { slot1Provider, configuredProviders } = params;
   const modelForGraderProvider = (p: AiProviderId): string => {
+    if (p === 'bearapi') return 'bear:gemini-4-neon';
     if (p === 'gemini') return GEMINI_STRONG_VERIFY_MODEL;
     if (p === 'cloudflare') return CF_GRADE_MODEL;
     if (p === 'groq') return GROQ_GRADE_FALLBACK_MODEL;
     return MISTRAL_GRADE_MODEL;
   };
 
-  const preferredOrder: AiProviderId[] = ['groq', 'cloudflare', 'mistral'];
+  const preferredOrder: AiProviderId[] = ['groq', 'cloudflare', 'mistral', 'gemini', 'bearapi'];
   const crossConfigured = preferredOrder.filter(
     (p) => p !== slot1Provider && configuredProviders[p]
   );
@@ -734,6 +736,7 @@ export function selectSecondGraderModel(params: {
  */
 export function detectProviderIdFromModel(modelId: string): AiProviderId {
   const clean = String(modelId || '').trim().toLowerCase();
+  if (/^(bear|bearapi):/.test(clean)) return 'bearapi';
   if (clean.startsWith('gemini:') || clean.startsWith('gemini-')) {
     return 'gemini';
   }
@@ -767,9 +770,10 @@ export function selectCrossProviderVerifierModel(params: {
 
   // Strong-only verifier pool: Groq (gpt-oss-120b) -> Mistral (mistral-large-latest) -> Gemini (strong)
   // Cloudflare and lightweight models (gpt-oss-20b, mistral-small, ministral-8b, flash-lite) are strictly excluded.
-  const preferredOrder: AiProviderId[] = ['groq', 'mistral', 'gemini'];
+  const preferredOrder: AiProviderId[] = ['groq', 'mistral', 'gemini', 'bearapi'];
 
   const isStrongConfigured = (p: AiProviderId): boolean => {
+    if (p === 'bearapi') return Boolean(configuredProviders.bearapi);
     if (p === 'gemini') return Boolean(configuredProviders.gemini);
     if (p === 'groq') return Boolean(configuredProviders.groq);
     if (p === 'mistral') return Boolean(configuredProviders.mistral);
@@ -779,6 +783,7 @@ export function selectCrossProviderVerifierModel(params: {
   const configuredList = preferredOrder.filter((p) => isStrongConfigured(p));
 
   const modelForProvider = (p: AiProviderId): string => {
+    if (p === 'bearapi') return 'bear:gemini-4-neon';
     if (p === 'groq') return GROQ_VERIFY_SLOT1_MODEL; // groq:openai/gpt-oss-120b
     if (p === 'mistral') return MISTRAL_VERIFY_MODEL; // mistral:mistral-large-latest
     return GEMINI_STRONG_VERIFY_MODEL; // gemini:gemini-4-hydrogen

@@ -1,3 +1,4 @@
+import { BEAR_PRIMARY_MODEL, bearEffortForTask, callBearChatCompletion, isBearConfigured, isBearModelId } from './bearProvider.js';
 import crypto from 'node:crypto';
 import {
   CF_GRADE_MODEL,
@@ -652,6 +653,7 @@ interface ProviderJsonResult<T> {
 
 async function generateJsonWithProviderDetailed<T>(params: {
   modelId: string;
+  taskType?: AiTaskType;
   prompt: string;
   thinkingTier: 'minimal' | 'low' | 'medium';
   maxOutputTokens: number;
@@ -673,6 +675,17 @@ async function generateJsonWithProviderDetailed<T>(params: {
 
   const isStrictAccuracyStage = params.stage === 'CHAM' || params.stage === 'DO';
   const effectiveTemperature = isStrictAccuracyStage ? 0 : (params.temperature ?? 0);
+  if (isBearModelId(params.modelId)) {
+    const resp = await callWithTimeout((signal) => callBearChatCompletion({
+      modelId: params.modelId, prompt: params.prompt, jsonMode: true,
+      jsonSchemaHint: params.groqSchemaHint, maxOutputTokens: params.maxOutputTokens,
+      temperature: effectiveTemperature, seed: params.seed,
+      reasoning_effort: bearEffortForTask(params.stage || params.taskType),
+      signal,
+    }), params.timeoutMs);
+    accumulateRawTokens(params.tokensOut, resp);
+    return { data: parseOutput(resp.text), resolvedModel: resp.resolvedModel, systemFingerprint: resp.systemFingerprint };
+  }
 
   if (isGeminiModelId(params.modelId)) {
     const resp = await callWithTimeout(
@@ -789,6 +802,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
 
 async function generateJsonWithProvider<T>(params: {
   modelId: string;
+  taskType?: AiTaskType;
   prompt: string;
   thinkingTier: 'minimal' | 'low' | 'medium';
   maxOutputTokens: number;
@@ -809,6 +823,7 @@ async function generateJsonWithProvider<T>(params: {
 
 async function generatePlainTextWithProvider(params: {
   modelId: string;
+  taskType?: AiTaskType;
   prompt: string;
   thinkingTier: 'minimal' | 'low' | 'medium';
   maxOutputTokens: number;
@@ -817,6 +832,15 @@ async function generatePlainTextWithProvider(params: {
   slot?: AdaptiveSlotNumber;
   tokensOut: TokenTelemetry;
 }): Promise<string> {
+  if (isBearModelId(params.modelId)) {
+    const resp = await callWithTimeout((signal) => callBearChatCompletion({
+      modelId: params.modelId, prompt: params.prompt, maxOutputTokens: params.maxOutputTokens,
+      reasoning_effort: bearEffortForTask(params.stage || params.taskType),
+      signal,
+    }), params.timeoutMs);
+    accumulateRawTokens(params.tokensOut, resp);
+    return resp.text.trim();
+  }
   if (isGeminiModelId(params.modelId)) {
     const resp = await callWithTimeout(
       (signal) =>
@@ -991,13 +1015,26 @@ export class DocumentExtractionService {
       base64: string;
       mimeType: string;
       prompt: string;
-      order: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare'>;
+      order: AiProviderId[];
       slot: AdaptiveSlotNumber;
     }): Promise<ParsedOcrPayload> => {
       const runners: Record<
-        'gemini' | 'mistral' | 'groq' | 'cloudflare',
+        AiProviderId,
         { name: string; enabled: boolean; run: () => Promise<ParsedOcrPayload> }
       > = {
+        bearapi: {
+          name: 'BearAPI', enabled: isBearConfigured(),
+          run: async () => {
+            const resp = await callWithTimeout((signal) => callBearChatCompletion({
+              modelId: BEAR_PRIMARY_MODEL, prompt: params.prompt,
+              images: [{ mimeType: params.mimeType, base64: params.base64 }],
+              jsonMode: true, jsonSchemaHint: jsonHint, maxOutputTokens: 3500,
+              taskType: 'QUET', signal,
+            }), OCR_FAST_TIMEOUT_MS);
+            accumulateRawTokens(tokensOut, resp);
+            return parseOcrResponsePayload(resp.text);
+          },
+        },
         gemini: {
           name: 'Gemini',
           enabled: isGeminiConfigured(),
@@ -1199,7 +1236,7 @@ export class DocumentExtractionService {
                 '- Nhận diện luôn lớp ("10"|"11"|"12"), môn học THPT, tên chương và tiêu đề bài ghi.',
               ].join('\n');
 
-              const order: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare'> = opts?.forceMistralOcr
+              const order: AiProviderId[] = opts?.forceMistralOcr
                 ? ['mistral']
                 : isGeminiModelId(modelId)
                   ? ['gemini', 'mistral', 'groq', 'cloudflare']
@@ -1210,6 +1247,10 @@ export class DocumentExtractionService {
                       : isCloudflareModelId(modelId)
                         ? ['cloudflare', 'gemini', 'mistral', 'groq']
                         : ['gemini', 'mistral', 'groq', 'cloudflare'];
+              if (!opts?.forceMistralOcr) {
+                if (isBearModelId(modelId)) order.unshift('bearapi');
+                else order.push('bearapi');
+              }
 
               return runVisionWithFallback({
                 base64,
@@ -1808,6 +1849,7 @@ export class KnowledgeAnalysisService {
       mistral: isMistralConfigured(),
       cloudflare: isCloudflareConfigured(),
       groq: isGroqConfigured(),
+      bearapi: isBearConfigured(),
     };
     const sanitizeModelId = (raw: string | undefined): string => {
       const trimmed = (raw || '').trim();
@@ -1892,11 +1934,12 @@ export class KnowledgeAnalysisService {
       mistral: rawConfiguredProviders.mistral && !isProviderCoolingDown('mistral'),
       cloudflare: false,
       groq: rawConfiguredProviders.groq && !isProviderCoolingDown('groq'),
+      bearapi: rawConfiguredProviders.bearapi && !isProviderCoolingDown('bearapi'),
     };
     const configuredProviders =
       healthyConfiguredProviders.gemini ||
       healthyConfiguredProviders.mistral ||
-      healthyConfiguredProviders.groq
+      healthyConfiguredProviders.groq || healthyConfiguredProviders.bearapi
         ? healthyConfiguredProviders
         : { ...rawConfiguredProviders, cloudflare: false };
 
@@ -3084,6 +3127,7 @@ export class QuizGenerationService {
           runWithModel: async (modelId) =>
             generateJsonWithProvider<{ questions: RawQuizItem[] }>({
               modelId,
+              taskType: 'quiz_generation',
               prompt,
               thinkingTier: 'minimal',
               maxOutputTokens: quizMaxTokens,
@@ -3321,6 +3365,7 @@ export class ExamPipelineService {
       runWithModel: async (modelId) =>
         generateJsonWithProvider({
           modelId,
+          taskType: 'quiz_blueprint',
           prompt,
           thinkingTier: 'low',
           maxOutputTokens: 1536,
@@ -3492,6 +3537,7 @@ export class ExamPipelineService {
       runWithModel: async (modelId) =>
         generateJsonWithProvider<{ questions: RawExamQuestion[] }>({
           modelId,
+          taskType: 'quiz_generation',
           prompt,
           thinkingTier: 'low',
           maxOutputTokens: 4096,
@@ -3814,6 +3860,15 @@ export class ExamPipelineService {
           }>(resp.text || '', '{"questions":[]}');
         }
 
+        if (isBearModelId(modelId)) {
+          const resp = await callWithTimeout((signal) => callBearChatCompletion({
+            modelId, prompt: promptText, images: imageParts,
+            jsonMode: true, jsonSchemaHint: sampleSchemaHint, maxOutputTokens: 6144,
+            taskType: 'curriculum_extraction', signal,
+          }));
+          accumulateRawTokens(tokensOut, resp);
+          return safeParseModelJson<{ detectedTitle?: string; questions: RawCopiedQuestion[] }>(resp.text, '{"questions":[]}');
+        }
         if (isGroqModelId(modelId)) {
           const resp = await callWithTimeout((signal) =>
             callGroqChatCompletion({

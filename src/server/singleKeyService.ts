@@ -23,6 +23,7 @@ import {
 } from './firebaseServer.js';
 import { recordAuditLog } from './aiGuardService.js';
 import { isGroqVisionModelId } from './groqProvider.js';
+import { BEAR_PRIMARY_MODEL, setBearRuntimeApiKey } from './bearProvider.js';
 
 interface StoredEncryptedSecret {
   secretId: string;
@@ -72,6 +73,10 @@ const FIRESTORE_MISTRAL_DOC = 'adminSecrets/mistral';
 const GROQ_ENCRYPTED_KEY_FILE = path.join(DATA_DIR, 'groq-api-key.enc');
 const TMP_GROQ_ENCRYPTED_KEY_FILE = path.join(os.tmpdir(), 'studycheck-groq-api-key.enc');
 const FIRESTORE_GROQ_DOC = 'adminSecrets/groq';
+
+const BEAR_ENCRYPTED_KEY_FILE = path.join(DATA_DIR, 'bearapi-api-key.enc');
+const TMP_BEAR_ENCRYPTED_KEY_FILE = path.join(os.tmpdir(), 'studycheck-bearapi-api-key.enc');
+const FIRESTORE_BEAR_DOC = 'adminSecrets/bearapi';
 
 const CF_ENCRYPTED_KEY_FILE = path.join(DATA_DIR, 'cloudflare-ai-key.enc');
 const TMP_CF_ENCRYPTED_KEY_FILE = path.join(os.tmpdir(), 'studycheck-cloudflare-ai-key.enc');
@@ -190,6 +195,7 @@ export function validateCloudflareToken(apiToken: string): { valid: boolean; rea
 
 let cachedMistralKey: CachedSingleKey | null = null;
 let cachedGroqKey: CachedSingleKey | null = null;
+let cachedBearKey: CachedSingleKey | null = null;
 let cachedCloudflareCreds: CachedCloudflareCredentials | null = null;
 
 function writeEncryptedSecretFiles(
@@ -315,6 +321,16 @@ function loadLocalEncryptedFiles(): void {
     }
   }
 
+  const bearDoc = readLocalEncryptedRecord(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE);
+  if (bearDoc) {
+    try {
+      restoreBearKey(bearDoc);
+    } catch {
+      cachedBearKey = null;
+      setBearRuntimeApiKey('');
+    }
+  }
+
   const cfDoc = readLocalEncryptedRecord(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE);
   if (cfDoc) {
     cachedCloudflareCreds = parseStoredCloudflareDoc(cfDoc);
@@ -354,6 +370,10 @@ function getEnvFallbackGroqKey(): string | null {
   return null;
 }
 
+function getEnvFallbackBearKey(): string | null {
+  return process.env.BEAR_API_KEY?.trim() || null;
+}
+
 function getEnvFallbackCloudflareCredentials(): { accountId: string; apiToken: string } | null {
   const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
   const apiToken = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
@@ -362,9 +382,10 @@ function getEnvFallbackCloudflareCredentials(): { accountId: string; apiToken: s
 }
 
 const MISSING_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
-const lastMissingCheckAt: Record<'mistral' | 'groq' | 'cloudflare', number> = {
+const lastMissingCheckAt: Record<'mistral' | 'groq' | 'cloudflare' | 'bearapi', number> = {
   mistral: 0,
   groq: 0,
+  bearapi: 0,
   cloudflare: 0,
 };
 
@@ -456,7 +477,7 @@ async function hydrateCloudflareSecretFromFirestore(idToken: string): Promise<vo
 }
 
 /**
- * Hydrates all encrypted Admin provider API keys (`mistral`, `groq`, `cloudflare`) from Firestore
+ * Hydrates all encrypted Admin provider API keys (`mistral`, `groq`, `bearapi`, `cloudflare`) from Firestore
  * in parallel after a serverless cold start so verified users immediately benefit from Admin keys.
  */
 export async function hydrateAllProviderKeysFromFirestore(idToken: string): Promise<void> {
@@ -464,6 +485,7 @@ export async function hydrateAllProviderKeysFromFirestore(idToken: string): Prom
   await Promise.allSettled([
     hydrateMistralSecretFromFirestore(idToken),
     hydrateGroqSecretFromFirestore(idToken),
+    hydrateBearSecretFromFirestore(idToken),
     hydrateCloudflareSecretFromFirestore(idToken),
   ]);
 }
@@ -610,12 +632,13 @@ export async function getCloudflareKeyStatus(idToken?: string): Promise<Cloudfla
 }
 
 export async function getProviderKeysStatus(idToken?: string): Promise<ProviderKeysStatus> {
-  const [mistral, groq, cloudflare] = await Promise.all([
+  const [mistral, groq, cloudflare, bearapi] = await Promise.all([
     getMistralKeyStatus(idToken),
     getGroqKeyStatus(idToken),
     getCloudflareKeyStatus(idToken),
+    getBearKeyStatus(idToken),
   ]);
-  return { mistral, groq, cloudflare };
+  return { mistral, groq, cloudflare, bearapi };
 }
 
 export async function setMistralApiKey(params: {
@@ -1628,6 +1651,8 @@ export function getColdStartEnvTemplate(): string {
     '# Mistral AI, Groq & Cloudflare Workers AI (Chính hãng — Dự phòng chéo & Trắc nghiệm/Flashcard)',
     'MISTRAL_API_KEY=',
     'GROQ_API_KEY=',
+    'BEAR_API_KEY=',
+    'BEAR_API_BASE_URL=https://api.bearapiai.com/v1',
     'CLOUDFLARE_ACCOUNT_ID=',
     'CLOUDFLARE_API_TOKEN=',
   ].join('\n');
@@ -1639,6 +1664,7 @@ export function detectProviderFromModelId(modelId: string): AiProviderId {
     return 'gemini';
   }
   if (lower.startsWith('groq:')) return 'groq';
+  if (lower.startsWith('bear:') || lower.startsWith('bearapi:')) return 'bearapi';
   if (lower.startsWith('cf:') || lower.startsWith('cloudflare:') || lower.startsWith('@cf/')) {
     return 'cloudflare';
   }
@@ -1654,6 +1680,8 @@ export interface ColdStartReadinessInput {
   mistralAdminOverrideActive: boolean;
   groqEnvConfigured: boolean;
   groqAdminOverrideActive: boolean;
+  bearEnvConfigured?: boolean;
+  bearAdminOverrideActive?: boolean;
   cloudflareEnvConfigured: boolean;
   cloudflareAdminOverrideActive: boolean;
 }
@@ -1694,6 +1722,16 @@ export function buildColdStartReadinessReport(
     survivesColdStartWhenAdminOffline: input.groqEnvConfigured,
   };
 
+  const bearapi: ColdStartProviderReadiness = {
+    provider: 'bearapi',
+    label: 'BearAPI',
+    envVarNames: ['BEAR_API_KEY'],
+    envConfigured: Boolean(input.bearEnvConfigured),
+    adminOverrideActive: Boolean(input.bearAdminOverrideActive),
+    configuredNow: Boolean(input.bearEnvConfigured || input.bearAdminOverrideActive),
+    survivesColdStartWhenAdminOffline: Boolean(input.bearEnvConfigured),
+  };
+
   const cloudflare: ColdStartProviderReadiness = {
     provider: 'cloudflare',
     label: 'Cloudflare Workers AI',
@@ -1704,7 +1742,7 @@ export function buildColdStartReadinessReport(
     survivesColdStartWhenAdminOffline: input.cloudflareEnvConfigured,
   };
 
-  const providers = { gemini, mistral, groq, cloudflare };
+  const providers = { gemini, mistral, groq, cloudflare, bearapi };
   const activeProviderInfo = providers[activeProvider];
   const activeModelCoveredByEnv =
     activeProviderInfo.envConfigured || gemini.envConfigured;
@@ -1712,13 +1750,14 @@ export function buildColdStartReadinessReport(
     gemini.envConfigured ||
     mistral.envConfigured ||
     groq.envConfigured ||
+    bearapi.envConfigured ||
     cloudflare.envConfigured;
 
   const warnings: string[] = [];
 
   if (!anyProviderCoveredByEnv) {
     warnings.push(
-      'Chưa có API key nào trong biến môi trường máy chủ (GEMINI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY / CLOUDFLARE_*). Khi Vercel hoặc Render tự ngủ và khởi động lại lúc Admin ngoại tuyến, học sinh sẽ gặp lỗi 503.'
+      'Chưa có API key nào trong biến môi trường máy chủ (GEMINI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY / BEAR_API_KEY / CLOUDFLARE_*). Khi Vercel hoặc Render tự ngủ và khởi động lại lúc Admin ngoại tuyến, học sinh sẽ gặp lỗi 503.'
     );
   } else if (!activeModelCoveredByEnv) {
     warnings.push(
@@ -1735,10 +1774,11 @@ export function buildColdStartReadinessReport(
   const anyAdminOnlyWithoutEnv =
     (mistral.adminOverrideActive && !mistral.envConfigured) ||
     (groq.adminOverrideActive && !groq.envConfigured) ||
+    (bearapi.adminOverrideActive && !bearapi.envConfigured) ||
     (cloudflare.adminOverrideActive && !cloudflare.envConfigured);
 
   if (anyAdminOnlyWithoutEnv && anyProviderCoveredByEnv) {
-    const missingEnvLabels = [mistral, groq, cloudflare]
+    const missingEnvLabels = [mistral, groq, cloudflare, bearapi]
       .filter((p) => p.adminOverrideActive && !p.envConfigured)
       .map((p) => `${p.label} (${p.envVarNames.join(' + ')})`);
     warnings.push(
@@ -1784,9 +1824,221 @@ export function evaluateColdStartReadiness(activeModel: string): ColdStartReadin
     mistralAdminOverrideActive: Boolean(cachedMistralKey?.rawKey),
     groqEnvConfigured: Boolean(getEnvFallbackGroqKey()),
     groqAdminOverrideActive: Boolean(cachedGroqKey?.rawKey),
+    bearEnvConfigured: Boolean(getEnvFallbackBearKey()),
+    bearAdminOverrideActive: Boolean(cachedBearKey?.rawKey),
     cloudflareEnvConfigured: Boolean(getEnvFallbackCloudflareCredentials()),
     cloudflareAdminOverrideActive: Boolean(
       cachedCloudflareCreds?.accountId && cachedCloudflareCreds?.apiToken
     ),
   });
+}
+
+function restoreBearKey(doc: StoredEncryptedSecret): void {
+  const rawKey = decryptSecretPayload(doc);
+  if (!rawKey) return;
+  cachedBearKey = {
+    rawKey,
+    maskedKey: doc.maskedIdentifier || maskApiKey(rawKey),
+    label: doc.label || 'BearAPI Key',
+    updatedAt: doc.updatedAt || new Date().toISOString(),
+    updatedBy: doc.updatedBy || 'admin',
+    lastTestStatus: doc.lastTestStatus,
+    lastTestAt: doc.lastTestAt,
+    lastTestMessage: doc.lastTestMessage,
+  };
+  setBearRuntimeApiKey(rawKey);
+}
+
+async function hydrateBearSecretFromFirestore(idToken: string): Promise<void> {
+  if (cachedBearKey || Date.now() - lastMissingCheckAt.bearapi < MISSING_KEY_CACHE_TTL_MS) return;
+  try {
+    const doc = await firestoreRestGet<StoredEncryptedSecret>(FIRESTORE_BEAR_DOC, idToken);
+    if (doc?.ciphertext && doc.iv && doc.authTag) {
+      restoreBearKey(doc);
+      if (cachedBearKey) {
+        writeEncryptedSecretFiles(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE, doc);
+        lastMissingCheckAt.bearapi = 0;
+        return;
+      }
+    }
+  } catch {
+    // Missing document, unavailable Firestore, or rotated encryption secret.
+  }
+  lastMissingCheckAt.bearapi = Date.now();
+}
+
+export function resolveActiveBearApiKey(): string {
+  return cachedBearKey?.rawKey || getEnvFallbackBearKey() || '';
+}
+
+export async function getBearKeyStatus(idToken?: string): Promise<SingleApiKeyStatus> {
+  if (idToken && !cachedBearKey) await hydrateBearSecretFromFirestore(idToken);
+  const envKey = getEnvFallbackBearKey();
+  if (cachedBearKey) {
+    const { rawKey: _rawKey, ...status } = cachedBearKey;
+    return {
+      ...status,
+      configured: true,
+      source: 'admin',
+      hasEnvFallbackKey: Boolean(envKey),
+      lastTestStatus: cachedBearKey.lastTestStatus || 'Untested',
+    };
+  }
+  return {
+    configured: Boolean(envKey),
+    source: envKey ? 'server_env' : 'none',
+    maskedKey: envKey ? maskApiKey(envKey) : '',
+    label: envKey ? 'Biến môi trường máy chủ (BEAR_API_KEY)' : '',
+    hasEnvFallbackKey: Boolean(envKey),
+    lastTestStatus: 'Untested',
+  };
+}
+
+type BearKeyActor = { actorUid: string; actorEmail: string; idToken: string };
+
+async function persistBearKey(idToken: string): Promise<void> {
+  if (!cachedBearKey || !isPersistentEncryptionSecretConfigured()) return;
+  const { rawKey, maskedKey, ...metadata } = cachedBearKey;
+  const doc: StoredEncryptedSecret = {
+    secretId: 'bearapi',
+    ...encryptSecretPayload(rawKey),
+    maskedIdentifier: maskedKey,
+    ...metadata,
+  };
+  writeEncryptedSecretFiles(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE, doc);
+  try {
+    await firestoreRestSet(FIRESTORE_BEAR_DOC, doc as unknown as Record<string, unknown>, idToken);
+  } catch {
+    if (process.env.VERCEL === '1') {
+      throw new Error('Không thể lưu khóa BearAPI mã hóa lên Cloud Firestore (adminSecrets/bearapi).');
+    }
+    console.warn('Could not persist encrypted BearAPI key to Firestore.');
+  }
+}
+
+export async function setBearApiKey(params: BearKeyActor & { rawKey: string; label?: string }): Promise<
+  { ok: true; status: SingleApiKeyStatus } | { ok: false; error: string }
+> {
+  const rawKey = params.rawKey.trim();
+  const check = validateApiKeyInput(rawKey);
+  if (!check.valid) return { ok: false, error: check.reason || 'BearAPI key không hợp lệ.' };
+  cachedBearKey = {
+    rawKey,
+    maskedKey: maskApiKey(rawKey),
+    label: (params.label?.trim() || 'BearAPI Key').slice(0, 100),
+    updatedAt: new Date().toISOString(),
+    updatedBy: (params.actorEmail || params.actorUid).slice(0, 128),
+    lastTestStatus: 'Untested',
+  };
+  lastMissingCheckAt.bearapi = 0;
+  setBearRuntimeApiKey(rawKey);
+  try {
+    await persistBearKey(params.idToken);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Không thể lưu BearAPI key.' };
+  }
+  await recordAuditLog({
+    actorUid: params.actorUid, actorEmail: params.actorEmail,
+    action: 'BEAR_API_KEY_SAVED', resourceType: 'adminSecrets', resourceId: 'bearapi',
+    status: 'success', metadata: { maskedIdentifier: cachedBearKey.maskedKey },
+  }, params.idToken);
+  return { ok: true, status: await getBearKeyStatus() };
+}
+
+export async function clearBearApiKey(params: BearKeyActor): Promise<{ ok: true; status: SingleApiKeyStatus }> {
+  // Do not report a successful deletion if the persistent copy could be rehydrated later.
+  await firestoreRestDelete(FIRESTORE_BEAR_DOC, params.idToken);
+  cachedBearKey = null;
+  setBearRuntimeApiKey('');
+  lastMissingCheckAt.bearapi = Date.now();
+  removeEncryptedSecretFiles(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE);
+  await recordAuditLog({
+    actorUid: params.actorUid, actorEmail: params.actorEmail,
+    action: 'BEAR_API_KEY_CLEARED', resourceType: 'adminSecrets', resourceId: 'bearapi',
+    status: 'success', metadata: {},
+  }, params.idToken);
+  return { ok: true, status: await getBearKeyStatus() };
+}
+
+export async function testBearApiKey(params: BearKeyActor & { rawKey?: string; rawKeyOverride?: string }): Promise<{
+  ok: boolean; status: KeyTestStatus; message: string; testedAt: string; latencyMs: number;
+  keyStatus: SingleApiKeyStatus;
+}> {
+  await hydrateBearSecretFromFirestore(params.idToken);
+  const override = (params.rawKeyOverride ?? params.rawKey)?.trim();
+  const rawKey = override || resolveActiveBearApiKey();
+  const testedAt = new Date().toISOString();
+  const started = Date.now();
+  let status: KeyTestStatus = 'Temporary provider error';
+  let message = 'Chưa cấu hình BearAPI Key.';
+  const check = rawKey ? validateApiKeyInput(rawKey) : null;
+  if (!rawKey || (check && !check.valid)) {
+    status = 'Invalid key';
+    if (check && !check.valid) message = check.reason || 'BearAPI key không hợp lệ.';
+  }
+  if (check?.valid) {
+    try {
+      const baseUrl = (process.env.BEAR_API_BASE_URL?.trim() || 'https://api.bearapiai.com/v1').replace(/\/+$/, '');
+      if (new URL(baseUrl).protocol !== 'https:') throw new Error('BEAR_API_BASE_URL must use HTTPS.');
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${rawKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: BEAR_PRIMARY_MODEL.replace(/^bear:/, ''),
+          messages: [{ role: 'user', content: 'Reply with OK.' }],
+          max_tokens: 128,
+          reasoning_effort: 'low',
+          stream: false,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (response.ok) {
+        const data = await response.json() as { choices?: { message?: { content?: unknown } }[] };
+        if (typeof data.choices?.[0]?.message?.content === 'string' && data.choices[0].message.content.trim()) {
+          status = 'Connected';
+          message = 'Kết nối BearAPI thành công. Model và mức suy luận được chọn tự động.';
+        } else {
+          message = 'BearAPI trả về phản hồi chat không hợp lệ.';
+        }
+      } else {
+        status = response.status === 401 ? 'Invalid key'
+          : response.status === 403 ? 'Permission denied'
+          : response.status === 429 ? 'Quota exceeded'
+          : response.status === 404 ? 'Model unavailable' : 'Temporary provider error';
+        message = response.status === 401 || response.status === 403
+          ? 'BearAPI key không hợp lệ hoặc không có quyền truy cập.'
+          : response.status === 429 ? 'BearAPI đang chạm hạn mức (429).'
+          : `BearAPI phản hồi HTTP ${response.status}.`;
+      }
+    } catch {
+      message = 'Không thể kết nối BearAPI hoặc yêu cầu đã hết thời gian chờ.';
+    }
+  }
+  if (status === 'Connected' && override) {
+    const saved = await setBearApiKey({ ...params, rawKey });
+    if (!saved.ok) {
+      status = 'Temporary provider error';
+      message = saved.error;
+    }
+  }
+  if (cachedBearKey?.rawKey === rawKey) {
+    cachedBearKey.lastTestStatus = status;
+    cachedBearKey.lastTestAt = testedAt;
+    cachedBearKey.lastTestMessage = message;
+    try {
+      await persistBearKey(params.idToken);
+    } catch {
+      status = 'Temporary provider error';
+      message = 'Đã kiểm tra BearAPI nhưng không thể lưu trạng thái mã hóa lên Firestore.';
+      cachedBearKey.lastTestStatus = status;
+      cachedBearKey.lastTestMessage = message;
+    }
+  }
+  await recordAuditLog({
+    actorUid: params.actorUid, actorEmail: params.actorEmail,
+    action: 'BEAR_API_KEY_TESTED', resourceType: 'adminSecrets', resourceId: 'bearapi',
+    status: status === 'Connected' ? 'success' : 'failure', metadata: { message },
+  }, params.idToken);
+  return { ok: status === 'Connected', status, message, testedAt, latencyMs: Date.now() - started,
+    keyStatus: await getBearKeyStatus() };
 }

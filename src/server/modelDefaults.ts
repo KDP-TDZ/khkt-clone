@@ -111,6 +111,15 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     supportsMultimodal: false,
     supportsGoogleSearch: false,
   },
+  {
+    modelId: 'bear:gemini-4-neon',
+    displayName: 'BearAPI · Gemini 4 Neon (Tự động effort)',
+    provider: 'bearapi',
+    tier: 'paid',
+    strengths: 'Tự động chọn effort: high cho chấm và phản biện, medium cho OCR/tạo đề, low cho tác vụ nhẹ.',
+    supportsMultimodal: true,
+    supportsGoogleSearch: false,
+  },
 ];
 
 // Official 3-provider defaults: Google Gemini + Mistral + Groq
