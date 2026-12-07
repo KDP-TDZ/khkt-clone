@@ -5070,8 +5070,8 @@ async function executeRoutedAiTask(params) {
       };
     }
   }
-  const canFallback = !strictModelLock && decision.enableFallback && Boolean(fallbackModelId) && fallbackModelId !== requestedModel && isModelProviderConfigured(fallbackModelId, taskType);
-  const primaryUnconfigured = strictModelLock ? !isProviderKeyConfigured(requestedModel) : !isModelProviderConfigured(requestedModel, taskType);
+  const canFallback = !strictModelLock && decision.enableFallback && Boolean(fallbackModelId) && fallbackModelId !== requestedModel && isModelProviderConfigured(fallbackModelId);
+  const primaryUnconfigured = strictModelLock ? !isProviderKeyConfigured(requestedModel) : !isModelProviderConfigured(requestedModel);
   const finalizeSuccess = (result, executedModel, usedFallback, startMs) => {
     const meta = extractExecutionMeta?.(result);
     const actualModel = (meta?.actualModel || executedModel).trim();
@@ -8924,7 +8924,6 @@ var DETERMINISTIC_GRADING_SEED = 20261123;
 var GRADING_PROMPT_VERSION = "v4.9.2_official_stack";
 var MAX_STUDENT_GRADING_CHARS = 48e3;
 var MAX_TEXTBOOK_GRADING_CHARS = 24e3;
-var SINGLEPASS_TEXTBOOK_MAX_CHARS = 4500;
 function parseAndValidateKnowledgeEvalJson(rawText) {
   const trimmed = (rawText || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   if (!trimmed || trimmed === "{}") {
@@ -9949,9 +9948,8 @@ ${readOnlyContext}
     );
     const resolvedFallbackModel = !safeOverrideModel && rawSlot1Fallback || configFallbackModel || (isGeminiModelId(resolvedPrimaryModel) ? defaultFallbackForTrio : GEMINI_PRIMARY_MODEL);
     const effectiveStrictModelLock = Boolean(safeOverrideModel);
-    const singlePassTextbookSlice = forceSinglePass && textbookSlice.length > SINGLEPASS_TEXTBOOK_MAX_CHARS ? textbookSlice.slice(0, SINGLEPASS_TEXTBOOK_MAX_CHARS) : textbookSlice;
     const analysisPrompt = buildGradingPrompt(studentSlice, {
-      clusterTextbookSlice: singlePassTextbookSlice
+      clusterTextbookSlice: textbookSlice
     });
     const gradeSchemaHint = rubricMode === "fixed_textbook_rubric" ? '{"claims":[{"blockId":"p1_b1","sourcePage":1,"sourceText":"...","chapter":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","explanation":"...","correctKnowledge":"...","errorSpan":"...","contextBefore":"...","contextAfter":"...","shortFix":"...","matchedChunkId":"..."}],"coverageItems":[{"criterionId":"KT01","status":"COVERED|PARTIALLY_COVERED|MISSING","suggestedAddition":"..."}],"strengths":[{"title":"...","detail":"...","pageNumber":1}],"weaknesses":[{"title":"...","detail":"...","pageNumber":1}],"suggestions":[{"priority":1,"title":"...","description":"..."}]}' : '{"claims":[{"blockId":"p1_b1","sourcePage":1,"sourceText":"...","chapter":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","explanation":"...","correctKnowledge":"...","errorSpan":"...","contextBefore":"...","contextAfter":"...","shortFix":"...","matchedChunkId":"...","matchedPage":1}],"coverageItems":[{"criterionId":"KT01","concept":"...","chapter":"...","importanceWeight":1|2|3,"status":"COVERED|PARTIALLY_COVERED|MISSING|OUT_OF_SCOPE","suggestedAddition":"...","matchedChunkId":"..."}],"strengths":[{"title":"...","detail":"...","pageNumber":1}],"weaknesses":[{"title":"...","detail":"...","pageNumber":1}],"suggestions":[{"priority":1,"title":"...","description":"..."}]}';
     const adaptiveModeKey = gradingClusters.length >= 2 ? `split_3tier_${gradingClusters.length}clusters` : "single_3tier_1cluster";
@@ -10049,7 +10047,7 @@ ${readOnlyContext}
     let anyGradeUsedFallback = false;
     const gradeModelsUsed = [];
     const gradeProvidersUsed = [];
-    if (gradingClusters.length >= 2 && !forceSinglePass) {
+    if (gradingClusters.length >= 2) {
       const slot1Primary = resolvedPrimaryModel;
       const slot1Fallback = resolvedFallbackModel;
       const slot2Primary = resolvedPrimaryModel;

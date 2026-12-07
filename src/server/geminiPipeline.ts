@@ -241,7 +241,6 @@ export const DETERMINISTIC_GRADING_SEED = 20261123;
 export const GRADING_PROMPT_VERSION = 'v4.9.2_official_stack';
 export const MAX_STUDENT_GRADING_CHARS = 48_000;
 export const MAX_TEXTBOOK_GRADING_CHARS = 24_000;
-const SINGLEPASS_TEXTBOOK_MAX_CHARS = 4_500;
 
 export interface RawKnowledgeEvalResult {
   claims?: Array<{
@@ -1839,13 +1838,8 @@ export class KnowledgeAnalysisService {
       (isGeminiModelId(resolvedPrimaryModel) ? defaultFallbackForTrio : GEMINI_PRIMARY_MODEL);
     const effectiveStrictModelLock = Boolean(safeOverrideModel);
 
-    const singlePassTextbookSlice =
-      forceSinglePass && textbookSlice.length > SINGLEPASS_TEXTBOOK_MAX_CHARS
-        ? textbookSlice.slice(0, SINGLEPASS_TEXTBOOK_MAX_CHARS)
-        : textbookSlice;
-
     const analysisPrompt = buildGradingPrompt(studentSlice, {
-      clusterTextbookSlice: singlePassTextbookSlice,
+      clusterTextbookSlice: textbookSlice,
     });
 
     const gradeSchemaHint =
@@ -1995,7 +1989,7 @@ export class KnowledgeAnalysisService {
     const gradeModelsUsed: string[] = [];
     const gradeProvidersUsed: AiProviderId[] = [];
 
-    if (gradingClusters.length >= 2 && !forceSinglePass) {
+    if (gradingClusters.length >= 2) {
       const slot1Primary = resolvedPrimaryModel;
       const slot1Fallback = resolvedFallbackModel;
       const slot2Primary = resolvedPrimaryModel;

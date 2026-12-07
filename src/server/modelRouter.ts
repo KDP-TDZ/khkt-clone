@@ -745,11 +745,11 @@ export async function executeRoutedAiTask<T>(params: {
     decision.enableFallback &&
     Boolean(fallbackModelId) &&
     fallbackModelId !== requestedModel &&
-    isModelProviderConfigured(fallbackModelId, taskType);
+    isModelProviderConfigured(fallbackModelId);
 
   const primaryUnconfigured = strictModelLock
     ? !isProviderKeyConfigured(requestedModel)
-    : !isModelProviderConfigured(requestedModel, taskType);
+    : !isModelProviderConfigured(requestedModel);
 
   const finalizeSuccess = (
     result: T,
