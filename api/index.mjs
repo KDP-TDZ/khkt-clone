@@ -9379,6 +9379,9 @@ function shouldRunIndependentVerifier(params) {
   if (String(params.verifyModeEnv || "").trim().toLowerCase() === "off") {
     return { shouldRun: false, allClaimsCorrectWithCoverageGap };
   }
+  if (!allClaimsCorrect && !allClaimsCorrectWithCoverageGap) {
+    return { shouldRun: false, allClaimsCorrectWithCoverageGap: false };
+  }
   return { shouldRun: true, allClaimsCorrectWithCoverageGap };
 }
 function safeParseModelJson(rawText, fallbackJson) {
@@ -12367,6 +12370,49 @@ function repairUtf8Mojibake(value) {
 
 // src/server/app.ts
 init_urlSecurity();
+var visitorStats = {
+  totalVisits: 0,
+  uniqueIps: /* @__PURE__ */ new Set(),
+  visitsByIp: /* @__PURE__ */ new Map(),
+  recentVisitKeys: /* @__PURE__ */ new Map(),
+  lastSeenAt: null
+};
+var VISITOR_DEDUP_WINDOW_MS = 30 * 60 * 1e3;
+function getVisitorIp(req) {
+  const forwarded = req.headers["x-forwarded-for"];
+  const candidate = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(",")[0];
+  const ip = String(candidate || req.headers["x-real-ip"] || req.socket.remoteAddress || "unknown").trim().replace(/^::ffff:/, "");
+  return ip.slice(0, 80) || "unknown";
+}
+function recordVisitorVisit(req) {
+  const now = Date.now();
+  for (const [key2, timestamp] of visitorStats.recentVisitKeys) {
+    if (now - timestamp > VISITOR_DEDUP_WINDOW_MS) visitorStats.recentVisitKeys.delete(key2);
+  }
+  const ip = getVisitorIp(req);
+  const key = `${ip}:${req.headers["user-agent"] || "unknown"}`;
+  if (now - (visitorStats.recentVisitKeys.get(key) || 0) < VISITOR_DEDUP_WINDOW_MS) return;
+  visitorStats.recentVisitKeys.set(key, now);
+  const nowIso = new Date(now).toISOString();
+  const existing = visitorStats.visitsByIp.get(ip);
+  visitorStats.totalVisits += 1;
+  visitorStats.uniqueIps.add(ip);
+  visitorStats.lastSeenAt = nowIso;
+  visitorStats.visitsByIp.set(ip, {
+    ip,
+    visits: (existing?.visits || 0) + 1,
+    lastSeenAt: nowIso
+  });
+}
+function getVisitorStats() {
+  return {
+    totalVisits: visitorStats.totalVisits,
+    uniqueIps: visitorStats.uniqueIps.size,
+    lastSeenAt: visitorStats.lastSeenAt,
+    visitsByIp: Array.from(visitorStats.visitsByIp.values()).sort((a, b) => b.visits - a.visits || b.lastSeenAt.localeCompare(a.lastSeenAt)).slice(0, 100),
+    dedupWindowMinutes: VISITOR_DEDUP_WINDOW_MS / 6e4
+  };
+}
 var filenameScopeServerCache = /* @__PURE__ */ new Map();
 function setBoundedFilenameScopeCache(key, value) {
   if (filenameScopeServerCache.size >= 200 && !filenameScopeServerCache.has(key)) {
@@ -12599,6 +12645,12 @@ function createApiApp() {
     }
     next();
   });
+  app.use((req, _res, next) => {
+    if (req.method !== "OPTIONS" && !req.path.startsWith("/api/health") && req.path !== "/api") {
+      recordVisitorVisit(req);
+    }
+    next();
+  });
   app.use(express.json({ limit: "15mb" }));
   const envAllowedOrigins = (process.env.ALLOWED_ORIGIN || "").split(",").map((o) => o.trim()).filter(Boolean);
   app.use(async (req, res, next) => {
@@ -12625,6 +12677,9 @@ function createApiApp() {
       console.warn("CORS middleware fallback:", err);
     }
     next();
+  });
+  app.get("/api/visitor-ping", (_req, res) => {
+    res.json({ ok: true });
   });
   app.get(["/api", "/api/index", "/api/health"], (_req, res) => {
     res.json({ ok: true, service: "StudyCheck AI Backend", timestamp: (/* @__PURE__ */ new Date()).toISOString() });
@@ -13328,6 +13383,9 @@ function createApiApp() {
       res.json({ classification: "C\u1EA7n Admin \u0111\u1ED1i chi\u1EBFu th\xEAm v\u1EDBi t\xE0i li\u1EC7u ngu\u1ED3n." });
     }
   });
+  app.get("/api/admin/visitors", requireSuperAdmin, (_req, res) => {
+    res.json({ visitorStats: getVisitorStats() });
+  });
   app.get("/api/admin/overview", requireSuperAdmin, async (req, res) => {
     const user = req.authUser;
     try {
@@ -13406,6 +13464,7 @@ function createApiApp() {
         },
         experienceRatingConfig: getExperienceRatingConfig(),
         experienceRatingCount: listStoredExperienceRatings().length,
+        visitorStats: getVisitorStats(),
         usageStats,
         auditLogs,
         singleKeyStatus: mistralStatus,

@@ -130,6 +130,70 @@ import {
 } from './experienceRatingStore.js';
 import type { ExperienceRatingInput } from '../core/experienceRatings.js';
 
+type VisitorIpStats = {
+  ip: string;
+  visits: number;
+  lastSeenAt: string;
+};
+
+const visitorStats: {
+  totalVisits: number;
+  uniqueIps: Set<string>;
+  visitsByIp: Map<string, VisitorIpStats>;
+  recentVisitKeys: Map<string, number>;
+  lastSeenAt: string | null;
+} = {
+  totalVisits: 0,
+  uniqueIps: new Set(),
+  visitsByIp: new Map(),
+  recentVisitKeys: new Map(),
+  lastSeenAt: null,
+};
+
+const VISITOR_DEDUP_WINDOW_MS = 30 * 60 * 1000;
+
+function getVisitorIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  const candidate = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0];
+  const ip = String(candidate || req.headers['x-real-ip'] || req.socket.remoteAddress || 'unknown')
+    .trim()
+    .replace(/^::ffff:/, '');
+  return ip.slice(0, 80) || 'unknown';
+}
+
+function recordVisitorVisit(req: Request): void {
+  const now = Date.now();
+  for (const [key, timestamp] of visitorStats.recentVisitKeys) {
+    if (now - timestamp > VISITOR_DEDUP_WINDOW_MS) visitorStats.recentVisitKeys.delete(key);
+  }
+  const ip = getVisitorIp(req);
+  const key = `${ip}:${req.headers['user-agent'] || 'unknown'}`;
+  if (now - (visitorStats.recentVisitKeys.get(key) || 0) < VISITOR_DEDUP_WINDOW_MS) return;
+  visitorStats.recentVisitKeys.set(key, now);
+  const nowIso = new Date(now).toISOString();
+  const existing = visitorStats.visitsByIp.get(ip);
+  visitorStats.totalVisits += 1;
+  visitorStats.uniqueIps.add(ip);
+  visitorStats.lastSeenAt = nowIso;
+  visitorStats.visitsByIp.set(ip, {
+    ip,
+    visits: (existing?.visits || 0) + 1,
+    lastSeenAt: nowIso,
+  });
+}
+
+function getVisitorStats() {
+  return {
+    totalVisits: visitorStats.totalVisits,
+    uniqueIps: visitorStats.uniqueIps.size,
+    lastSeenAt: visitorStats.lastSeenAt,
+    visitsByIp: Array.from(visitorStats.visitsByIp.values())
+      .sort((a, b) => b.visits - a.visits || b.lastSeenAt.localeCompare(a.lastSeenAt))
+      .slice(0, 100),
+    dedupWindowMinutes: VISITOR_DEDUP_WINDOW_MS / 60000,
+  };
+}
+
 const filenameScopeServerCache = new Map<
   string,
   { suggestedGrade: GradeLevel; suggestedSubject: 'auto' | SubjectId; source: string }
@@ -446,6 +510,14 @@ export function createApiApp(): express.Express {
     next();
   });
 
+  // Count visits at the API boundary. Health checks and preflight requests are excluded.
+  app.use((req, _res, next) => {
+    if (req.method !== 'OPTIONS' && !req.path.startsWith('/api/health') && req.path !== '/api') {
+      recordVisitorVisit(req);
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '15mb' }));
 
   const envAllowedOrigins = (process.env.ALLOWED_ORIGIN || '')
@@ -480,6 +552,9 @@ export function createApiApp(): express.Express {
     next();
   });
 
+  app.get('/api/visitor-ping', (_req, res) => {
+    res.json({ ok: true });
+  });
   app.get(['/api', '/api/index', '/api/health'], (_req, res) => {
     res.json({ ok: true, service: 'StudyCheck AI Backend', timestamp: new Date().toISOString() });
   });
@@ -1330,6 +1405,9 @@ export function createApiApp(): express.Express {
   });
 
   // --- Super Admin Endpoints ---
+  app.get('/api/admin/visitors', requireSuperAdmin, (_req, res) => {
+    res.json({ visitorStats: getVisitorStats() });
+  });
   app.get('/api/admin/overview', requireSuperAdmin, async (req, res) => {
     const user = req.authUser!;
     try {
@@ -1408,6 +1486,7 @@ export function createApiApp(): express.Express {
         },
         experienceRatingConfig: getExperienceRatingConfig(),
         experienceRatingCount: listStoredExperienceRatings().length,
+        visitorStats: getVisitorStats(),
         usageStats,
         auditLogs,
         singleKeyStatus: mistralStatus,

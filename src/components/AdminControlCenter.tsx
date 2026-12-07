@@ -267,6 +267,14 @@ export const AdminControlCenter: React.FC = () => {
     perUserToday: Array<{ uid: string; email: string; requests: number; analyses: number; blocked: number; tokens: number }>;
   } | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [visitorStats, setVisitorStats] = useState<{
+    totalVisits: number;
+    uniqueIps: number;
+    lastSeenAt: string | null;
+    dedupWindowMinutes: number;
+    visitsByIp: Array<{ ip: string; visits: number; lastSeenAt: string }>;
+  } | null>(null);
+
   const [singleKeyStatus, setSingleKeyStatus] = useState<SingleApiKeyStatus | null>(null);
   const [providerKeys, setProviderKeys] = useState<ProviderKeysStatus | null>(null);
   const [coldStartReadiness, setColdStartReadiness] = useState<ColdStartReadinessReport | null>(null);
@@ -539,6 +547,7 @@ export const AdminControlCenter: React.FC = () => {
       setAuditLogs(data.auditLogs || []);
       setSingleKeyStatus(data.singleKeyStatus || data.providerKeys?.mistral || null);
       setProviderKeys(data.providerKeys || null);
+      setVisitorStats(data.visitorStats || null);
       setColdStartReadiness(data.coldStartReadiness || null);
       setGeminiConfigured(Boolean(data.geminiConfigured || data.coldStartReadiness?.providers?.gemini?.configuredNow));
       setMistralConfigured(Boolean(data.mistralConfigured || data.providerKeys?.mistral?.configured));
@@ -2372,6 +2381,32 @@ export const AdminControlCenter: React.FC = () => {
                   </p>
                 </GlassSurface>
               </div>
+              <GlassSurface className="rounded-3xl p-6 space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Lượt truy cập hệ thống</p>
+                    <p className="font-mono text-2xl font-bold text-violet-700 dark:text-violet-400 tabular-nums mt-1">
+                      {(visitorStats?.totalVisits ?? 0).toLocaleString('vi-VN')}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                      {(visitorStats?.uniqueIps ?? 0).toLocaleString('vi-VN')} IP duy nhất · chống lặp {visitorStats?.dedupWindowMinutes ?? 30} phút
+                    </p>
+                  </div>
+                  <Globe className="w-5 h-5 text-violet-500" />
+                </div>
+                <div className="border-t border-slate-200/70 dark:border-slate-700/70 pt-3">
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">Top IP truy cập</p>
+                  <div className="space-y-1.5 max-h-40 overflow-auto">
+                    {(visitorStats?.visitsByIp || []).slice(0, 8).map((item) => (
+                      <div key={item.ip} className="flex items-center justify-between gap-3 text-xs">
+                        <span className="font-mono text-slate-600 dark:text-slate-300 truncate">{item.ip}</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">{item.visits} lượt</span>
+                      </div>
+                    ))}
+                    {!visitorStats?.visitsByIp?.length && <p className="text-xs text-slate-500">Chưa có dữ liệu truy cập.</p>}
+                  </div>
+                </div>
+              </GlassSurface>
 
               {config && (
                 <GlassSurface className="rounded-3xl p-6 space-y-5">

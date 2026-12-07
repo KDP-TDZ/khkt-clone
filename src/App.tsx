@@ -58,6 +58,10 @@ const StudyCheckShell: React.FC = () => {
   } | null>(null);
 
   useEffect(() => {
+    void fetch('/api/visitor-ping', { method: 'GET', keepalive: true }).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
     const unsubscribe = subscribeExperienceRatingConfig((enabled) => {
       setExperienceRatingEnabled(enabled);
     });
