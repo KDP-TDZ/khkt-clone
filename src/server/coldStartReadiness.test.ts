@@ -41,21 +41,21 @@ function makeTestConfig(activeModel: string, fallbackModel: string): SystemAiCon
   };
 }
 
-test('detectProviderFromModelId identifies bearapi, mistral, groq, and cloudflare models accurately', () => {
-  assert.equal(detectProviderFromModelId('bear:claude-sonnet-5'), 'bearapi');
-  assert.equal(detectProviderFromModelId('bear:gpt-5.6-sol'), 'bearapi');
-  assert.equal(detectProviderFromModelId('gemini-3.8-flash'), 'bearapi');
+test('detectProviderFromModelId identifies gemini, mistral, groq, and cloudflare models accurately', () => {
+  assert.equal(detectProviderFromModelId('gemini:gemini-4-hydrogen'), 'gemini');
+  assert.equal(detectProviderFromModelId('gemini:gemini-3.6-flash'), 'gemini');
+  assert.equal(detectProviderFromModelId('gemini-3.8-flash'), 'gemini');
   assert.equal(detectProviderFromModelId('mistral:mistral-small-latest'), 'mistral');
   assert.equal(detectProviderFromModelId('groq:openai/gpt-oss-120b'), 'groq');
   assert.equal(detectProviderFromModelId('cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast'), 'cloudflare');
 });
 
-test('buildColdStartReadinessReport returns ready_24_7 when only BEARAPI_API_KEY and KEY_ENCRYPTION_SECRET are configured', () => {
+test('buildColdStartReadinessReport returns ready_24_7 when only GEMINI_API_KEY and KEY_ENCRYPTION_SECRET are configured', () => {
   const report = buildColdStartReadinessReport({
-    activeModel: 'bear:claude-sonnet-5',
+    activeModel: 'gemini:gemini-4-hydrogen',
     runtimePlatform: 'vercel',
     encryptionSecretConfigured: true,
-    bearapiEnvConfigured: true,
+    geminiEnvConfigured: true,
     mistralEnvConfigured: false,
     mistralAdminOverrideActive: false,
     groqEnvConfigured: false,
@@ -65,9 +65,9 @@ test('buildColdStartReadinessReport returns ready_24_7 when only BEARAPI_API_KEY
   });
 
   assert.equal(report.overallStatus, 'ready_24_7');
-  assert.equal(report.activeProvider, 'bearapi');
+  assert.equal(report.activeProvider, 'gemini');
   assert.equal(report.activeModelCoveredByEnv, true);
-  assert.equal(report.providers.bearapi?.survivesColdStartWhenAdminOffline, true);
+  assert.equal(report.providers.gemini?.survivesColdStartWhenAdminOffline, true);
   assert.equal(report.warnings.length, 0);
 });
 
@@ -145,28 +145,24 @@ test('buildColdStartReadinessReport returns ready_24_7 when active provider env 
   assert.equal(report.warnings.length, 0);
 });
 
-test('getColdStartEnvTemplate lists BearAPI first and required env var names without leaking any values or Gemini keys', () => {
+test('getColdStartEnvTemplate lists Gemini first and required official env var names without BearAPI', () => {
   const tpl = getColdStartEnvTemplate();
-  assert.match(tpl, /^BEARAPI_API_KEY=$/m);
+  assert.match(tpl, /^GEMINI_API_KEY=$/m);
   assert.match(tpl, /^MISTRAL_API_KEY=$/m);
   assert.match(tpl, /^GROQ_API_KEY=$/m);
   assert.match(tpl, /^CLOUDFLARE_ACCOUNT_ID=$/m);
   assert.match(tpl, /^CLOUDFLARE_API_TOKEN=$/m);
   assert.match(tpl, /^KEY_ENCRYPTION_SECRET=$/m);
   assert.match(tpl, /^ALLOWED_ORIGIN=$/m);
-  assert.equal(/GEMINI_API_KEY/i.test(tpl), false);
+  assert.equal(/BEARAPI/i.test(tpl), false);
 });
 
-test('executeRoutedAiTask routes cleanly across official Gemini + Mistral + Groq without requiring BearAPI', async () => {
-  const prevBear = process.env.BEARAPI_API_KEY;
+test('executeRoutedAiTask routes cleanly across official Gemini + Mistral + Groq', async () => {
   const prevGemini = process.env.GEMINI_API_KEY;
-  const prevLegacy = process.env.ENABLE_LEGACY_FREE_PROVIDERS;
   const prevMistral = process.env.MISTRAL_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
 
   try {
-    delete process.env.BEARAPI_API_KEY;
-    delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
     process.env.GEMINI_API_KEY = 'gemini_test_key_123456';
     process.env.MISTRAL_API_KEY = 'mistral_test_key_123456';
     process.env.GROQ_API_KEY = 'gsk_test_key_123456';
@@ -199,14 +195,9 @@ test('executeRoutedAiTask routes cleanly across official Gemini + Mistral + Groq
 
     assert.equal(gradeRes.modelId, 'gemini:gemini-4-hydrogen');
     assert.equal(quizRes.modelId.startsWith('groq:'), true);
-    assert.equal(attemptedModels.some((m) => m.startsWith('bear:')), false);
   } finally {
-    if (prevBear === undefined) delete process.env.BEARAPI_API_KEY;
-    else process.env.BEARAPI_API_KEY = prevBear;
     if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemini;
-    if (prevLegacy === undefined) delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
-    else process.env.ENABLE_LEGACY_FREE_PROVIDERS = prevLegacy;
     if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
     else process.env.MISTRAL_API_KEY = prevMistral;
     if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
@@ -214,17 +205,15 @@ test('executeRoutedAiTask routes cleanly across official Gemini + Mistral + Groq
   }
 });
 
-test('executeRoutedAiTask rescues immediately via env-configured Mistral provider after cold start when legacy providers are explicitly enabled', async () => {
-  const prevBear = process.env.BEARAPI_API_KEY;
-  const prevLegacy = process.env.ENABLE_LEGACY_FREE_PROVIDERS;
+test('executeRoutedAiTask rescues immediately via env-configured Mistral provider after cold start without needing extra feature flags', async () => {
+  const prevGemini = process.env.GEMINI_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
   const prevMistral = process.env.MISTRAL_API_KEY;
   const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
   const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
 
   try {
-    delete process.env.BEARAPI_API_KEY;
-    process.env.ENABLE_LEGACY_FREE_PROVIDERS = 'true';
+    delete process.env.GEMINI_API_KEY;
     delete process.env.GROQ_API_KEY;
     delete process.env.CLOUDFLARE_ACCOUNT_ID;
     delete process.env.CLOUDFLARE_API_TOKEN;
@@ -248,10 +237,8 @@ test('executeRoutedAiTask rescues immediately via env-configured Mistral provide
     assert.equal(attemptedModels[0].startsWith('mistral:'), true);
     assert.equal(attemptedModels.some((m) => m.startsWith('groq:')), false);
   } finally {
-    if (prevBear === undefined) delete process.env.BEARAPI_API_KEY;
-    else process.env.BEARAPI_API_KEY = prevBear;
-    if (prevLegacy === undefined) delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
-    else process.env.ENABLE_LEGACY_FREE_PROVIDERS = prevLegacy;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
     if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
     else process.env.GROQ_API_KEY = prevGroq;
     if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;

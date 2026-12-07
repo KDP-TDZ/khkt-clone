@@ -95,7 +95,7 @@ test('extractJsonStringFromModelOutput strips markdown fences and surrounding pr
   assert.equal(extractJsonStringFromModelOutput(''), '{}');
 });
 
-test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps optional BearAPI/Cloudflare entries', () => {
+test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps optional Cloudflare entries', () => {
   assert.equal(MODEL_CATALOG[0].provider, 'gemini');
   assert.equal(MODEL_CATALOG[0].modelId, 'gemini:gemini-4-hydrogen');
   const ids = MODEL_CATALOG.map((m) => m.modelId);
@@ -143,7 +143,7 @@ test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps 
   assert.equal(DEFAULT_TASK_MODELS.claim_validation.defaultModel, UNIFIED_VERIFY_MODEL);
   assert.equal(DEFAULT_TASK_MODELS.claim_validation.fallbackModel, 'gemini:gemini-3.6-flash');
 
-  // Quiz & fast tasks default to Groq -> Gemini 3.6 Flash (never BearAPI)
+  // Quiz & fast tasks default to Groq -> Gemini 3.6 Flash
   const auxiliaryTasks = [
     'subject_classification',
     'quiz_blueprint',

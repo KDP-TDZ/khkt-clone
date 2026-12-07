@@ -42,17 +42,6 @@ import {
   isCloudflareModelId,
 } from './cloudflareProvider.js';
 import {
-  callBearApiChatCompletion,
-  getBearApiFallbackGradeModel,
-  getBearApiFastModel,
-  getBearApiGradeModel,
-  getBearApiVerifyModel,
-  isBearApiConfigured,
-  isBearApiModelId,
-  isLegacyFreeProvidersEnabled,
-  normalizeBearApiModelId,
-} from './bearApiProvider.js';
-import {
   DEFAULT_TASK_MODELS,
   MODEL_CATALOG,
   UNIFIED_FALLBACK_MODEL,
@@ -63,10 +52,9 @@ import {
 export { DEFAULT_TASK_MODELS, MODEL_CATALOG, type ModelCatalogItem };
 
 /**
- * Core Verification tasks (Tab Kiểm định: Quét -> Chấm -> Dò) default 100% to BearAPI (3 models).
- * All other auxiliary tasks (Trắc nghiệm, Flashcard, Nhận diện môn, Giải thích, Phản hồi)
- * prioritize Free APIs (Groq / Mistral / Cloudflare) to save credits, and seamlessly fall back
- * to BearAPI Gemini 3.8 Flash on cold start if no free keys are configured.
+ * Core Verification tasks (Tab Kiểm định: Quét -> Chấm -> Dò) prioritize official Gemini -> Mistral -> Groq.
+ * Auxiliary tasks (Trắc nghiệm, Flashcard, Nhận diện môn, Giải thích, Phản hồi)
+ * prioritize Groq -> Gemini -> Mistral -> Cloudflare.
  */
 export const VERIFICATION_CORE_TASKS = new Set<AiTaskType>([
   'curriculum_extraction',
@@ -104,44 +92,12 @@ export function sanitizeStrongModelForTask(taskType: AiTaskType, modelId: string
   return GEMINI_PRIMARY_MODEL;
 }
 
-function defaultBearApiModelForTask(taskType: AiTaskType): string {
-  switch (taskType) {
-    case 'knowledge_analysis':
-    case 'completeness_analysis':
-      return getBearApiGradeModel();
-    case 'claim_validation':
-      return getBearApiVerifyModel();
-    default:
-      // curriculum_extraction (Quét OCR) & auxiliary cold-start fallback use cheapest/fastest model
-      return getBearApiFastModel();
-  }
-}
-
-function defaultBearApiFallbackForTask(taskType: AiTaskType, excludeModel?: string): string {
-  const candidates =
-    taskType === 'claim_validation'
-      ? [getBearApiFastModel(), getBearApiGradeModel()]
-      : taskType === 'knowledge_analysis' || taskType === 'completeness_analysis'
-        ? [getBearApiFallbackGradeModel(), getBearApiVerifyModel(), getBearApiFastModel()]
-        : [getBearApiGradeModel(), getBearApiVerifyModel(), getBearApiFastModel()];
-  return candidates.find((m) => m !== excludeModel) || getBearApiFastModel();
-}
-
-function isFreeProviderActiveForTask(
-  provider: 'mistral' | 'groq' | 'cloudflare',
-  taskType?: AiTaskType
+function isProviderConfiguredForTask(
+  provider: 'mistral' | 'groq' | 'cloudflare'
 ): boolean {
-  const configured =
-    provider === 'mistral'
-      ? isMistralConfigured()
-      : provider === 'groq'
-        ? isGroqConfigured()
-        : isCloudflareConfigured();
-  if (!configured) return false;
-  if (taskType && isVerificationCoreTask(taskType)) {
-    return isLegacyFreeProvidersEnabled();
-  }
-  return true;
+  if (provider === 'mistral') return isMistralConfigured();
+  if (provider === 'groq') return isGroqConfigured();
+  return isCloudflareConfigured();
 }
 
 function defaultGeminiModelForTask(taskType: AiTaskType): string {
@@ -198,13 +154,12 @@ function defaultCloudflareRescueModelForTask(taskType: AiTaskType): string {
 }
 
 /**
- * Normalize model IDs across official Gemini / Mistral / Groq, plus optional Cloudflare & BearAPI.
+ * Normalize model IDs across official Gemini / Mistral / Groq, plus optional Cloudflare.
  */
 export function normalizeSupportedModelId(modelId: string | null | undefined): string {
   const trimmed = String(modelId || '').trim();
   if (!trimmed) return UNIFIED_PRIMARY_MODEL;
   if (isGeminiModelId(trimmed)) return normalizeGeminiModelId(trimmed);
-  if (isBearApiModelId(trimmed)) return normalizeBearApiModelId(trimmed);
   if (isGroqModelId(trimmed)) return normalizeGroqModelId(trimmed);
   if (isCloudflareModelId(trimmed)) return trimmed;
   if (trimmed.toLowerCase().startsWith('@cf/')) return `cf:${trimmed}`;
@@ -276,7 +231,6 @@ const AUTH_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
 export function getProviderForModel(modelId: string): AiProviderId {
   if (isGeminiModelId(modelId)) return 'gemini';
-  if (isBearApiModelId(modelId)) return 'bearapi';
   if (isGroqModelId(modelId)) return 'groq';
   if (isCloudflareModelId(modelId)) return 'cloudflare';
   return 'mistral';
@@ -290,14 +244,6 @@ export function classifyProviderFailure(err: unknown): {
 } {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
-  if (msg.includes('BEARAPI_BILLING_REQUIRED')) {
-    return {
-      code: 'BEARAPI_BILLING_REQUIRED',
-      shouldCooldown: true,
-      cooldownStatus: 'billing_blocked',
-      cooldownMs: BILLING_COOLDOWN_MS,
-    };
-  }
   if (
     msg.includes('MISTRAL_BILLING_REQUIRED') ||
     msg.includes('HTTP 402') ||
@@ -421,7 +367,6 @@ export function getProviderHealthSnapshot(): Record<AiProviderId, ProviderHealth
     mistral: build('mistral', isMistralConfigured()),
     groq: build('groq', isGroqConfigured()),
     cloudflare: build('cloudflare', isCloudflareConfigured()),
-    bearapi: build('bearapi', isBearApiConfigured()),
   };
 }
 
@@ -514,25 +459,23 @@ export interface ResolvedModelDecision {
 
 function isProviderKeyConfigured(modelId: string): boolean {
   if (isGeminiModelId(modelId)) return isGeminiConfigured();
-  if (isBearApiModelId(modelId)) return isBearApiConfigured();
   if (isGroqModelId(modelId)) return isGroqConfigured();
   if (isCloudflareModelId(modelId)) return isCloudflareConfigured();
   if (isMistralModelId(modelId)) return isMistralConfigured();
   return false;
 }
 
-export function isModelProviderConfigured(modelId: string, taskType?: AiTaskType): boolean {
+export function isModelProviderConfigured(modelId: string): boolean {
   if (isGeminiModelId(modelId)) return isGeminiConfigured();
-  if (isBearApiModelId(modelId)) return isBearApiConfigured();
-  if (isGroqModelId(modelId)) return isFreeProviderActiveForTask('groq', taskType);
-  if (isCloudflareModelId(modelId)) return isFreeProviderActiveForTask('cloudflare', taskType);
-  if (isMistralModelId(modelId)) return isFreeProviderActiveForTask('mistral', taskType);
-  return isGeminiConfigured() || isFreeProviderActiveForTask('mistral', taskType) || isFreeProviderActiveForTask('groq', taskType);
+  if (isGroqModelId(modelId)) return isProviderConfiguredForTask('groq');
+  if (isCloudflareModelId(modelId)) return isProviderConfiguredForTask('cloudflare');
+  if (isMistralModelId(modelId)) return isProviderConfiguredForTask('mistral');
+  return isGeminiConfigured() || isProviderConfiguredForTask('mistral') || isProviderConfiguredForTask('groq');
 }
 
-export function isModelProviderHealthy(modelId: string, taskType?: AiTaskType): boolean {
+export function isModelProviderHealthy(modelId: string): boolean {
   return (
-    isModelProviderConfigured(modelId, taskType) &&
+    isModelProviderConfigured(modelId) &&
     !isProviderCoolingDown(getProviderForModel(modelId))
   );
 }
@@ -555,7 +498,7 @@ function pickConfiguredProviderModel(
     for (const prov of order) {
       if (strictStrong && prov === 'cloudflare') continue;
       const active =
-        prov === 'gemini' ? isGeminiConfigured() : isFreeProviderActiveForTask(prov, taskType);
+        prov === 'gemini' ? isGeminiConfigured() : isProviderConfiguredForTask(prov);
       if (!active) continue;
       if (requireHealthy && isProviderCoolingDown(prov)) continue;
       if (prov === 'gemini') {
@@ -583,15 +526,6 @@ function pickConfiguredProviderModel(
     return null;
   };
 
-  const pickBearApi = (): string => {
-    if (isBearApiModelId(normPreferred) && normPreferred !== excludeModel) {
-      return normPreferred;
-    }
-    const bearTaskModel = defaultBearApiModelForTask(taskType);
-    if (bearTaskModel !== excludeModel) return bearTaskModel;
-    return defaultBearApiFallbackForTask(taskType, excludeModel);
-  };
-
   // Official provider order:
   // - Strict strong grading/verifying: Gemini -> Groq (gpt-oss-120b) -> Mistral (mistral-large-latest) (no Cloudflare)
   // - OCR (curriculum_extraction): Gemini -> Mistral -> Groq -> Cloudflare
@@ -602,30 +536,19 @@ function pickConfiguredProviderModel(
       ? ['gemini', 'mistral', 'groq', 'cloudflare']
       : ['groq', 'gemini', 'mistral', 'cloudflare'];
 
-  if (isModelProviderHealthy(normPreferred, taskType) && normPreferred !== excludeModel) {
+  if (isModelProviderHealthy(normPreferred) && normPreferred !== excludeModel) {
     return normPreferred;
   }
-  if (isModelProviderHealthy(normActive, taskType) && normActive !== excludeModel) {
+  if (isModelProviderHealthy(normActive) && normActive !== excludeModel) {
     return normActive;
   }
 
   const healthyOfficial = pickFromOrder(officialOrder, true);
   if (healthyOfficial) return healthyOfficial;
 
-  if (isBearApiConfigured() && !isProviderCoolingDown('bearapi')) {
-    return pickBearApi();
-  }
-
   const anyOfficial = pickFromOrder(officialOrder, false);
   if (anyOfficial) return anyOfficial;
 
-  if (isBearApiConfigured()) {
-    return pickBearApi();
-  }
-
-  if (isBearApiModelId(normPreferred)) {
-    return defaultGeminiModelForTask(taskType);
-  }
   return normPreferred;
 }
 
@@ -634,50 +557,41 @@ export function resolveModelForTask(
   config: SystemAiConfig,
   consumeOverride?: () => void
 ): ResolvedModelDecision {
-  const bearConfigured = isBearApiConfigured();
   const taskCfg = config.taskModels?.[taskType] || DEFAULT_TASK_MODELS[taskType];
   const rawActive = normalizeSupportedModelId(config.activeModel || UNIFIED_PRIMARY_MODEL);
-  const activeFallbackDefault =
-    !bearConfigured && isBearApiModelId(rawActive) ? UNIFIED_PRIMARY_MODEL : rawActive;
+  const activeFallbackDefault = rawActive;
 
-  const rawDefault = sanitizeStrongModelForTask(
+  let modelId = sanitizeStrongModelForTask(
     taskType,
     taskCfg.defaultModel || activeFallbackDefault
   );
-  let modelId =
-    !bearConfigured && isBearApiModelId(rawDefault) ? activeFallbackDefault : rawDefault;
   let usedOverride = false;
 
   if (taskCfg.oneTimeOverrideModel && taskCfg.oneTimeOverrideModel.trim()) {
-    const normalizedOverride = sanitizeStrongModelForTask(taskType, taskCfg.oneTimeOverrideModel);
-    if (bearConfigured || !isBearApiModelId(normalizedOverride)) {
-      modelId = normalizedOverride;
-      usedOverride = true;
-      consumeOverride?.();
-    }
+    modelId = sanitizeStrongModelForTask(taskType, taskCfg.oneTimeOverrideModel);
+    usedOverride = true;
+    consumeOverride?.();
   }
 
-  const rawFallback = sanitizeStrongModelForTask(
+  let fallbackModelId = sanitizeStrongModelForTask(
     taskType,
     taskCfg.fallbackModel || UNIFIED_FALLBACK_MODEL
   );
-  let fallbackModelId =
-    !bearConfigured && isBearApiModelId(rawFallback) ? UNIFIED_FALLBACK_MODEL : rawFallback;
   if (isStrictStrongGradingTask(taskType)) {
     modelId = sanitizeStrongModelForTask(taskType, modelId);
     fallbackModelId = sanitizeStrongModelForTask(taskType, fallbackModelId);
   }
 
   // Bidirectionally route to whichever configured & healthy provider key is available for this task
-  if (!isModelProviderHealthy(modelId, taskType)) {
-    if (isModelProviderHealthy(fallbackModelId, taskType)) {
+  if (!isModelProviderHealthy(modelId)) {
+    if (isModelProviderHealthy(fallbackModelId)) {
       modelId = fallbackModelId;
     } else {
       modelId = pickConfiguredProviderModel(taskType, modelId, activeFallbackDefault);
     }
   }
 
-  if (!isModelProviderHealthy(fallbackModelId, taskType) || fallbackModelId === modelId) {
+  if (!isModelProviderHealthy(fallbackModelId) || fallbackModelId === modelId) {
     fallbackModelId = pickConfiguredProviderModel(
       taskType,
       fallbackModelId,
@@ -744,13 +658,6 @@ export async function executeRoutedAiTask<T>(params: {
     overrideConsumed = true;
   });
 
-  const hasOfficialKeyConfigured =
-    isGeminiConfigured() ||
-    isMistralConfigured() ||
-    isGroqConfigured() ||
-    isCloudflareConfigured();
-  const ignoreStaleBearModel = !isBearApiConfigured() && hasOfficialKeyConfigured;
-
   let requestedModel = preferredPrimaryModelId
     ? sanitizeStrongModelForTask(taskType, preferredPrimaryModelId)
     : decision.modelId;
@@ -758,26 +665,10 @@ export async function executeRoutedAiTask<T>(params: {
     ? sanitizeStrongModelForTask(taskType, preferredFallbackModelId)
     : decision.fallbackModelId;
 
-  if (ignoreStaleBearModel && isBearApiModelId(requestedModel)) {
-    requestedModel = pickConfiguredProviderModel(
-      taskType,
-      defaultGeminiModelForTask(taskType),
-      decision.modelId
-    );
-  }
-  if (ignoreStaleBearModel && isBearApiModelId(fallbackModelId)) {
-    fallbackModelId = pickConfiguredProviderModel(
-      taskType,
-      UNIFIED_FALLBACK_MODEL,
-      decision.fallbackModelId,
-      requestedModel
-    );
-  }
-
-  if (!strictModelLock && !isModelProviderHealthy(requestedModel, taskType)) {
+  if (!strictModelLock && !isModelProviderHealthy(requestedModel)) {
     requestedModel = pickConfiguredProviderModel(taskType, requestedModel, decision.modelId);
   }
-  if (!strictModelLock && (!isModelProviderHealthy(fallbackModelId, taskType) || fallbackModelId === requestedModel)) {
+  if (!strictModelLock && (!isModelProviderHealthy(fallbackModelId) || fallbackModelId === requestedModel)) {
     fallbackModelId = pickConfiguredProviderModel(
       taskType,
       fallbackModelId,
@@ -949,13 +840,11 @@ export async function executeRoutedAiTask<T>(params: {
         throw new Error(
           isGeminiModelId(requestedModel)
             ? 'GEMINI_API_KEY_UNCONFIGURED'
-            : isBearApiModelId(requestedModel)
-              ? 'BEARAPI_API_KEY_UNCONFIGURED'
-              : isGroqModelId(requestedModel)
-                ? 'GROQ_API_KEY_UNCONFIGURED'
-                : isCloudflareModelId(requestedModel)
-                  ? 'CLOUDFLARE_CREDENTIALS_UNCONFIGURED'
-                  : 'MISTRAL_API_KEY_UNCONFIGURED'
+            : isGroqModelId(requestedModel)
+              ? 'GROQ_API_KEY_UNCONFIGURED'
+              : isCloudflareModelId(requestedModel)
+                ? 'CLOUDFLARE_CREDENTIALS_UNCONFIGURED'
+                : 'MISTRAL_API_KEY_UNCONFIGURED'
         );
       }
       // When fallback is active, transition immediately on transient 429/503 within Vercel's timeout budget,
@@ -1011,8 +900,6 @@ export async function executeRoutedAiTask<T>(params: {
         if (
           reason.includes('GRADING_JSON_INVALID') ||
           reason.includes('GEMINI_API_KEY_UNCONFIGURED') ||
-          reason.includes('BEARAPI_API_KEY_UNCONFIGURED') ||
-          reason.includes('BEARAPI_BILLING_REQUIRED') ||
           reason.includes('GROQ_API_KEY_UNCONFIGURED') ||
           reason.includes('MISTRAL_API_KEY_UNCONFIGURED') ||
           reason.includes('CLOUDFLARE_CREDENTIALS_UNCONFIGURED') ||
@@ -1055,7 +942,7 @@ export async function executeRoutedAiTask<T>(params: {
       }
 
       if (allowCrossProviderRescue && !isBudgetExhausted()) {
-        // Automatic failover across official trio (Gemini -> Mistral -> Groq), then optional Cloudflare & BearAPI
+        // Automatic failover across official trio (Gemini -> Mistral -> Groq), then optional Cloudflare
         const geminiHop: { provider: AiProviderId; configured: boolean; modelId: string } = {
           provider: 'gemini',
           configured: isGeminiConfigured(),
@@ -1063,29 +950,24 @@ export async function executeRoutedAiTask<T>(params: {
         };
         const mistralHop: { provider: AiProviderId; configured: boolean; modelId: string } = {
           provider: 'mistral',
-          configured: isFreeProviderActiveForTask('mistral', taskType),
+          configured: isProviderConfiguredForTask('mistral'),
           modelId: defaultMistralRescueModelForTask(taskType),
         };
         const groqHop: { provider: AiProviderId; configured: boolean; modelId: string } = {
           provider: 'groq',
-          configured: isFreeProviderActiveForTask('groq', taskType),
+          configured: isProviderConfiguredForTask('groq'),
           modelId: groqRescueModelId || defaultGroqRescueModelForTask(taskType),
         };
         const cloudflareHop: { provider: AiProviderId; configured: boolean; modelId: string } = {
           provider: 'cloudflare',
-          configured: isFreeProviderActiveForTask('cloudflare', taskType),
+          configured: isProviderConfiguredForTask('cloudflare'),
           modelId: defaultCloudflareRescueModelForTask(taskType),
         };
-        const bearHop: { provider: AiProviderId; configured: boolean; modelId: string } = {
-          provider: 'bearapi',
-          configured: isBearApiConfigured(),
-          modelId: defaultBearApiModelForTask(taskType),
-        };
         const rescueHops = isStrictStrongGradingTask(taskType)
-          ? [geminiHop, groqHop, mistralHop, bearHop]
+          ? [geminiHop, groqHop, mistralHop]
           : isVerificationCoreTask(taskType)
-            ? [geminiHop, mistralHop, groqHop, cloudflareHop, bearHop]
-            : [groqHop, geminiHop, mistralHop, cloudflareHop, bearHop];
+            ? [geminiHop, mistralHop, groqHop, cloudflareHop]
+            : [groqHop, geminiHop, mistralHop, cloudflareHop];
 
         for (const hop of rescueHops) {
           if (isBudgetExhausted()) break;
@@ -1188,39 +1070,6 @@ export async function testModelConnectivity(modelId: string): Promise<{
         latencyMs: Date.now() - start,
         message: text
           ? `Model ${effectiveModel} (Google Gemini Chính hãng) hoạt động bình thường (${Date.now() - start}ms).`
-          : `Model ${targetModel} trả về nội dung rỗng.`,
-      };
-    }
-
-    if (isBearApiModelId(targetModel)) {
-      if (!isBearApiConfigured()) {
-        return {
-          ok: false,
-          modelId: targetModel,
-          latencyMs: Date.now() - start,
-          message:
-            'Chưa cấu hình BEARAPI_API_KEY trong biến môi trường máy chủ (Vercel Environment Variables).',
-        };
-      }
-      const resp = await callWithTimeout(
-        (signal) =>
-          callBearApiChatCompletion({
-            modelId: targetModel,
-            prompt: 'Trả lời duy nhất 1 từ: OK',
-            maxOutputTokens: 256,
-            reasoningEffort: 'low',
-            signal,
-          }),
-        40_000
-      );
-      const text = (resp.text || '').trim();
-      const effectiveModel = resp.resolvedModel || targetModel;
-      return {
-        ok: Boolean(text),
-        modelId: effectiveModel,
-        latencyMs: Date.now() - start,
-        message: text
-          ? `Model ${effectiveModel} (BearAPI · Ưu tiên #1) hoạt động bình thường (${Date.now() - start}ms).`
           : `Model ${targetModel} trả về nội dung rỗng.`,
       };
     }

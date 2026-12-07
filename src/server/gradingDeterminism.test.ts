@@ -318,8 +318,6 @@ test(
   'executeRoutedAiTask strictModelLock blocks silent cross-provider fallback and throws STRICT_GRADING_MODEL_UNAVAILABLE',
   withEnv(
     {
-      BEARAPI_API_KEY: undefined,
-      ENABLE_LEGACY_FREE_PROVIDERS: 'true',
       GROQ_API_KEY: 'gsk_test_strict_1',
       MISTRAL_API_KEY: 'mistral_test_strict_1',
     },
@@ -351,8 +349,6 @@ test(
   'executeRoutedAiTask cache hits preserve actualModel, usedFallback=true, and systemFingerprint when fallback ran',
   withEnv(
     {
-      BEARAPI_API_KEY: undefined,
-      ENABLE_LEGACY_FREE_PROVIDERS: 'true',
       GROQ_API_KEY: 'gsk_test_fb_1',
       MISTRAL_API_KEY: 'mistral_test_fb_1',
     },
@@ -406,8 +402,6 @@ test(
   '10x Repeatability Harness: grading the same document 10 times yields 100% identical scores, claims, rubric, and audit provenance',
   withEnv(
     {
-      BEARAPI_API_KEY: undefined,
-      ENABLE_LEGACY_FREE_PROVIDERS: 'true',
       GROQ_API_KEY: 'gsk_test_repeat_10x',
       MISTRAL_API_KEY: undefined,
     },

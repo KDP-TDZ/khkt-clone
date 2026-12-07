@@ -111,36 +111,6 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     supportsMultimodal: false,
     supportsGoogleSearch: false,
   },
-  {
-    modelId: 'bear:gpt-6-sol',
-    displayName: 'BearAPI · GPT-6 Sol (Tùy chọn mở rộng)',
-    provider: 'bearapi',
-    tier: 'paid',
-    strengths:
-      'Tùy chọn trả phí mở rộng (chỉ kích hoạt khi máy chủ cấu hình BEARAPI_API_KEY).',
-    supportsMultimodal: true,
-    supportsGoogleSearch: false,
-  },
-  {
-    modelId: 'bear:gpt-5.6-sol',
-    displayName: 'BearAPI · GPT-5.6 Sol (Tùy chọn mở rộng)',
-    provider: 'bearapi',
-    tier: 'paid',
-    strengths:
-      'Tùy chọn đối soát trả phí (chỉ kích hoạt khi máy chủ cấu hình BEARAPI_API_KEY).',
-    supportsMultimodal: true,
-    supportsGoogleSearch: false,
-  },
-  {
-    modelId: 'bear:gemini-3.8-flash',
-    displayName: 'BearAPI · Gemini 3.8 Flash (Tùy chọn mở rộng)',
-    provider: 'bearapi',
-    tier: 'paid',
-    strengths:
-      'Tùy chọn OCR trả phí qua BearAPI (chỉ kích hoạt khi cấu hình BEARAPI_API_KEY).',
-    supportsMultimodal: true,
-    supportsGoogleSearch: false,
-  },
 ];
 
 // Official 3-provider defaults: Google Gemini + Mistral + Groq
@@ -152,10 +122,9 @@ export const UNIFIED_FAST_MODEL = 'gemini:gemini-3.6-flash';
 export const TASK_MODELS_SCHEMA_VERSION = 'v8.1_gemini4_hydrogen';
 
 /**
- * Default routing across official APIs (Google Gemini + Mistral + Groq):
+ * Default routing across official APIs (Google Gemini + Mistral + Groq, plus optional Cloudflare):
  * - Knowledge verification & OCR: primary `gemini:gemini-4-hydrogen`, fallback `gemini:gemini-3.6-flash` (then Mistral/Groq).
  * - Quiz generation & fast tasks: primary `groq:...`, fallback `gemini:gemini-3.6-flash`.
- * BearAPI is strictly optional and never required when BEARAPI_API_KEY is unset.
  */
 export const DEFAULT_TASK_MODELS: Record<AiTaskType, TaskModelConfig> = {
   // === KIỂM ĐỊNH KIẾN THỨC & OCR: Gemini 4 Hydrogen -> Gemini 3.6 Flash -> Mistral/Groq ===

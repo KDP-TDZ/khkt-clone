@@ -73,7 +73,6 @@ export interface AdaptiveTextPageLike {
 
 export interface ConfiguredProvidersMap {
   gemini?: boolean;
-  bearapi?: boolean;
   mistral: boolean;
   groq: boolean;
   cloudflare: boolean;
@@ -693,15 +692,8 @@ export function selectSecondGraderModel(params: {
   configuredProviders: ConfiguredProvidersMap;
 }): { primaryModel: string; fallbackModel: string; primaryProvider: AiProviderId } {
   const { slot1Provider, configuredProviders } = params;
-  if (slot1Provider === 'bearapi' || (configuredProviders.bearapi && !configuredProviders.mistral && !configuredProviders.groq && !configuredProviders.cloudflare)) {
-    return {
-      primaryModel: 'bear:claude-sonnet-5',
-      fallbackModel: 'bear:gpt-6-sol',
-      primaryProvider: 'bearapi',
-    };
-  }
   const modelForGraderProvider = (p: AiProviderId): string => {
-    if (p === 'bearapi') return 'bear:claude-sonnet-5';
+    if (p === 'gemini') return GEMINI_STRONG_VERIFY_MODEL;
     if (p === 'cloudflare') return CF_GRADE_MODEL;
     if (p === 'groq') return GROQ_GRADE_FALLBACK_MODEL;
     return MISTRAL_GRADE_MODEL;
@@ -742,19 +734,8 @@ export function selectSecondGraderModel(params: {
  */
 export function detectProviderIdFromModel(modelId: string): AiProviderId {
   const clean = String(modelId || '').trim().toLowerCase();
-  if (clean.startsWith('gemini:')) {
+  if (clean.startsWith('gemini:') || clean.startsWith('gemini-')) {
     return 'gemini';
-  }
-  if (
-    clean.startsWith('bear:') ||
-    clean.startsWith('bearapi:') ||
-    clean.startsWith('claude-') ||
-    clean.startsWith('gpt-5') ||
-    clean.startsWith('gpt-6') ||
-    clean.startsWith('gemini-3.8') ||
-    clean.startsWith('gemini-4')
-  ) {
-    return 'bearapi';
   }
   if (clean.startsWith('groq:')) return 'groq';
   if (clean.startsWith('cf:') || clean.startsWith('cloudflare:') || clean.startsWith('@cf/')) {
@@ -778,18 +759,6 @@ export function selectCrossProviderVerifierModel(params: {
   slot1VerifyModel?: string;
 }): { primaryModel: string; fallbackModel: string; primaryProvider: AiProviderId } {
   const { gradedByProvider, gradedByProviders, configuredProviders } = params;
-
-  if (
-    configuredProviders.bearapi &&
-    (gradedByProvider === 'bearapi' ||
-      (!configuredProviders.gemini && !configuredProviders.mistral && !configuredProviders.groq))
-  ) {
-    return {
-      primaryModel: 'bear:gpt-5.6-sol',
-      fallbackModel: 'bear:gemini-3.8-flash',
-      primaryProvider: 'bearapi',
-    };
-  }
 
   const excludedSet = new Set<AiProviderId>([
     gradedByProvider,

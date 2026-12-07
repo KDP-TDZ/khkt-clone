@@ -1205,33 +1205,6 @@ var MODEL_CATALOG = [
     strengths: "D\u1EF1 ph\xF2ng si\xEAu nh\u1EB9 cho flashcard v\xE0 ph\xE2n t\xEDch ph\u1EA3n h\u1ED3i.",
     supportsMultimodal: false,
     supportsGoogleSearch: false
-  },
-  {
-    modelId: "bear:gpt-6-sol",
-    displayName: "BearAPI \xB7 GPT-6 Sol (T\xF9y ch\u1ECDn m\u1EDF r\u1ED9ng)",
-    provider: "bearapi",
-    tier: "paid",
-    strengths: "T\xF9y ch\u1ECDn tr\u1EA3 ph\xED m\u1EDF r\u1ED9ng (ch\u1EC9 k\xEDch ho\u1EA1t khi m\xE1y ch\u1EE7 c\u1EA5u h\xECnh BEARAPI_API_KEY).",
-    supportsMultimodal: true,
-    supportsGoogleSearch: false
-  },
-  {
-    modelId: "bear:gpt-5.6-sol",
-    displayName: "BearAPI \xB7 GPT-5.6 Sol (T\xF9y ch\u1ECDn m\u1EDF r\u1ED9ng)",
-    provider: "bearapi",
-    tier: "paid",
-    strengths: "T\xF9y ch\u1ECDn \u0111\u1ED1i so\xE1t tr\u1EA3 ph\xED (ch\u1EC9 k\xEDch ho\u1EA1t khi m\xE1y ch\u1EE7 c\u1EA5u h\xECnh BEARAPI_API_KEY).",
-    supportsMultimodal: true,
-    supportsGoogleSearch: false
-  },
-  {
-    modelId: "bear:gemini-3.8-flash",
-    displayName: "BearAPI \xB7 Gemini 3.8 Flash (T\xF9y ch\u1ECDn m\u1EDF r\u1ED9ng)",
-    provider: "bearapi",
-    tier: "paid",
-    strengths: "T\xF9y ch\u1ECDn OCR tr\u1EA3 ph\xED qua BearAPI (ch\u1EC9 k\xEDch ho\u1EA1t khi c\u1EA5u h\xECnh BEARAPI_API_KEY).",
-    supportsMultimodal: true,
-    supportsGoogleSearch: false
   }
 ];
 var UNIFIED_PRIMARY_MODEL = "gemini:gemini-4-hydrogen";
@@ -1564,11 +1537,8 @@ function mergeGradedHalves(part1, part2) {
 }
 function detectProviderIdFromModel(modelId) {
   const clean = String(modelId || "").trim().toLowerCase();
-  if (clean.startsWith("gemini:")) {
+  if (clean.startsWith("gemini:") || clean.startsWith("gemini-")) {
     return "gemini";
-  }
-  if (clean.startsWith("bear:") || clean.startsWith("bearapi:") || clean.startsWith("claude-") || clean.startsWith("gpt-5") || clean.startsWith("gpt-6") || clean.startsWith("gemini-3.8") || clean.startsWith("gemini-4")) {
-    return "bearapi";
   }
   if (clean.startsWith("groq:")) return "groq";
   if (clean.startsWith("cf:") || clean.startsWith("cloudflare:") || clean.startsWith("@cf/")) {
@@ -1578,13 +1548,6 @@ function detectProviderIdFromModel(modelId) {
 }
 function selectCrossProviderVerifierModel(params) {
   const { gradedByProvider, gradedByProviders, configuredProviders } = params;
-  if (configuredProviders.bearapi && (gradedByProvider === "bearapi" || !configuredProviders.gemini && !configuredProviders.mistral && !configuredProviders.groq)) {
-    return {
-      primaryModel: "bear:gpt-5.6-sol",
-      fallbackModel: "bear:gemini-3.8-flash",
-      primaryProvider: "bearapi"
-    };
-  }
   const excludedSet = /* @__PURE__ */ new Set([
     gradedByProvider,
     ...Array.isArray(gradedByProviders) ? gradedByProviders : []
@@ -3487,35 +3450,25 @@ function resolveScopedApiKeyForStage(provider, stage, slot) {
 }
 function getColdStartEnvTemplate() {
   return [
-    "# BearAPI (M\u1EB7c \u0111\u1ECBnh #1 cho Tab Ki\u1EC3m \u0111\u1ECBnh: Qu\xE9t -> Ch\u1EA5m -> D\xF2 \u2014 ch\u1EC9 c\u1EA7n 1 API key duy nh\u1EA5t)",
-    "BEARAPI_API_KEY=",
-    "# BEARAPI_BASE_URL=https://api.bearapiai.com/v1",
-    "# 3 model m\u1EB7c \u0111\u1ECBnh c\u1EE7a BearAPI (kh\xF4ng c\u1EA7n ch\u1EC9nh n\u1EBFu d\xF9ng c\u1EA5u h\xECnh chu\u1EA9n):",
-    "# BEARAPI_VISION_MODEL=bear:gemini-3.8-flash   (Qu\xE9t OCR \u1EA3nh)",
-    "# BEARAPI_GRADE_MODEL=bear:gpt-6-sol          (Ch\u1EA5m ch\xEDnh)",
-    "# BEARAPI_VERIFY_MODEL=bear:gpt-5.6-sol        (D\xF2 ph\u1EA3n bi\u1EC7n & d\u1EF1 ph\xF2ng Ch\u1EA5m)",
-    "# BEARAPI_GRADE_EFFORT=low",
-    "# BEARAPI_VERIFY_MODE=smart",
+    "# Google Gemini (Ch\xEDnh h\xE3ng \u2014 M\u1EB7c \u0111\u1ECBnh #1 cho Ki\u1EC3m \u0111\u1ECBnh & OCR)",
+    "GEMINI_API_KEY=",
     "",
     "# Kh\xF3a b\xED m\u1EADt ng\u1EABu nhi\xEAn (t\u1ED1i thi\u1EC3u 32 k\xFD t\u1EF1) \u0111\u1EC3 b\u1EA3o v\u1EC7 c\u1EA5u h\xECnh khi server kh\u1EDFi \u0111\u1ED9ng l\u1EA1i",
     "KEY_ENCRYPTION_SECRET=",
     "# T\xEAn mi\u1EC1n web production c\u1EE7a b\u1EA1n (n\u1EBFu frontend v\xE0 backend kh\xE1c domain)",
     "ALLOWED_ORIGIN=",
     "",
-    "# API Free (T\u1EF1 \u0111\u1ED9ng d\xF9ng cho c\xE1c tab ngo\xE0i Ki\u1EC3m \u0111\u1ECBnh nh\u01B0 Tr\u1EAFc nghi\u1EC7m/Flashcard; n\u1EBFu b\u1ECF tr\u1ED1ng s\u1EBD t\u1EF1 fallback sang BearAPI nh\u1EB9 l\xFAc cold start)",
-    "GROQ_API_KEY=",
+    "# Mistral AI, Groq & Cloudflare Workers AI (Ch\xEDnh h\xE3ng \u2014 D\u1EF1 ph\xF2ng ch\xE9o & Tr\u1EAFc nghi\u1EC7m/Flashcard)",
     "MISTRAL_API_KEY=",
+    "GROQ_API_KEY=",
     "CLOUDFLARE_ACCOUNT_ID=",
     "CLOUDFLARE_API_TOKEN="
   ].join("\n");
 }
 function detectProviderFromModelId(modelId) {
   const lower = (modelId || "").trim().toLowerCase();
-  if (lower.startsWith("gemini:")) {
+  if (lower.startsWith("gemini:") || lower.startsWith("gemini-")) {
     return "gemini";
-  }
-  if (lower.startsWith("bear:") || lower.startsWith("bearapi:") || lower.startsWith("claude-") || lower.startsWith("gpt-5") || lower.startsWith("gpt-6") || lower.startsWith("gemini-3.8") || lower.startsWith("gemini-4")) {
-    return "bearapi";
   }
   if (lower.startsWith("groq:")) return "groq";
   if (lower.startsWith("cf:") || lower.startsWith("cloudflare:") || lower.startsWith("@cf/")) {
@@ -3526,7 +3479,6 @@ function detectProviderFromModelId(modelId) {
 function buildColdStartReadinessReport(input) {
   const activeProvider = detectProviderFromModelId(input.activeModel);
   const geminiEnv = Boolean(input.geminiEnvConfigured);
-  const bearapiEnv = Boolean(input.bearapiEnvConfigured);
   const gemini = {
     provider: "gemini",
     label: "Google Gemini (Ch\xEDnh h\xE3ng)",
@@ -3535,15 +3487,6 @@ function buildColdStartReadinessReport(input) {
     adminOverrideActive: false,
     configuredNow: geminiEnv,
     survivesColdStartWhenAdminOffline: geminiEnv
-  };
-  const bearapi = {
-    provider: "bearapi",
-    label: "BearAPI (T\xF9y ch\u1ECDn)",
-    envVarNames: ["BEARAPI_API_KEY"],
-    envConfigured: bearapiEnv,
-    adminOverrideActive: false,
-    configuredNow: bearapiEnv,
-    survivesColdStartWhenAdminOffline: bearapiEnv
   };
   const mistral = {
     provider: "mistral",
@@ -3572,14 +3515,14 @@ function buildColdStartReadinessReport(input) {
     configuredNow: input.cloudflareEnvConfigured || input.cloudflareAdminOverrideActive,
     survivesColdStartWhenAdminOffline: input.cloudflareEnvConfigured
   };
-  const providers = { gemini, bearapi, mistral, groq, cloudflare };
+  const providers = { gemini, mistral, groq, cloudflare };
   const activeProviderInfo = providers[activeProvider];
-  const activeModelCoveredByEnv = activeProviderInfo.envConfigured || gemini.envConfigured || bearapi.envConfigured;
-  const anyProviderCoveredByEnv = gemini.envConfigured || bearapi.envConfigured || mistral.envConfigured || groq.envConfigured || cloudflare.envConfigured;
+  const activeModelCoveredByEnv = activeProviderInfo.envConfigured || gemini.envConfigured;
+  const anyProviderCoveredByEnv = gemini.envConfigured || mistral.envConfigured || groq.envConfigured || cloudflare.envConfigured;
   const warnings = [];
   if (!anyProviderCoveredByEnv) {
     warnings.push(
-      "Ch\u01B0a c\xF3 API key n\xE0o trong bi\u1EBFn m\xF4i tr\u01B0\u1EDDng m\xE1y ch\u1EE7 (BEARAPI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY / CLOUDFLARE_*). Khi Vercel ho\u1EB7c Render t\u1EF1 ng\u1EE7 v\xE0 kh\u1EDFi \u0111\u1ED9ng l\u1EA1i l\xFAc Admin ngo\u1EA1i tuy\u1EBFn, h\u1ECDc sinh s\u1EBD g\u1EB7p l\u1ED7i 503."
+      "Ch\u01B0a c\xF3 API key n\xE0o trong bi\u1EBFn m\xF4i tr\u01B0\u1EDDng m\xE1y ch\u1EE7 (GEMINI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY / CLOUDFLARE_*). Khi Vercel ho\u1EB7c Render t\u1EF1 ng\u1EE7 v\xE0 kh\u1EDFi \u0111\u1ED9ng l\u1EA1i l\xFAc Admin ngo\u1EA1i tuy\u1EBFn, h\u1ECDc sinh s\u1EBD g\u1EB7p l\u1ED7i 503."
     );
   } else if (!activeModelCoveredByEnv) {
     warnings.push(
@@ -3623,7 +3566,7 @@ function evaluateColdStartReadiness(activeModel) {
     activeModel,
     runtimePlatform,
     encryptionSecretConfigured: isPersistentEncryptionSecretConfigured(),
-    bearapiEnvConfigured: Boolean(String(process.env.BEARAPI_API_KEY || "").trim()),
+    geminiEnvConfigured: Boolean(String(process.env.GEMINI_API_KEY || "").trim()),
     mistralEnvConfigured: Boolean(getEnvFallbackMistralKey()),
     mistralAdminOverrideActive: Boolean(cachedMistralKey?.rawKey),
     groqEnvConfigured: Boolean(getEnvFallbackGroqKey()),
@@ -4657,512 +4600,6 @@ ${params.prompt}` : params.prompt;
   throw new Error(`Cloudflare Workers AI error (HTTP ${lastStatus}): ${lastErrText.slice(0, 200)}`);
 }
 
-// src/server/bearApiProvider.ts
-var DEFAULT_BEARAPI_BASE_URL = "https://api.bearapiai.com/v1";
-var BEARAPI_DEFAULT_GRADE_MODEL = "bear:gpt-6-sol";
-var BEARAPI_DEFAULT_VERIFY_MODEL = "bear:gpt-5.6-sol";
-var BEARAPI_DEFAULT_VISION_MODEL = "bear:gemini-3.8-flash";
-var KNOWN_BEARAPI_MODEL_PREFIXES = [
-  "claude-",
-  "gpt-5",
-  "gpt-6",
-  "gemini-3.8",
-  "gemini-4"
-];
-function isLegacyFreeProvidersEnabled() {
-  return String(process.env.ENABLE_LEGACY_FREE_PROVIDERS || "").trim().toLowerCase() !== "false";
-}
-function getBearApiBaseUrl() {
-  const raw = String(process.env.BEARAPI_BASE_URL || DEFAULT_BEARAPI_BASE_URL).trim();
-  return raw.replace(/\/+$/, "");
-}
-function getBearApiChatCompletionsUrl() {
-  const base = getBearApiBaseUrl();
-  if (base.endsWith("/chat/completions")) return base;
-  return `${base}/chat/completions`;
-}
-function getBearApiKey() {
-  return String(
-    process.env.BEARAPI_API_KEY || process.env.BEAR_API_KEY || process.env.BEARAPIAI_API_KEY || ""
-  ).trim();
-}
-function isBearApiConfigured() {
-  return getBearApiKey().length > 0;
-}
-function isBearApiModelId(modelId) {
-  const clean = String(modelId || "").trim().toLowerCase();
-  if (!clean) return false;
-  if (clean.startsWith("bear:") || clean.startsWith("bearapi:")) return true;
-  if (clean.startsWith("gemini:") || clean.startsWith("mistral:") || clean.startsWith("groq:") || clean.startsWith("cf:") || clean.startsWith("cloudflare:")) {
-    return false;
-  }
-  return KNOWN_BEARAPI_MODEL_PREFIXES.some((prefix) => clean.startsWith(prefix));
-}
-function stripBearApiPrefix(modelId) {
-  const trimmed = String(modelId || "").trim();
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith("bear:")) return trimmed.slice(5).trim();
-  if (lower.startsWith("bearapi:")) return trimmed.slice(8).trim();
-  return trimmed;
-}
-function normalizeBearApiModelId(modelId) {
-  const raw = stripBearApiPrefix(modelId);
-  if (!raw) return getBearApiGradeModel();
-  return `bear:${raw}`;
-}
-function getBearApiGradeModel() {
-  const envVal = String(process.env.BEARAPI_GRADE_MODEL || "").trim();
-  return envVal ? normalizeBearApiModelId(envVal) : BEARAPI_DEFAULT_GRADE_MODEL;
-}
-function getBearApiFallbackGradeModel() {
-  const envVal = String(process.env.BEARAPI_FALLBACK_GRADE_MODEL || "").trim();
-  return envVal ? normalizeBearApiModelId(envVal) : getBearApiVerifyModel();
-}
-function getBearApiVerifyModel() {
-  const envVal = String(process.env.BEARAPI_VERIFY_MODEL || "").trim();
-  return envVal ? normalizeBearApiModelId(envVal) : BEARAPI_DEFAULT_VERIFY_MODEL;
-}
-function getBearApiVisionModel() {
-  const envVal = String(process.env.BEARAPI_VISION_MODEL || "").trim();
-  return envVal ? normalizeBearApiModelId(envVal) : BEARAPI_DEFAULT_VISION_MODEL;
-}
-function getBearApiFastModel() {
-  const envVal = String(process.env.BEARAPI_FAST_MODEL || "").trim();
-  return envVal ? normalizeBearApiModelId(envVal) : getBearApiVisionModel();
-}
-function parseReasoningEffort(raw, fallback) {
-  const v = String(raw || "").trim().toLowerCase();
-  if (v === "none" || v === "minimal" || v === "low" || v === "medium") {
-    return v;
-  }
-  return fallback;
-}
-function getBearApiGradeEffort() {
-  return parseReasoningEffort(process.env.BEARAPI_GRADE_EFFORT, "low");
-}
-function getBearApiVerifyEffort() {
-  return parseReasoningEffort(process.env.BEARAPI_VERIFY_EFFORT, "minimal");
-}
-var modelCapabilityCache = /* @__PURE__ */ new Map();
-function isBearApiStreamingEnabled() {
-  const raw = String(process.env.BEARAPI_STREAM || "").trim().toLowerCase();
-  if (raw === "false" || raw === "0" || raw === "off") return false;
-  return true;
-}
-function buildUserContent3(prompt, images) {
-  if (!images || images.length === 0) return prompt;
-  const parts = [];
-  for (const img of images) {
-    const rawB64 = img.base64Data ?? img.base64 ?? "";
-    const cleanBase64 = rawB64.replace(/^data:[^;]+;base64,/, "");
-    if (!cleanBase64) continue;
-    const mime = img.mimeType || "image/jpeg";
-    parts.push({
-      type: "image_url",
-      image_url: {
-        url: `data:${mime};base64,${cleanBase64}`
-      }
-    });
-  }
-  parts.push({ type: "text", text: prompt });
-  return parts;
-}
-function extractTextFromContentField2(rawContent) {
-  if (typeof rawContent === "string") return rawContent;
-  if (Array.isArray(rawContent)) {
-    return rawContent.map((part) => {
-      if (typeof part === "string") return part;
-      if (part && typeof part === "object" && typeof part.text === "string") {
-        return part.text;
-      }
-      return "";
-    }).join("");
-  }
-  return "";
-}
-function applySseDataLine(line, acc, rawModel) {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith(":")) return;
-  if (!trimmed.startsWith("data:")) return;
-  const payloadStr = trimmed.slice(5).trim();
-  if (!payloadStr) return;
-  if (payloadStr === "[DONE]") {
-    acc.done = true;
-    return;
-  }
-  let chunk;
-  try {
-    chunk = JSON.parse(payloadStr);
-  } catch {
-    return;
-  }
-  if (typeof chunk?.error === "string" && chunk.error.trim()) {
-    throw new Error(`BearAPI stream error (${rawModel}): ${chunk.error}`);
-  }
-  if (chunk?.error && typeof chunk.error === "object" && chunk.error.message) {
-    throw new Error(`BearAPI stream error (${rawModel}): ${chunk.error.message}`);
-  }
-  if (chunk.model) acc.model = chunk.model;
-  if (chunk.system_fingerprint) acc.systemFingerprint = chunk.system_fingerprint;
-  if (chunk.usage) acc.usage = chunk.usage;
-  if (chunk.type === "response.completed" || chunk.type === "message_stop") {
-    if (chunk.response?.model && !acc.model) acc.model = chunk.response.model;
-    if (chunk.response?.usage && !acc.usage) {
-      const ru = chunk.response.usage;
-      const pt = ru.prompt_tokens ?? ru.input_tokens ?? 0;
-      const ct = ru.completion_tokens ?? ru.output_tokens ?? 0;
-      acc.usage = {
-        prompt_tokens: pt,
-        completion_tokens: ct,
-        total_tokens: ru.total_tokens ?? pt + ct
-      };
-    }
-    if (acc.contentParts.length === 0 && chunk.response) {
-      if (typeof chunk.response.output_text === "string" && chunk.response.output_text) {
-        acc.contentParts.push(chunk.response.output_text);
-      } else if (Array.isArray(chunk.response.output)) {
-        for (const item of chunk.response.output) {
-          const t = extractTextFromContentField2(item?.content);
-          if (t) acc.contentParts.push(t);
-        }
-      }
-    }
-    acc.done = true;
-    return;
-  }
-  const choice = chunk.choices?.[0];
-  if (choice) {
-    const piece = extractTextFromContentField2(choice.delta?.content) || (typeof choice.delta?.text === "string" ? choice.delta.text : "") || extractTextFromContentField2(choice.message?.content) || (typeof choice.text === "string" ? choice.text : "");
-    if (piece) {
-      acc.contentParts.push(piece);
-    }
-    if (choice.finish_reason) {
-      acc.sawFinishReason = true;
-    }
-    if (acc.sawFinishReason && chunk.usage) {
-      acc.done = true;
-    }
-    return;
-  }
-  if (typeof chunk.delta === "string" && chunk.delta) {
-    acc.contentParts.push(chunk.delta);
-  } else if (chunk.delta && typeof chunk.delta === "object") {
-    const altPiece = (typeof chunk.delta.text === "string" ? chunk.delta.text : "") || extractTextFromContentField2(chunk.delta.content);
-    if (altPiece) acc.contentParts.push(altPiece);
-  } else if (typeof chunk.output_text === "string" && chunk.output_text) {
-    acc.contentParts.push(chunk.output_text);
-  }
-  if (acc.sawFinishReason && chunk.usage) {
-    acc.done = true;
-  }
-}
-function parseBearApiSseText(rawText, rawModel) {
-  const acc = {
-    contentParts: [],
-    done: false
-  };
-  for (const line of rawText.split(/\r?\n/)) {
-    applySseDataLine(line, acc, rawModel);
-    if (acc.done) break;
-  }
-  return {
-    content: acc.contentParts.join(""),
-    model: acc.model,
-    systemFingerprint: acc.systemFingerprint,
-    usage: acc.usage
-  };
-}
-function parseBearApiJsonPayload(rawText) {
-  const data = JSON.parse(rawText);
-  const firstChoice = data?.choices?.[0];
-  const content = extractTextFromContentField2(firstChoice?.message?.content) || (typeof firstChoice?.text === "string" ? firstChoice.text : "") || (typeof data.output_text === "string" ? data.output_text : "") || extractTextFromContentField2(data.content);
-  return {
-    content,
-    model: data.model,
-    systemFingerprint: data.system_fingerprint,
-    usage: data.usage
-  };
-}
-async function readBearApiSuccessResponse(res, rawModel) {
-  const contentType = (res.headers?.get?.("content-type") || "").toLowerCase();
-  const isSseHeader = contentType.includes("text/event-stream");
-  if (isSseHeader && res.body && typeof res.body.getReader === "function") {
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const acc = {
-      contentParts: [],
-      done: false
-    };
-    const readNextChunk = async () => {
-      if (!acc.sawFinishReason) {
-        return reader.read();
-      }
-      let idleTimer;
-      try {
-        return await Promise.race([
-          reader.read(),
-          new Promise((resolve) => {
-            idleTimer = setTimeout(() => resolve({ done: true }), 1500);
-          })
-        ]);
-      } finally {
-        if (idleTimer !== void 0) clearTimeout(idleTimer);
-      }
-    };
-    try {
-      while (!acc.done) {
-        const { value, done } = await readNextChunk();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let newlineIdx = buffer.indexOf("\n");
-        while (newlineIdx !== -1) {
-          const line = buffer.slice(0, newlineIdx);
-          buffer = buffer.slice(newlineIdx + 1);
-          applySseDataLine(line, acc, rawModel);
-          if (acc.done) break;
-          newlineIdx = buffer.indexOf("\n");
-        }
-      }
-      buffer += decoder.decode();
-      if (!acc.done && buffer.trim()) {
-        for (const line of buffer.split(/\r?\n/)) {
-          applySseDataLine(line, acc, rawModel);
-          if (acc.done) break;
-        }
-      }
-    } finally {
-      if (acc.done || acc.sawFinishReason) {
-        await reader.cancel().catch(() => void 0);
-      } else {
-        reader.releaseLock();
-      }
-    }
-    return {
-      content: acc.contentParts.join(""),
-      model: acc.model,
-      systemFingerprint: acc.systemFingerprint,
-      usage: acc.usage
-    };
-  }
-  const rawText = await res.text();
-  const trimmed = rawText.trimStart();
-  if (isSseHeader || trimmed.startsWith("data:")) {
-    return parseBearApiSseText(rawText, rawModel);
-  }
-  return parseBearApiJsonPayload(rawText);
-}
-async function callBearApiChatCompletion(params) {
-  const apiKey = params.apiKeyOverride?.trim() || getBearApiKey();
-  if (!apiKey) {
-    throw new Error(
-      "BEARAPI_API_KEY_UNCONFIGURED: M\xE1y ch\u1EE7 ch\u01B0a c\u1EA5u h\xECnh bi\u1EBFn m\xF4i tr\u01B0\u1EDDng BEARAPI_API_KEY."
-    );
-  }
-  const rawModel = stripBearApiPrefix(params.modelId || getBearApiGradeModel());
-  const hints = modelCapabilityCache.get(rawModel) || {};
-  const messages = [];
-  if (params.systemInstruction && params.systemInstruction.trim()) {
-    messages.push({ role: "system", content: params.systemInstruction.trim() });
-  }
-  const effectivePrompt = params.jsonMode && params.jsonSchemaHint ? `${params.prompt}
-
-[\u0110\u1ECANH D\u1EA0NG JSON B\u1EAET BU\u1ED8C \u2014 ch\u1EC9 tr\u1EA3 v\u1EC1 JSON h\u1EE3p l\u1EC7, kh\xF4ng k\xE8m v\u0103n b\u1EA3n th\u1EEBa]:
-${params.jsonSchemaHint}` : params.prompt;
-  messages.push({
-    role: "user",
-    content: buildUserContent3(effectivePrompt, params.images)
-  });
-  const buildRequestBody = (opts) => {
-    const tokenLimit = params.maxOutputTokens ?? 4096;
-    const body = {
-      model: rawModel,
-      messages
-    };
-    if (opts.useMaxCompletionTokens) {
-      body.max_completion_tokens = tokenLimit;
-    } else {
-      body.max_tokens = tokenLimit;
-    }
-    if (opts.includeTemperature) {
-      body.temperature = params.temperature ?? 0;
-    }
-    if (opts.includeSeed && typeof params.seed === "number" && Number.isFinite(params.seed)) {
-      body.seed = Math.max(0, Math.floor(Math.abs(params.seed)));
-    }
-    if (opts.includeResponseFormat && params.jsonMode && (!params.images || params.images.length === 0)) {
-      body.response_format = { type: "json_object" };
-    }
-    if (opts.reasoningEffortValue && opts.reasoningEffortValue !== "none") {
-      body.reasoning_effort = opts.reasoningEffortValue;
-    }
-    if (opts.useStream) {
-      body.stream = true;
-    }
-    return body;
-  };
-  const url = getBearApiChatCompletionsUrl();
-  const doFetch = async (body) => fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: body.stream ? "text/event-stream, application/json" : "application/json",
-      Authorization: `Bearer ${apiKey}`
-    },
-    body: JSON.stringify(body),
-    signal: params.signal
-  });
-  let reasoningEffortValue = !hints.disableReasoningEffort && params.reasoningEffort && params.reasoningEffort !== "none" ? hints.preferLowOverMinimalEffort && params.reasoningEffort === "minimal" ? "low" : params.reasoningEffort : void 0;
-  let useResponseFormat = !hints.disableResponseFormat && Boolean(params.jsonMode);
-  let useSeed = !hints.disableSeed && typeof params.seed === "number";
-  let useTemperature = !hints.disableTemperature;
-  let useMaxCompletionTokens = Boolean(hints.useMaxCompletionTokens);
-  let useStream = !hints.disableStream && (typeof params.stream === "boolean" ? params.stream : isBearApiStreamingEnabled());
-  let res = await doFetch(
-    buildRequestBody({
-      reasoningEffortValue,
-      includeResponseFormat: useResponseFormat,
-      includeSeed: useSeed,
-      includeTemperature: useTemperature,
-      useMaxCompletionTokens,
-      useStream
-    })
-  );
-  for (let retry = 0; retry < 2 && res.status === 400; retry += 1) {
-    const hasAdaptableOption = Boolean(
-      reasoningEffortValue || useResponseFormat || useSeed || useTemperature || !useMaxCompletionTokens || useStream
-    );
-    if (!hasAdaptableOption) break;
-    const firstErrText = await res.text();
-    const lowerErr = firstErrText.toLowerCase();
-    const nextHints = {
-      ...modelCapabilityCache.get(rawModel) || hints
-    };
-    let changed = false;
-    if (reasoningEffortValue && (lowerErr.includes("reasoning") || lowerErr.includes("effort"))) {
-      if (reasoningEffortValue === "minimal" && !nextHints.preferLowOverMinimalEffort) {
-        reasoningEffortValue = "low";
-        nextHints.preferLowOverMinimalEffort = true;
-      } else {
-        reasoningEffortValue = void 0;
-        nextHints.disableReasoningEffort = true;
-      }
-      changed = true;
-    }
-    if (useTemperature && lowerErr.includes("temperature")) {
-      useTemperature = false;
-      nextHints.disableTemperature = true;
-      changed = true;
-    }
-    if (!useMaxCompletionTokens && (lowerErr.includes("max_completion_tokens") || lowerErr.includes("max_tokens"))) {
-      useMaxCompletionTokens = true;
-      nextHints.useMaxCompletionTokens = true;
-      changed = true;
-    }
-    if (useResponseFormat && (lowerErr.includes("response_format") || lowerErr.includes("json_object") || lowerErr.includes("format"))) {
-      useResponseFormat = false;
-      nextHints.disableResponseFormat = true;
-      changed = true;
-    }
-    if (useSeed && lowerErr.includes("seed")) {
-      useSeed = false;
-      nextHints.disableSeed = true;
-      changed = true;
-    }
-    if (useStream && lowerErr.includes("stream")) {
-      useStream = false;
-      nextHints.disableStream = true;
-      changed = true;
-    }
-    if (!changed) {
-      if (reasoningEffortValue && !params.strictModelLock) {
-        reasoningEffortValue = void 0;
-        nextHints.disableReasoningEffort = true;
-        changed = true;
-      }
-      if (useResponseFormat) {
-        useResponseFormat = false;
-        nextHints.disableResponseFormat = true;
-        changed = true;
-      }
-      if (useSeed) {
-        useSeed = false;
-        nextHints.disableSeed = true;
-        changed = true;
-      }
-      if (useTemperature) {
-        useTemperature = false;
-        nextHints.disableTemperature = true;
-        changed = true;
-      }
-    }
-    if (!changed) break;
-    modelCapabilityCache.set(rawModel, nextHints);
-    res = await doFetch(
-      buildRequestBody({
-        reasoningEffortValue,
-        includeResponseFormat: useResponseFormat,
-        includeSeed: useSeed,
-        includeTemperature: useTemperature,
-        useMaxCompletionTokens,
-        useStream
-      })
-    );
-  }
-  if (!res.ok) {
-    const rawText = await res.text();
-    let errDetail = rawText.slice(0, 320);
-    try {
-      const parsed = JSON.parse(rawText);
-      errDetail = parsed?.error?.message || parsed?.message || parsed?.detail || errDetail;
-    } catch {
-    }
-    if (res.status === 402) {
-      throw new Error(`BearAPI 402 BEARAPI_BILLING_REQUIRED (${rawModel}): ${errDetail}`);
-    }
-    if (res.status === 429) {
-      throw new Error(`BearAPI 429 RESOURCE_EXHAUSTED (${rawModel}): ${errDetail}`);
-    }
-    if (res.status === 401 || res.status === 403) {
-      throw new Error(`BearAPI ${res.status} API_KEY_INVALID (${rawModel}): ${errDetail}`);
-    }
-    if (res.status === 404) {
-      throw new Error(`BearAPI 404 NOT_FOUND (${rawModel}): ${errDetail}`);
-    }
-    throw new Error(`BearAPI HTTP ${res.status} (${rawModel}): ${errDetail}`);
-  }
-  const parsedPayload = await readBearApiSuccessResponse(res, rawModel);
-  const content = parsedPayload.content || "";
-  if (!content.trim()) {
-    throw new Error(`BearAPI (${rawModel}) tr\u1EA3 v\u1EC1 ph\u1EA3n h\u1ED3i r\u1ED7ng.`);
-  }
-  const cleanedContent = content.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-  const finalText = params.jsonMode ? extractJsonStringFromModelOutput(cleanedContent) : cleanedContent;
-  const promptTokens = parsedPayload.usage?.prompt_tokens ?? 0;
-  const candidateTokens = parsedPayload.usage?.completion_tokens ?? 0;
-  const totalTokens = parsedPayload.usage?.total_tokens ?? promptTokens + candidateTokens;
-  const resolvedModel = normalizeBearApiModelId(parsedPayload.model || rawModel);
-  if (params.strictModelLock && parsedPayload.model && stripBearApiPrefix(resolvedModel).toLowerCase() !== rawModel.toLowerCase()) {
-    throw new Error(
-      `BEARAPI_MODEL_MISMATCH: Requested ${rawModel}, but BearAPI responded with ${stripBearApiPrefix(resolvedModel)}. Refusing to accept a result from a different model.`
-    );
-  }
-  return {
-    text: finalText,
-    modelUsed: resolvedModel,
-    resolvedModel,
-    ...parsedPayload.systemFingerprint ? { systemFingerprint: parsedPayload.systemFingerprint } : {},
-    promptTokens,
-    candidateTokens,
-    totalTokens,
-    usageMetadata: parsedPayload.usage ? {
-      promptTokenCount: promptTokens,
-      candidatesTokenCount: candidateTokens,
-      totalTokenCount: totalTokens
-    } : void 0
-  };
-}
-
 // src/server/modelRouter.ts
 var VERIFICATION_CORE_TASKS = /* @__PURE__ */ new Set([
   "curriculum_extraction",
@@ -5194,28 +4631,10 @@ function sanitizeStrongModelForTask(taskType, modelId) {
   if (isMistralConfigured()) return MISTRAL_LARGE_MODEL;
   return GEMINI_PRIMARY_MODEL;
 }
-function defaultBearApiModelForTask(taskType) {
-  switch (taskType) {
-    case "knowledge_analysis":
-    case "completeness_analysis":
-      return getBearApiGradeModel();
-    case "claim_validation":
-      return getBearApiVerifyModel();
-    default:
-      return getBearApiFastModel();
-  }
-}
-function defaultBearApiFallbackForTask(taskType, excludeModel) {
-  const candidates = taskType === "claim_validation" ? [getBearApiFastModel(), getBearApiGradeModel()] : taskType === "knowledge_analysis" || taskType === "completeness_analysis" ? [getBearApiFallbackGradeModel(), getBearApiVerifyModel(), getBearApiFastModel()] : [getBearApiGradeModel(), getBearApiVerifyModel(), getBearApiFastModel()];
-  return candidates.find((m) => m !== excludeModel) || getBearApiFastModel();
-}
-function isFreeProviderActiveForTask(provider, taskType) {
-  const configured = provider === "mistral" ? isMistralConfigured() : provider === "groq" ? isGroqConfigured() : isCloudflareConfigured();
-  if (!configured) return false;
-  if (taskType && isVerificationCoreTask(taskType)) {
-    return isLegacyFreeProvidersEnabled();
-  }
-  return true;
+function isProviderConfiguredForTask(provider) {
+  if (provider === "mistral") return isMistralConfigured();
+  if (provider === "groq") return isGroqConfigured();
+  return isCloudflareConfigured();
 }
 function defaultGeminiModelForTask(taskType) {
   switch (taskType) {
@@ -5270,7 +4689,6 @@ function normalizeSupportedModelId(modelId) {
   const trimmed = String(modelId || "").trim();
   if (!trimmed) return UNIFIED_PRIMARY_MODEL;
   if (isGeminiModelId(trimmed)) return normalizeGeminiModelId(trimmed);
-  if (isBearApiModelId(trimmed)) return normalizeBearApiModelId(trimmed);
   if (isGroqModelId(trimmed)) return normalizeGroqModelId(trimmed);
   if (isCloudflareModelId(trimmed)) return trimmed;
   if (trimmed.toLowerCase().startsWith("@cf/")) return `cf:${trimmed}`;
@@ -5285,7 +4703,6 @@ var BILLING_COOLDOWN_MS = 10 * 60 * 1e3;
 var AUTH_COOLDOWN_MS = 5 * 60 * 1e3;
 function getProviderForModel(modelId) {
   if (isGeminiModelId(modelId)) return "gemini";
-  if (isBearApiModelId(modelId)) return "bearapi";
   if (isGroqModelId(modelId)) return "groq";
   if (isCloudflareModelId(modelId)) return "cloudflare";
   return "mistral";
@@ -5293,14 +4710,6 @@ function getProviderForModel(modelId) {
 function classifyProviderFailure(err) {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
-  if (msg.includes("BEARAPI_BILLING_REQUIRED")) {
-    return {
-      code: "BEARAPI_BILLING_REQUIRED",
-      shouldCooldown: true,
-      cooldownStatus: "billing_blocked",
-      cooldownMs: BILLING_COOLDOWN_MS
-    };
-  }
   if (msg.includes("MISTRAL_BILLING_REQUIRED") || msg.includes("HTTP 402") || msg.includes(" 402 ") || lower.includes("need a subscription") || lower.includes("payment required")) {
     return {
       code: "MISTRAL_BILLING_REQUIRED",
@@ -5397,8 +4806,7 @@ function getProviderHealthSnapshot() {
     gemini: build("gemini", isGeminiConfigured()),
     mistral: build("mistral", isMistralConfigured()),
     groq: build("groq", isGroqConfigured()),
-    cloudflare: build("cloudflare", isCloudflareConfigured()),
-    bearapi: build("bearapi", isBearApiConfigured())
+    cloudflare: build("cloudflare", isCloudflareConfigured())
   };
 }
 function clearAiResponseCache() {
@@ -5460,22 +4868,20 @@ async function withExponentialBackoff(fn, maxRetries = 2) {
 }
 function isProviderKeyConfigured(modelId) {
   if (isGeminiModelId(modelId)) return isGeminiConfigured();
-  if (isBearApiModelId(modelId)) return isBearApiConfigured();
   if (isGroqModelId(modelId)) return isGroqConfigured();
   if (isCloudflareModelId(modelId)) return isCloudflareConfigured();
   if (isMistralModelId(modelId)) return isMistralConfigured();
   return false;
 }
-function isModelProviderConfigured(modelId, taskType) {
+function isModelProviderConfigured(modelId) {
   if (isGeminiModelId(modelId)) return isGeminiConfigured();
-  if (isBearApiModelId(modelId)) return isBearApiConfigured();
-  if (isGroqModelId(modelId)) return isFreeProviderActiveForTask("groq", taskType);
-  if (isCloudflareModelId(modelId)) return isFreeProviderActiveForTask("cloudflare", taskType);
-  if (isMistralModelId(modelId)) return isFreeProviderActiveForTask("mistral", taskType);
-  return isGeminiConfigured() || isFreeProviderActiveForTask("mistral", taskType) || isFreeProviderActiveForTask("groq", taskType);
+  if (isGroqModelId(modelId)) return isProviderConfiguredForTask("groq");
+  if (isCloudflareModelId(modelId)) return isProviderConfiguredForTask("cloudflare");
+  if (isMistralModelId(modelId)) return isProviderConfiguredForTask("mistral");
+  return isGeminiConfigured() || isProviderConfiguredForTask("mistral") || isProviderConfiguredForTask("groq");
 }
-function isModelProviderHealthy(modelId, taskType) {
-  return isModelProviderConfigured(modelId, taskType) && !isProviderCoolingDown(getProviderForModel(modelId));
+function isModelProviderHealthy(modelId) {
+  return isModelProviderConfigured(modelId) && !isProviderCoolingDown(getProviderForModel(modelId));
 }
 function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excludeModel) {
   const normPreferred = sanitizeStrongModelForTask(taskType, preferredModel);
@@ -5485,7 +4891,7 @@ function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excl
   const pickFromOrder = (order, requireHealthy) => {
     for (const prov of order) {
       if (strictStrong && prov === "cloudflare") continue;
-      const active = prov === "gemini" ? isGeminiConfigured() : isFreeProviderActiveForTask(prov, taskType);
+      const active = prov === "gemini" ? isGeminiConfigured() : isProviderConfiguredForTask(prov);
       if (!active) continue;
       if (requireHealthy && isProviderCoolingDown(prov)) continue;
       if (prov === "gemini") {
@@ -5512,72 +4918,49 @@ function pickConfiguredProviderModel(taskType, preferredModel, activeModel, excl
     }
     return null;
   };
-  const pickBearApi = () => {
-    if (isBearApiModelId(normPreferred) && normPreferred !== excludeModel) {
-      return normPreferred;
-    }
-    const bearTaskModel = defaultBearApiModelForTask(taskType);
-    if (bearTaskModel !== excludeModel) return bearTaskModel;
-    return defaultBearApiFallbackForTask(taskType, excludeModel);
-  };
   const officialOrder = strictStrong ? ["gemini", "groq", "mistral"] : coreVerification ? ["gemini", "mistral", "groq", "cloudflare"] : ["groq", "gemini", "mistral", "cloudflare"];
-  if (isModelProviderHealthy(normPreferred, taskType) && normPreferred !== excludeModel) {
+  if (isModelProviderHealthy(normPreferred) && normPreferred !== excludeModel) {
     return normPreferred;
   }
-  if (isModelProviderHealthy(normActive, taskType) && normActive !== excludeModel) {
+  if (isModelProviderHealthy(normActive) && normActive !== excludeModel) {
     return normActive;
   }
   const healthyOfficial = pickFromOrder(officialOrder, true);
   if (healthyOfficial) return healthyOfficial;
-  if (isBearApiConfigured() && !isProviderCoolingDown("bearapi")) {
-    return pickBearApi();
-  }
   const anyOfficial = pickFromOrder(officialOrder, false);
   if (anyOfficial) return anyOfficial;
-  if (isBearApiConfigured()) {
-    return pickBearApi();
-  }
-  if (isBearApiModelId(normPreferred)) {
-    return defaultGeminiModelForTask(taskType);
-  }
   return normPreferred;
 }
 function resolveModelForTask(taskType, config, consumeOverride) {
-  const bearConfigured = isBearApiConfigured();
   const taskCfg = config.taskModels?.[taskType] || DEFAULT_TASK_MODELS[taskType];
   const rawActive = normalizeSupportedModelId(config.activeModel || UNIFIED_PRIMARY_MODEL);
-  const activeFallbackDefault = !bearConfigured && isBearApiModelId(rawActive) ? UNIFIED_PRIMARY_MODEL : rawActive;
-  const rawDefault = sanitizeStrongModelForTask(
+  const activeFallbackDefault = rawActive;
+  let modelId = sanitizeStrongModelForTask(
     taskType,
     taskCfg.defaultModel || activeFallbackDefault
   );
-  let modelId = !bearConfigured && isBearApiModelId(rawDefault) ? activeFallbackDefault : rawDefault;
   let usedOverride = false;
   if (taskCfg.oneTimeOverrideModel && taskCfg.oneTimeOverrideModel.trim()) {
-    const normalizedOverride = sanitizeStrongModelForTask(taskType, taskCfg.oneTimeOverrideModel);
-    if (bearConfigured || !isBearApiModelId(normalizedOverride)) {
-      modelId = normalizedOverride;
-      usedOverride = true;
-      consumeOverride?.();
-    }
+    modelId = sanitizeStrongModelForTask(taskType, taskCfg.oneTimeOverrideModel);
+    usedOverride = true;
+    consumeOverride?.();
   }
-  const rawFallback = sanitizeStrongModelForTask(
+  let fallbackModelId = sanitizeStrongModelForTask(
     taskType,
     taskCfg.fallbackModel || UNIFIED_FALLBACK_MODEL
   );
-  let fallbackModelId = !bearConfigured && isBearApiModelId(rawFallback) ? UNIFIED_FALLBACK_MODEL : rawFallback;
   if (isStrictStrongGradingTask(taskType)) {
     modelId = sanitizeStrongModelForTask(taskType, modelId);
     fallbackModelId = sanitizeStrongModelForTask(taskType, fallbackModelId);
   }
-  if (!isModelProviderHealthy(modelId, taskType)) {
-    if (isModelProviderHealthy(fallbackModelId, taskType)) {
+  if (!isModelProviderHealthy(modelId)) {
+    if (isModelProviderHealthy(fallbackModelId)) {
       modelId = fallbackModelId;
     } else {
       modelId = pickConfiguredProviderModel(taskType, modelId, activeFallbackDefault);
     }
   }
-  if (!isModelProviderHealthy(fallbackModelId, taskType) || fallbackModelId === modelId) {
+  if (!isModelProviderHealthy(fallbackModelId) || fallbackModelId === modelId) {
     fallbackModelId = pickConfiguredProviderModel(
       taskType,
       fallbackModelId,
@@ -5617,29 +5000,12 @@ async function executeRoutedAiTask(params) {
   const decision = resolveModelForTask(taskType, config, () => {
     overrideConsumed = true;
   });
-  const hasOfficialKeyConfigured = isGeminiConfigured() || isMistralConfigured() || isGroqConfigured() || isCloudflareConfigured();
-  const ignoreStaleBearModel = !isBearApiConfigured() && hasOfficialKeyConfigured;
   let requestedModel = preferredPrimaryModelId ? sanitizeStrongModelForTask(taskType, preferredPrimaryModelId) : decision.modelId;
   let fallbackModelId = preferredFallbackModelId ? sanitizeStrongModelForTask(taskType, preferredFallbackModelId) : decision.fallbackModelId;
-  if (ignoreStaleBearModel && isBearApiModelId(requestedModel)) {
-    requestedModel = pickConfiguredProviderModel(
-      taskType,
-      defaultGeminiModelForTask(taskType),
-      decision.modelId
-    );
-  }
-  if (ignoreStaleBearModel && isBearApiModelId(fallbackModelId)) {
-    fallbackModelId = pickConfiguredProviderModel(
-      taskType,
-      UNIFIED_FALLBACK_MODEL,
-      decision.fallbackModelId,
-      requestedModel
-    );
-  }
-  if (!strictModelLock && !isModelProviderHealthy(requestedModel, taskType)) {
+  if (!strictModelLock && !isModelProviderHealthy(requestedModel)) {
     requestedModel = pickConfiguredProviderModel(taskType, requestedModel, decision.modelId);
   }
-  if (!strictModelLock && (!isModelProviderHealthy(fallbackModelId, taskType) || fallbackModelId === requestedModel)) {
+  if (!strictModelLock && (!isModelProviderHealthy(fallbackModelId) || fallbackModelId === requestedModel)) {
     fallbackModelId = pickConfiguredProviderModel(
       taskType,
       fallbackModelId,
@@ -5780,7 +5146,7 @@ async function executeRoutedAiTask(params) {
     try {
       if (primaryUnconfigured) {
         throw new Error(
-          isGeminiModelId(requestedModel) ? "GEMINI_API_KEY_UNCONFIGURED" : isBearApiModelId(requestedModel) ? "BEARAPI_API_KEY_UNCONFIGURED" : isGroqModelId(requestedModel) ? "GROQ_API_KEY_UNCONFIGURED" : isCloudflareModelId(requestedModel) ? "CLOUDFLARE_CREDENTIALS_UNCONFIGURED" : "MISTRAL_API_KEY_UNCONFIGURED"
+          isGeminiModelId(requestedModel) ? "GEMINI_API_KEY_UNCONFIGURED" : isGroqModelId(requestedModel) ? "GROQ_API_KEY_UNCONFIGURED" : isCloudflareModelId(requestedModel) ? "CLOUDFLARE_CREDENTIALS_UNCONFIGURED" : "MISTRAL_API_KEY_UNCONFIGURED"
         );
       }
       const primaryRetries = canFallback || overallDeadline !== null ? 0 : 1;
@@ -5824,7 +5190,7 @@ async function executeRoutedAiTask(params) {
           durationMs: Date.now() - start,
           timestamp: (/* @__PURE__ */ new Date()).toISOString()
         });
-        if (reason.includes("GRADING_JSON_INVALID") || reason.includes("GEMINI_API_KEY_UNCONFIGURED") || reason.includes("BEARAPI_API_KEY_UNCONFIGURED") || reason.includes("BEARAPI_BILLING_REQUIRED") || reason.includes("GROQ_API_KEY_UNCONFIGURED") || reason.includes("MISTRAL_API_KEY_UNCONFIGURED") || reason.includes("CLOUDFLARE_CREDENTIALS_UNCONFIGURED") || reason.includes("MISTRAL_BILLING_REQUIRED")) {
+        if (reason.includes("GRADING_JSON_INVALID") || reason.includes("GEMINI_API_KEY_UNCONFIGURED") || reason.includes("GROQ_API_KEY_UNCONFIGURED") || reason.includes("MISTRAL_API_KEY_UNCONFIGURED") || reason.includes("CLOUDFLARE_CREDENTIALS_UNCONFIGURED") || reason.includes("MISTRAL_BILLING_REQUIRED")) {
           if (primaryErr instanceof Error) {
             primaryErr.attemptTrace = attemptTrace;
           }
@@ -5866,25 +5232,20 @@ async function executeRoutedAiTask(params) {
         };
         const mistralHop = {
           provider: "mistral",
-          configured: isFreeProviderActiveForTask("mistral", taskType),
+          configured: isProviderConfiguredForTask("mistral"),
           modelId: defaultMistralRescueModelForTask(taskType)
         };
         const groqHop = {
           provider: "groq",
-          configured: isFreeProviderActiveForTask("groq", taskType),
+          configured: isProviderConfiguredForTask("groq"),
           modelId: groqRescueModelId || defaultGroqRescueModelForTask(taskType)
         };
         const cloudflareHop = {
           provider: "cloudflare",
-          configured: isFreeProviderActiveForTask("cloudflare", taskType),
+          configured: isProviderConfiguredForTask("cloudflare"),
           modelId: defaultCloudflareRescueModelForTask(taskType)
         };
-        const bearHop = {
-          provider: "bearapi",
-          configured: isBearApiConfigured(),
-          modelId: defaultBearApiModelForTask(taskType)
-        };
-        const rescueHops = isStrictStrongGradingTask(taskType) ? [geminiHop, groqHop, mistralHop, bearHop] : isVerificationCoreTask(taskType) ? [geminiHop, mistralHop, groqHop, cloudflareHop, bearHop] : [groqHop, geminiHop, mistralHop, cloudflareHop, bearHop];
+        const rescueHops = isStrictStrongGradingTask(taskType) ? [geminiHop, groqHop, mistralHop] : isVerificationCoreTask(taskType) ? [geminiHop, mistralHop, groqHop, cloudflareHop] : [groqHop, geminiHop, mistralHop, cloudflareHop];
         for (const hop of rescueHops) {
           if (isBudgetExhausted()) break;
           if (!hop.configured || triedProviders.has(hop.provider) || isProviderCoolingDown(hop.provider)) {
@@ -5963,34 +5324,6 @@ async function testModelConnectivity(modelId) {
         modelId: effectiveModel,
         latencyMs: Date.now() - start,
         message: text2 ? `Model ${effectiveModel} (Google Gemini Ch\xEDnh h\xE3ng) ho\u1EA1t \u0111\u1ED9ng b\xECnh th\u01B0\u1EDDng (${Date.now() - start}ms).` : `Model ${targetModel} tr\u1EA3 v\u1EC1 n\u1ED9i dung r\u1ED7ng.`
-      };
-    }
-    if (isBearApiModelId(targetModel)) {
-      if (!isBearApiConfigured()) {
-        return {
-          ok: false,
-          modelId: targetModel,
-          latencyMs: Date.now() - start,
-          message: "Ch\u01B0a c\u1EA5u h\xECnh BEARAPI_API_KEY trong bi\u1EBFn m\xF4i tr\u01B0\u1EDDng m\xE1y ch\u1EE7 (Vercel Environment Variables)."
-        };
-      }
-      const resp2 = await callWithTimeout(
-        (signal) => callBearApiChatCompletion({
-          modelId: targetModel,
-          prompt: "Tr\u1EA3 l\u1EDDi duy nh\u1EA5t 1 t\u1EEB: OK",
-          maxOutputTokens: 256,
-          reasoningEffort: "low",
-          signal
-        }),
-        4e4
-      );
-      const text2 = (resp2.text || "").trim();
-      const effectiveModel = resp2.resolvedModel || targetModel;
-      return {
-        ok: Boolean(text2),
-        modelId: effectiveModel,
-        latencyMs: Date.now() - start,
-        message: text2 ? `Model ${effectiveModel} (BearAPI \xB7 \u01AFu ti\xEAn #1) ho\u1EA1t \u0111\u1ED9ng b\xECnh th\u01B0\u1EDDng (${Date.now() - start}ms).` : `Model ${targetModel} tr\u1EA3 v\u1EC1 n\u1ED9i dung r\u1ED7ng.`
       };
     }
     if (isGroqModelId(targetModel)) {
@@ -9588,7 +8921,7 @@ function normalizeJsonEscapeAndControlChars(jsonCandidate) {
   return out.replace(/,\s*([}\]])/g, "$1");
 }
 var DETERMINISTIC_GRADING_SEED = 20261123;
-var GRADING_PROMPT_VERSION = "v4.9.1_bearapi_token_lean";
+var GRADING_PROMPT_VERSION = "v4.9.2_official_stack";
 var MAX_STUDENT_GRADING_CHARS = 48e3;
 var MAX_TEXTBOOK_GRADING_CHARS = 24e3;
 var SINGLEPASS_TEXTBOOK_MAX_CHARS = 4500;
@@ -9865,30 +9198,6 @@ async function generateJsonWithProviderDetailed(params) {
       ...resp2.systemFingerprint ? { systemFingerprint: resp2.systemFingerprint } : {}
     };
   }
-  if (isBearApiModelId(params.modelId)) {
-    const reasoningEffort = params.stage === "CHAM" ? getBearApiGradeEffort() : params.stage === "DO" ? getBearApiVerifyEffort() : "none";
-    const resp2 = await callWithTimeout(
-      (signal) => callBearApiChatCompletion({
-        modelId: params.modelId,
-        prompt: params.prompt,
-        jsonMode: true,
-        jsonSchemaHint: params.groqSchemaHint,
-        maxOutputTokens: params.maxOutputTokens,
-        temperature: effectiveTemperature,
-        seed: params.seed,
-        reasoningEffort,
-        strictModelLock: params.strictModelLock,
-        signal
-      }),
-      params.timeoutMs
-    );
-    accumulateRawTokens(params.tokensOut, resp2);
-    return {
-      data: parseOutput(resp2.text),
-      resolvedModel: resp2.resolvedModel || params.modelId,
-      ...resp2.systemFingerprint ? { systemFingerprint: resp2.systemFingerprint } : {}
-    };
-  }
   if (isGroqModelId(params.modelId)) {
     const apiKeyOverride2 = params.stage && params.slot ? resolveScopedApiKeyForStage("groq", params.stage, params.slot) || void 0 : void 0;
     const resp2 = await callWithTimeout(
@@ -9972,21 +9281,6 @@ async function generatePlainTextWithProvider(params) {
         prompt: params.prompt,
         jsonMode: false,
         maxOutputTokens: params.maxOutputTokens,
-        signal
-      }),
-      params.timeoutMs
-    );
-    accumulateRawTokens(params.tokensOut, resp2);
-    return resp2.text.trim();
-  }
-  if (isBearApiModelId(params.modelId)) {
-    const resp2 = await callWithTimeout(
-      (signal) => callBearApiChatCompletion({
-        modelId: params.modelId,
-        prompt: params.prompt,
-        jsonMode: false,
-        maxOutputTokens: params.maxOutputTokens,
-        reasoningEffort: "none",
         signal
       }),
       params.timeoutMs
@@ -10095,8 +9389,6 @@ var DocumentExtractionService = class {
     const pageOffset = Math.max(0, Number(opts?.pageOffset) || 0);
     const cfg = opts?.config || getAuthoritativeAiConfigSnapshot();
     const jsonHint = '{"rawText":"...","ocrConfidence":0.95,"suggestedGrade":"10|11|12","suggestedSubject":"toan|vat_ly|hoa_hoc|sinh_hoc|ngu_van|lich_su|dia_ly|tieng_anh|tin_hoc|gdkt_pl|khac","suggestedChapters":["..."],"suggestedTitle":"...","diagramBoxes":[[ymin,xmin,ymax,xmax]]}';
-    const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
-    const bearApiActive = isBearApiConfigured();
     const runVisionWithFallback = async (params) => {
       const runners = {
         gemini: {
@@ -10121,32 +9413,9 @@ var DocumentExtractionService = class {
             return parseOcrResponsePayload(resp.text || "");
           }
         },
-        bearapi: {
-          name: "BearAPI",
-          enabled: isBearApiConfigured(),
-          run: async () => {
-            const resp = await callWithTimeout(
-              (signal) => callBearApiChatCompletion({
-                modelId: getBearApiVisionModel(),
-                prompt: params.prompt,
-                images: [{ mimeType: params.mimeType, base64: params.base64 }],
-                jsonMode: true,
-                jsonSchemaHint: jsonHint,
-                maxOutputTokens: 3500,
-                temperature: 0,
-                seed: DETERMINISTIC_GRADING_SEED,
-                reasoningEffort: "none",
-                signal
-              }),
-              OCR_FAST_TIMEOUT_MS
-            );
-            accumulateRawTokens(tokensOut, resp);
-            return parseOcrResponsePayload(resp.text || "");
-          }
-        },
         groq: {
           name: "Groq",
-          enabled: legacyFreeEnabled && isGroqConfigured(),
+          enabled: isGroqConfigured(),
           run: async () => {
             const apiKeyOverride = resolveScopedApiKeyForStage("groq", "QUET", params.slot) || void 0;
             const resp = await callWithTimeout(
@@ -10170,7 +9439,7 @@ var DocumentExtractionService = class {
         },
         cloudflare: {
           name: "Cloudflare",
-          enabled: legacyFreeEnabled && isCloudflareConfigured(),
+          enabled: isCloudflareConfigured(),
           run: async () => {
             const resp = await callWithTimeout(
               (signal) => callCloudflareChatCompletion({
@@ -10192,7 +9461,7 @@ var DocumentExtractionService = class {
         },
         mistral: {
           name: "Mistral",
-          enabled: (opts?.forceMistralOcr || legacyFreeEnabled) && isMistralConfigured(),
+          enabled: isMistralConfigured(),
           run: async () => {
             const apiKeyOverride = resolveScopedApiKeyForStage("mistral", "QUET", params.slot) || void 0;
             const resp = await callWithTimeout(
@@ -10261,10 +9530,10 @@ var DocumentExtractionService = class {
             taskType: "curriculum_extraction",
             config: cfg,
             idToken: opts?.idToken,
-            preferredPrimaryModelId: opts?.forceMistralOcr ? MISTRAL_VISION_MODEL : geminiActive ? GEMINI_VISION_MODEL : legacyFreeEnabled && isMistralConfigured() ? MISTRAL_VISION_MODEL : legacyFreeEnabled && isGroqConfigured() ? GROQ_SCAN_VISION_MODEL : bearApiActive ? getBearApiVisionModel() : GEMINI_VISION_MODEL,
-            preferredFallbackModelId: opts?.forceMistralOcr ? MISTRAL_VISION_MODEL : legacyFreeEnabled && isMistralConfigured() ? MISTRAL_VISION_MODEL : legacyFreeEnabled && isGroqConfigured() ? GROQ_SCAN_VISION_MODEL : bearApiActive ? getBearApiGradeModel() : MISTRAL_VISION_MODEL,
+            preferredPrimaryModelId: opts?.forceMistralOcr ? MISTRAL_VISION_MODEL : geminiActive ? GEMINI_VISION_MODEL : isMistralConfigured() ? MISTRAL_VISION_MODEL : isGroqConfigured() ? GROQ_SCAN_VISION_MODEL : GEMINI_VISION_MODEL,
+            preferredFallbackModelId: opts?.forceMistralOcr ? MISTRAL_VISION_MODEL : isMistralConfigured() ? MISTRAL_VISION_MODEL : isGroqConfigured() ? GROQ_SCAN_VISION_MODEL : MISTRAL_VISION_MODEL,
             strictModelLock: Boolean(opts?.forceMistralOcr),
-            allowGroqRescue: !opts?.forceMistralOcr && legacyFreeEnabled,
+            allowGroqRescue: !opts?.forceMistralOcr,
             allowCrossProviderRescue: !opts?.forceMistralOcr,
             groqRescueModelId: GROQ_SCAN_VISION_MODEL,
             cacheInput: {
@@ -10283,7 +9552,7 @@ var DocumentExtractionService = class {
                 '- N\u1EBEU \u1EA3nh b\u1ECB m\u1EDD, t\u1ED1i, l\xF3a, b\u1ECB che khu\u1EA5t ho\u1EB7c kh\xF4ng th\u1EC3 nh\xECn r\xF5 ch\u1EEF: KH\xD4NG \u0110\u01AF\u1EE2C t\u1EF1 \u0111o\xE1n hay b\u1ECBa n\u1ED9i dung; \u0111\u1EB7t "ocrConfidence" <= 0.35, \u0111\u1EC3 "rawText": "" (n\u1EBFu to\xE0n trang kh\xF4ng \u0111\u1ECDc \u0111\u01B0\u1EE3c) ho\u1EB7c ghi \u0111\xFAng nh\xE3n "[KH\xD4NG NH\xCCN R\xD5]" t\u1EA1i v\u1ECB tr\xED kh\xF4ng \u0111\u1ECDc \u0111\u01B0\u1EE3c.',
                 '- Nh\u1EADn di\u1EC7n lu\xF4n l\u1EDBp ("10"|"11"|"12"), m\xF4n h\u1ECDc THPT, t\xEAn ch\u01B0\u01A1ng v\xE0 ti\xEAu \u0111\u1EC1 b\xE0i ghi.'
               ].join("\n");
-              const order = opts?.forceMistralOcr ? ["mistral"] : isGeminiModelId(modelId) ? ["gemini", "mistral", "groq", "cloudflare", "bearapi"] : isMistralModelId(modelId) ? ["mistral", "gemini", "groq", "cloudflare", "bearapi"] : isGroqModelId(modelId) ? ["groq", "gemini", "mistral", "cloudflare", "bearapi"] : isCloudflareModelId(modelId) ? ["cloudflare", "gemini", "mistral", "groq", "bearapi"] : isBearApiModelId(modelId) ? ["bearapi", "gemini", "mistral", "groq", "cloudflare"] : ["gemini", "mistral", "groq", "cloudflare", "bearapi"];
+              const order = opts?.forceMistralOcr ? ["mistral"] : isGeminiModelId(modelId) ? ["gemini", "mistral", "groq", "cloudflare"] : isMistralModelId(modelId) ? ["mistral", "gemini", "groq", "cloudflare"] : isGroqModelId(modelId) ? ["groq", "gemini", "mistral", "cloudflare"] : isCloudflareModelId(modelId) ? ["cloudflare", "gemini", "mistral", "groq"] : ["gemini", "mistral", "groq", "cloudflare"];
               return runVisionWithFallback({
                 base64,
                 mimeType: file.mimeType,
@@ -10649,27 +9918,22 @@ ${readOnlyContext}
       ].filter((line) => line !== void 0 && line !== "").join("\n");
     };
     const gradingClusters = buildAdaptiveGradingClusters(pages);
-    const shouldRunVerifier = process.env.BEARAPI_VERIFY_MODE !== "off";
+    const shouldRunVerifier = String(process.env.AI_VERIFY_MODE || "smart").trim().toLowerCase() !== "off";
     const effectiveAdaptivePlan = {
       ...adaptivePlan,
       gradeApiCount: 1,
       verifyApiCount: shouldRunVerifier ? 1 : 0,
       scanApiCount: 1
     };
-    const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
     const rawConfiguredProviders = {
       gemini: isGeminiConfigured(),
-      bearapi: isBearApiConfigured(),
-      mistral: legacyFreeEnabled && isMistralConfigured(),
-      cloudflare: legacyFreeEnabled && isCloudflareConfigured(),
-      groq: legacyFreeEnabled && isGroqConfigured()
+      mistral: isMistralConfigured(),
+      cloudflare: isCloudflareConfigured(),
+      groq: isGroqConfigured()
     };
-    const forceSinglePass = false;
-    const bearConfigured = isBearApiConfigured();
     const sanitizeModelId = (raw) => {
       const trimmed = (raw || "").trim();
       if (!trimmed) return "";
-      if (!bearConfigured && isBearApiModelId(trimmed)) return "";
       if (isWeakGradingOrVerifyModel(trimmed)) return "";
       return trimmed;
     };
@@ -10717,12 +9981,11 @@ ${readOnlyContext}
     ).digest("hex");
     const healthyConfiguredProviders = {
       gemini: rawConfiguredProviders.gemini && !isProviderCoolingDown("gemini"),
-      bearapi: rawConfiguredProviders.bearapi && !isProviderCoolingDown("bearapi"),
       mistral: rawConfiguredProviders.mistral && !isProviderCoolingDown("mistral"),
       cloudflare: false,
       groq: rawConfiguredProviders.groq && !isProviderCoolingDown("groq")
     };
-    const configuredProviders = healthyConfiguredProviders.gemini || healthyConfiguredProviders.bearapi || healthyConfiguredProviders.mistral || healthyConfiguredProviders.groq ? healthyConfiguredProviders : { ...rawConfiguredProviders, cloudflare: false };
+    const configuredProviders = healthyConfiguredProviders.gemini || healthyConfiguredProviders.mistral || healthyConfiguredProviders.groq ? healthyConfiguredProviders : { ...rawConfiguredProviders, cloudflare: false };
     const runGradeSlot = async (slotParams) => {
       const slotDeadlineMs = typeof slotParams.overallTimeoutMs === "number" && slotParams.overallTimeoutMs > 0 ? Date.now() + slotParams.overallTimeoutMs : null;
       return runTaskWithRouter({
@@ -10966,7 +10229,7 @@ ${h.chunk.content}`
         preferredPrimaryModelId: resolvedPrimaryModel,
         preferredFallbackModelId: resolvedFallbackModel,
         slot: 1,
-        partKey: "single_grade_bearapi",
+        partKey: "single_grade_primary",
         maxOutputTokens: Math.max(maxGradeOutputTokens, 4096),
         thinkingTier: "low",
         timeoutMs: 18e4,
@@ -11268,7 +10531,7 @@ ${textbookSlice.slice(0, 1500)}` : ""
     const verifyDecision = shouldRunIndependentVerifier({
       claims: initialClaims,
       coverageItems,
-      verifyModeEnv: process.env.BEARAPI_VERIFY_MODE
+      verifyModeEnv: process.env.AI_VERIFY_MODE ?? "smart"
     });
     let verificationIncomplete = false;
     if (verifyDecision.shouldRun) {
@@ -11470,7 +10733,6 @@ var QuizGenerationService = class {
       "problem_type"
     ]);
     const refLabel = textbookTitle || `SGK & chu\u1EA9n ch\u01B0\u01A1ng tr\xECnh GDPT 2018 m\xF4n ${SUBJECT_LABELS[subject]} L\u1EDBp ${grade}`;
-    const hasFreeQuizProvider = isGroqConfigured() || isMistralConfigured() || isCloudflareConfigured();
     const effectiveQuizConfig = config || getAuthoritativeAiConfigSnapshot();
     const hasQuizOneTimeOverride = Boolean(
       effectiveQuizConfig.taskModels?.quiz_generation?.oneTimeOverrideModel?.trim()
@@ -11480,7 +10742,7 @@ var QuizGenerationService = class {
     const runResult = await runQuizGenerationWithTopUp({
       baseTargetCount,
       advancedTargetCount: safeAdvancedExtra,
-      maxTopUpPasses: !hasFreeQuizProvider && isBearApiConfigured() ? 1 : 2,
+      maxTopUpPasses: 2,
       generateBatch: async ({ attempt, missingBase, missingAdvanced, existingQuestions }) => {
         const batchTotal = missingBase + missingAdvanced;
         const allowTextbookOnThisPass = strategy.needsTextbookSupplement || strategy.mode === "empty_scope_fallback" || strategy.mode === "mistake_variation" && attempt >= 2 || strategy.mode !== "mistake_variation" && attempt >= 1;
@@ -12029,22 +11291,6 @@ ${extractedTextContent.slice(0, 48e3)}` : ""
               jsonMode: true,
               jsonSchemaHint: sampleSchemaHint,
               maxOutputTokens: 6144,
-              signal
-            })
-          );
-          accumulateRawTokens(tokensOut, resp2);
-          return safeParseModelJson(resp2.text || "", '{"questions":[]}');
-        }
-        if (isBearApiModelId(modelId)) {
-          const resp2 = await callWithTimeout(
-            (signal) => callBearApiChatCompletion({
-              modelId: imageParts.length > 0 ? getBearApiVisionModel() : modelId,
-              prompt: promptText,
-              images: imageParts.length > 0 ? imageParts : void 0,
-              jsonMode: true,
-              jsonSchemaHint: sampleSchemaHint,
-              maxOutputTokens: 6144,
-              reasoningEffort: "none",
               signal
             })
           );
@@ -12813,7 +12059,7 @@ function mapGeminiErrorResponse(err, includeDebug = false) {
   const attemptTrace = err instanceof Error && Array.isArray(err.attemptTrace) ? err.attemptTrace : void 0;
   const cfg = getAuthoritativeAiConfigSnapshot();
   const configuredProviders = {
-    bearapi: isBearApiConfigured(),
+    gemini: isGeminiConfigured(),
     mistral: isMistralConfigured(),
     groq: isGroqConfigured(),
     cloudflare: isCloudflareConfigured()
@@ -12851,22 +12097,6 @@ function mapGeminiErrorResponse(err, includeDebug = false) {
       status: 504,
       code: "AI_TIMEOUT",
       error: "AI ph\u1EA3n h\u1ED3i qu\xE1 th\u1EDDi gian ch\u1EDD n\xEAn h\u1EC7 th\u1ED1ng \u0111\xE3 t\u1EF1 \u0111\u1ED9ng ng\u1EAFt \u0111\u1EC3 b\u1EA3o v\u1EC7 k\u1EBFt n\u1ED1i. Vui l\xF2ng th\u1EED l\u1EA1i.",
-      ...debugExtras
-    };
-  }
-  if (msg.includes("BEARAPI_API_KEY_UNCONFIGURED")) {
-    return {
-      status: 503,
-      code: "BEARAPI_KEY_MISSING",
-      error: includeDebug ? "Ch\u01B0a c\xF3 BEARAPI_API_KEY tr\xEAn m\xE1y ch\u1EE7. H\xE3y th\xEAm bi\u1EBFn m\xF4i tr\u01B0\u1EDDng BEARAPI_API_KEY trong Vercel Environment Variables r\u1ED3i redeploy." : "H\u1EC7 th\u1ED1ng AI \u0111ang ch\u1EDD c\u1EA5u h\xECnh kh\xF3a k\u1EBFt n\u1ED1i m\xE1y ch\u1EE7. Vui l\xF2ng th\u1EED l\u1EA1i sau \xEDt ph\xFAt ho\u1EB7c b\xE1o cho qu\u1EA3n tr\u1ECB vi\xEAn.",
-      ...debugExtras
-    };
-  }
-  if (msg.includes("BEARAPI_BILLING_REQUIRED")) {
-    return {
-      status: 402,
-      code: "BEARAPI_BILLING_REQUIRED",
-      error: includeDebug ? "T\xE0i kho\u1EA3n BearAPI b\xE1o HTTP 402 (h\u1EBFt credit ho\u1EB7c c\u1EA7n n\u1EA1p th\xEAm s\u1ED1 d\u01B0 t\u1EA1i bearapiai.com)." : "D\u1ECBch v\u1EE5 AI t\u1EA1m th\u1EDDi kh\xF4ng kh\u1EA3 d\u1EE5ng do gi\u1EDBi h\u1EA1n t\xE0i kho\u1EA3n nh\xE0 cung c\u1EA5p. Vui l\xF2ng b\xE1o qu\u1EA3n tr\u1ECB vi\xEAn.",
       ...debugExtras
     };
   }
@@ -12913,7 +12143,7 @@ function mapGeminiErrorResponse(err, includeDebug = false) {
   }
   if (msg.includes("NOT_FOUND") || msg.includes("404")) {
     const activeProvidersList = [
-      configuredProviders.bearapi ? "BearAPI" : "",
+      configuredProviders.gemini ? "Google Gemini" : "",
       configuredProviders.mistral ? "Mistral AI" : "",
       configuredProviders.groq ? "Groq" : "",
       configuredProviders.cloudflare ? "Cloudflare" : ""
@@ -13755,8 +12985,7 @@ function createApiApp() {
         singleKeyStatus: mistralStatus,
         providerKeys,
         coldStartReadiness: evaluateColdStartReadiness(config.activeModel),
-        bearapiConfigured: isBearApiConfigured(),
-        legacyFreeProvidersEnabled: isLegacyFreeProvidersEnabled(),
+        geminiConfigured: isGeminiConfigured(),
         mistralConfigured: isMistralConfigured(),
         groqConfigured: isGroqConfigured(),
         cloudflareConfigured: isCloudflareConfigured(),
@@ -13865,13 +13094,13 @@ function createApiApp() {
   app.post("/api/admin/models/test", requireSuperAdmin, async (req, res) => {
     try {
       const { modelId } = req.body || {};
-      const targetModel = (modelId || getBearApiGradeModel()).trim();
+      const targetModel = (modelId || UNIFIED_PRIMARY_MODEL).trim();
       const result = await testModelConnectivity(targetModel);
       res.json(result);
     } catch (err) {
       res.status(500).json({
         ok: false,
-        modelId: String(req.body?.modelId || getBearApiGradeModel()),
+        modelId: String(req.body?.modelId || UNIFIED_PRIMARY_MODEL),
         latencyMs: 0,
         message: err instanceof Error ? err.message : "Kh\xF4ng th\u1EC3 ki\u1EC3m tra k\u1EBFt n\u1ED1i model."
       });
@@ -13903,8 +13132,7 @@ function createApiApp() {
         adaptiveLongTextThresholdChars: config.adaptiveLongTextThresholdChars,
         enabled: config.enabled,
         configuredProviders: {
-          bearapi: isBearApiConfigured(),
-          legacyFreeEnabled: isLegacyFreeProvidersEnabled(),
+          gemini: isGeminiConfigured(),
           mistral: isMistralConfigured(),
           groq: isGroqConfigured(),
           cloudflare: isCloudflareConfigured()
@@ -13924,60 +13152,8 @@ function createApiApp() {
     const user = req.authUser;
     try {
       const config = await loadAuthoritativeAiConfig(user.idToken);
-      const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
       const checks = [];
-      if (isBearApiConfigured()) {
-        const targetBear = getBearApiGradeModel();
-        const bStart = Date.now();
-        try {
-          const bearResp = await callWithTimeout(
-            (signal) => callBearApiChatCompletion({
-              modelId: targetBear,
-              prompt: 'Tr\u1EA3 v\u1EC1 JSON \u0111\xFAng chu\u1EA9n: {"status":"OK","provider":"bearapi"}',
-              jsonMode: true,
-              jsonSchemaHint: '{"status":"OK","provider":"bearapi"}',
-              maxOutputTokens: 256,
-              reasoningEffort: "low",
-              signal
-            }),
-            35e3
-          );
-          const parsed = JSON.parse(bearResp.text || "{}");
-          checks.push({
-            provider: "bearapi",
-            mode: "json_schema",
-            configured: true,
-            ok: Boolean(parsed && typeof parsed === "object"),
-            requestedModel: targetBear,
-            resolvedModel: bearResp.resolvedModel || targetBear,
-            latencyMs: Date.now() - bStart,
-            detail: `BearAPI JSON Mode th\xE0nh c\xF4ng tr\xEAn ${bearResp.resolvedModel} (${bearResp.text.slice(0, 90)})`
-          });
-        } catch (err) {
-          checks.push({
-            provider: "bearapi",
-            mode: "json_schema",
-            configured: true,
-            ok: false,
-            requestedModel: targetBear,
-            resolvedModel: targetBear,
-            latencyMs: Date.now() - bStart,
-            detail: err instanceof Error ? err.message : String(err)
-          });
-        }
-      } else {
-        checks.push({
-          provider: "bearapi",
-          mode: "json_schema",
-          configured: false,
-          ok: false,
-          requestedModel: getBearApiGradeModel(),
-          resolvedModel: "-",
-          latencyMs: 0,
-          detail: "Ch\u01B0a c\u1EA5u h\xECnh bi\u1EBFn m\xF4i tr\u01B0\u1EDDng BEARAPI_API_KEY."
-        });
-      }
-      if (legacyFreeEnabled && isMistralConfigured()) {
+      if (isMistralConfigured()) {
         const targetMistral = config.activeModel.startsWith("mistral:") ? config.activeModel : MISTRAL_PRIMARY_MODEL;
         const mStart = Date.now();
         try {
@@ -14024,10 +13200,10 @@ function createApiApp() {
           requestedModel: MISTRAL_PRIMARY_MODEL,
           resolvedModel: "-",
           latencyMs: 0,
-          detail: legacyFreeEnabled ? "Ch\u01B0a c\u1EA5u h\xECnh Mistral AI API Key." : "\u0110\xE3 t\u1EA1m t\u1EAFt \u0111\u1EC3 \u01B0u ti\xEAn BearAPI (\u0111\u1EB7t ENABLE_LEGACY_FREE_PROVIDERS=true \u0111\u1EC3 b\u1EADt l\u1EA1i)."
+          detail: "Ch\u01B0a c\u1EA5u h\xECnh Mistral AI API Key."
         });
       }
-      if (legacyFreeEnabled && isGroqConfigured()) {
+      if (isGroqConfigured()) {
         const groqKey = getGroqApiKey();
         const availableGroq = await fetchAvailableGroqChatModels(groqKey, void 0, true);
         const targetGroq = config.activeModel.startsWith("groq:") ? config.activeModel : "groq:openai/gpt-oss-120b";
@@ -14078,10 +13254,10 @@ function createApiApp() {
           requestedModel: "groq:openai/gpt-oss-120b",
           resolvedModel: "-",
           latencyMs: 0,
-          detail: legacyFreeEnabled ? "Ch\u01B0a c\u1EA5u h\xECnh Groq API Key." : "\u0110\xE3 t\u1EA1m t\u1EAFt \u0111\u1EC3 \u01B0u ti\xEAn BearAPI (\u0111\u1EB7t ENABLE_LEGACY_FREE_PROVIDERS=true \u0111\u1EC3 b\u1EADt l\u1EA1i)."
+          detail: "Ch\u01B0a c\u1EA5u h\xECnh Groq API Key."
         });
       }
-      if (legacyFreeEnabled && isCloudflareConfigured()) {
+      if (isCloudflareConfigured()) {
         const targetCf = config.activeModel.startsWith("cf:") ? config.activeModel : "cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast";
         const cStart = Date.now();
         try {
@@ -14128,7 +13304,7 @@ function createApiApp() {
           requestedModel: "cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
           resolvedModel: "-",
           latencyMs: 0,
-          detail: legacyFreeEnabled ? "Ch\u01B0a c\u1EA5u h\xECnh Cloudflare Workers AI." : "\u0110\xE3 t\u1EA1m t\u1EAFt \u0111\u1EC3 \u01B0u ti\xEAn BearAPI (\u0111\u1EB7t ENABLE_LEGACY_FREE_PROVIDERS=true \u0111\u1EC3 b\u1EADt l\u1EA1i)."
+          detail: "Ch\u01B0a c\u1EA5u h\xECnh Cloudflare Workers AI."
         });
       }
       res.json({

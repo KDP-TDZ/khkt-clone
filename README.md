@@ -34,7 +34,7 @@ Nền tảng trợ lý học tập & kiểm định kiến thức tự động c
 ### Yêu cầu môi trường
 - Node.js >= 20
 - npm >= 10
-- Tệp biến môi trường `.env` cấu hình Firebase và khóa API mô hình AI (BearAPI / Groq / Mistral / Cloudflare).
+- Tệp biến môi trường `.env` cấu hình Firebase và khóa API mô hình AI chính hãng (Gemini / Mistral / Groq / Cloudflare).
 
 ### Cài đặt phụ thuộc
 ```bash

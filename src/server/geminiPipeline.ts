@@ -133,21 +133,6 @@ import {
   isCloudflareConfigured,
   isCloudflareModelId,
 } from './cloudflareProvider.js';
-import {
-  callBearApiChatCompletion,
-  getBearApiFallbackGradeModel,
-  getBearApiFastModel,
-  getBearApiGradeEffort,
-  getBearApiGradeModel,
-  getBearApiVerifyEffort,
-  getBearApiVerifyMode,
-  getBearApiVerifyModel,
-  getBearApiVisionModel,
-  isBearApiConfigured,
-  isBearApiModelId,
-  isLegacyFreeProvidersEnabled,
-  type BearApiReasoningEffort,
-} from './bearApiProvider.js';
 import { resolveScopedApiKeyForStage } from './singleKeyService.js';
 
 export interface TokenTelemetry {
@@ -253,7 +238,7 @@ function normalizeJsonEscapeAndControlChars(jsonCandidate: string): string {
 }
 
 export const DETERMINISTIC_GRADING_SEED = 20261123;
-export const GRADING_PROMPT_VERSION = 'v4.9.1_bearapi_token_lean';
+export const GRADING_PROMPT_VERSION = 'v4.9.2_official_stack';
 export const MAX_STUDENT_GRADING_CHARS = 48_000;
 export const MAX_TEXTBOOK_GRADING_CHARS = 24_000;
 const SINGLEPASS_TEXTBOOK_MAX_CHARS = 4_500;
@@ -716,37 +701,6 @@ async function generateJsonWithProviderDetailed<T>(params: {
     };
   }
 
-  if (isBearApiModelId(params.modelId)) {
-    const reasoningEffort: BearApiReasoningEffort =
-      params.stage === 'CHAM'
-        ? getBearApiGradeEffort()
-        : params.stage === 'DO'
-          ? getBearApiVerifyEffort()
-          : 'none';
-    const resp = await callWithTimeout(
-      (signal) =>
-        callBearApiChatCompletion({
-          modelId: params.modelId,
-          prompt: params.prompt,
-          jsonMode: true,
-          jsonSchemaHint: params.groqSchemaHint,
-          maxOutputTokens: params.maxOutputTokens,
-          temperature: effectiveTemperature,
-          seed: params.seed,
-          reasoningEffort,
-          strictModelLock: params.strictModelLock,
-          signal,
-        }),
-      params.timeoutMs
-    );
-    accumulateRawTokens(params.tokensOut, resp);
-    return {
-      data: parseOutput(resp.text),
-      resolvedModel: resp.resolvedModel || params.modelId,
-      ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
-    };
-  }
-
   if (isGroqModelId(params.modelId)) {
     const apiKeyOverride =
       params.stage && params.slot
@@ -872,23 +826,6 @@ async function generatePlainTextWithProvider(params: {
           prompt: params.prompt,
           jsonMode: false,
           maxOutputTokens: params.maxOutputTokens,
-          signal,
-        }),
-      params.timeoutMs
-    );
-    accumulateRawTokens(params.tokensOut, resp);
-    return resp.text.trim();
-  }
-
-  if (isBearApiModelId(params.modelId)) {
-    const resp = await callWithTimeout(
-      (signal) =>
-        callBearApiChatCompletion({
-          modelId: params.modelId,
-          prompt: params.prompt,
-          jsonMode: false,
-          maxOutputTokens: params.maxOutputTokens,
-          reasoningEffort: 'none',
           signal,
         }),
       params.timeoutMs
@@ -1051,18 +988,15 @@ export class DocumentExtractionService {
     const jsonHint =
       '{"rawText":"...","ocrConfidence":0.95,"suggestedGrade":"10|11|12","suggestedSubject":"toan|vat_ly|hoa_hoc|sinh_hoc|ngu_van|lich_su|dia_ly|tieng_anh|tin_hoc|gdkt_pl|khac","suggestedChapters":["..."],"suggestedTitle":"...","diagramBoxes":[[ymin,xmin,ymax,xmax]]}';
 
-    const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
-    const bearApiActive = isBearApiConfigured();
-
     const runVisionWithFallback = async (params: {
       base64: string;
       mimeType: string;
       prompt: string;
-      order: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi'>;
+      order: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare'>;
       slot: AdaptiveSlotNumber;
     }): Promise<ParsedOcrPayload> => {
       const runners: Record<
-        'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi',
+        'gemini' | 'mistral' | 'groq' | 'cloudflare',
         { name: string; enabled: boolean; run: () => Promise<ParsedOcrPayload> }
       > = {
         gemini: {
@@ -1088,33 +1022,9 @@ export class DocumentExtractionService {
             return parseOcrResponsePayload(resp.text || '');
           },
         },
-        bearapi: {
-          name: 'BearAPI',
-          enabled: isBearApiConfigured(),
-          run: async () => {
-            const resp = await callWithTimeout(
-              (signal) =>
-                callBearApiChatCompletion({
-                  modelId: getBearApiVisionModel(),
-                  prompt: params.prompt,
-                  images: [{ mimeType: params.mimeType, base64: params.base64 }],
-                  jsonMode: true,
-                  jsonSchemaHint: jsonHint,
-                  maxOutputTokens: 3500,
-                  temperature: 0,
-                  seed: DETERMINISTIC_GRADING_SEED,
-                  reasoningEffort: 'none',
-                  signal,
-                }),
-              OCR_FAST_TIMEOUT_MS
-            );
-            accumulateRawTokens(tokensOut, resp);
-            return parseOcrResponsePayload(resp.text || '');
-          },
-        },
         groq: {
           name: 'Groq',
-          enabled: legacyFreeEnabled && isGroqConfigured(),
+          enabled: isGroqConfigured(),
           run: async () => {
             const apiKeyOverride =
               resolveScopedApiKeyForStage('groq', 'QUET', params.slot) || undefined;
@@ -1140,7 +1050,7 @@ export class DocumentExtractionService {
         },
         cloudflare: {
           name: 'Cloudflare',
-          enabled: legacyFreeEnabled && isCloudflareConfigured(),
+          enabled: isCloudflareConfigured(),
           run: async () => {
             const resp = await callWithTimeout(
               (signal) =>
@@ -1163,7 +1073,7 @@ export class DocumentExtractionService {
         },
         mistral: {
           name: 'Mistral',
-          enabled: (opts?.forceMistralOcr || legacyFreeEnabled) && isMistralConfigured(),
+          enabled: isMistralConfigured(),
           run: async () => {
             const apiKeyOverride =
               resolveScopedApiKeyForStage('mistral', 'QUET', params.slot) || undefined;
@@ -1228,7 +1138,7 @@ export class DocumentExtractionService {
     };
 
     const geminiActive = isGeminiConfigured() && !isProviderCoolingDown('gemini');
-    // Official trio priority: Gemini -> Mistral -> Groq (BearAPI optional only if configured)
+    // Official trio priority: Gemini -> Mistral -> Groq -> Cloudflare (optional)
     const OCR_IMAGE_CONCURRENCY = 4;
     const pass1Results: Array<{
       file: { buffer: Buffer; mimeType: string; originalName: string };
@@ -1257,24 +1167,20 @@ export class DocumentExtractionService {
               ? MISTRAL_VISION_MODEL
               : geminiActive
                 ? GEMINI_VISION_MODEL
-                : legacyFreeEnabled && isMistralConfigured()
+                : isMistralConfigured()
                   ? MISTRAL_VISION_MODEL
-                  : legacyFreeEnabled && isGroqConfigured()
+                  : isGroqConfigured()
                     ? GROQ_SCAN_VISION_MODEL
-                    : bearApiActive
-                      ? getBearApiVisionModel()
-                      : GEMINI_VISION_MODEL,
+                    : GEMINI_VISION_MODEL,
             preferredFallbackModelId: opts?.forceMistralOcr
               ? MISTRAL_VISION_MODEL
-              : legacyFreeEnabled && isMistralConfigured()
+              : isMistralConfigured()
                 ? MISTRAL_VISION_MODEL
-                : legacyFreeEnabled && isGroqConfigured()
+                : isGroqConfigured()
                   ? GROQ_SCAN_VISION_MODEL
-                  : bearApiActive
-                    ? getBearApiGradeModel()
-                    : MISTRAL_VISION_MODEL,
+                  : MISTRAL_VISION_MODEL,
             strictModelLock: Boolean(opts?.forceMistralOcr),
-            allowGroqRescue: !opts?.forceMistralOcr && legacyFreeEnabled,
+            allowGroqRescue: !opts?.forceMistralOcr,
             allowCrossProviderRescue: !opts?.forceMistralOcr,
             groqRescueModelId: GROQ_SCAN_VISION_MODEL,
             cacheInput: {
@@ -1294,19 +1200,17 @@ export class DocumentExtractionService {
                 '- Nhận diện luôn lớp ("10"|"11"|"12"), môn học THPT, tên chương và tiêu đề bài ghi.',
               ].join('\n');
 
-              const order: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi'> = opts?.forceMistralOcr
+              const order: Array<'gemini' | 'mistral' | 'groq' | 'cloudflare'> = opts?.forceMistralOcr
                 ? ['mistral']
                 : isGeminiModelId(modelId)
-                  ? ['gemini', 'mistral', 'groq', 'cloudflare', 'bearapi']
+                  ? ['gemini', 'mistral', 'groq', 'cloudflare']
                   : isMistralModelId(modelId)
-                    ? ['mistral', 'gemini', 'groq', 'cloudflare', 'bearapi']
+                    ? ['mistral', 'gemini', 'groq', 'cloudflare']
                     : isGroqModelId(modelId)
-                      ? ['groq', 'gemini', 'mistral', 'cloudflare', 'bearapi']
+                      ? ['groq', 'gemini', 'mistral', 'cloudflare']
                       : isCloudflareModelId(modelId)
-                        ? ['cloudflare', 'gemini', 'mistral', 'groq', 'bearapi']
-                        : isBearApiModelId(modelId)
-                          ? ['bearapi', 'gemini', 'mistral', 'groq', 'cloudflare']
-                          : ['gemini', 'mistral', 'groq', 'cloudflare', 'bearapi'];
+                        ? ['cloudflare', 'gemini', 'mistral', 'groq']
+                        : ['gemini', 'mistral', 'groq', 'cloudflare'];
 
               return runVisionWithFallback({
                 base64,
@@ -1892,7 +1796,7 @@ export class KnowledgeAnalysisService {
     };
 
     const gradingClusters = buildAdaptiveGradingClusters(pages);
-    const shouldRunVerifier = process.env.BEARAPI_VERIFY_MODE !== 'off';
+    const shouldRunVerifier = String(process.env.AI_VERIFY_MODE || 'smart').trim().toLowerCase() !== 'off';
     const effectiveAdaptivePlan = {
       ...adaptivePlan,
       gradeApiCount: 1 as const,
@@ -1900,20 +1804,15 @@ export class KnowledgeAnalysisService {
       scanApiCount: 1 as const,
     };
 
-    const legacyFreeEnabled = isLegacyFreeProvidersEnabled();
     const rawConfiguredProviders = {
       gemini: isGeminiConfigured(),
-      bearapi: isBearApiConfigured(),
-      mistral: legacyFreeEnabled && isMistralConfigured(),
-      cloudflare: legacyFreeEnabled && isCloudflareConfigured(),
-      groq: legacyFreeEnabled && isGroqConfigured(),
+      mistral: isMistralConfigured(),
+      cloudflare: isCloudflareConfigured(),
+      groq: isGroqConfigured(),
     };
-    const forceSinglePass = false;
-    const bearConfigured = isBearApiConfigured();
     const sanitizeModelId = (raw: string | undefined): string => {
       const trimmed = (raw || '').trim();
       if (!trimmed) return '';
-      if (!bearConfigured && isBearApiModelId(trimmed)) return '';
       if (isWeakGradingOrVerifyModel(trimmed)) return '';
       return trimmed;
     };
@@ -1996,14 +1895,12 @@ export class KnowledgeAnalysisService {
 
     const healthyConfiguredProviders = {
       gemini: rawConfiguredProviders.gemini && !isProviderCoolingDown('gemini'),
-      bearapi: rawConfiguredProviders.bearapi && !isProviderCoolingDown('bearapi'),
       mistral: rawConfiguredProviders.mistral && !isProviderCoolingDown('mistral'),
       cloudflare: false,
       groq: rawConfiguredProviders.groq && !isProviderCoolingDown('groq'),
     };
     const configuredProviders =
       healthyConfiguredProviders.gemini ||
-      healthyConfiguredProviders.bearapi ||
       healthyConfiguredProviders.mistral ||
       healthyConfiguredProviders.groq
         ? healthyConfiguredProviders
@@ -2340,7 +2237,7 @@ export class KnowledgeAnalysisService {
         preferredPrimaryModelId: resolvedPrimaryModel,
         preferredFallbackModelId: resolvedFallbackModel,
         slot: 1,
-        partKey: 'single_grade_bearapi',
+        partKey: 'single_grade_primary',
         maxOutputTokens: Math.max(maxGradeOutputTokens, 4096),
         thinkingTier: 'low',
         timeoutMs: 180_000,
@@ -2753,7 +2650,7 @@ export class KnowledgeAnalysisService {
     const verifyDecision = shouldRunIndependentVerifier({
       claims: initialClaims,
       coverageItems,
-      verifyModeEnv: process.env.BEARAPI_VERIFY_MODE,
+      verifyModeEnv: process.env.AI_VERIFY_MODE ?? 'smart',
     });
     let verificationIncomplete = false;
 
@@ -3066,8 +2963,6 @@ export class QuizGenerationService {
 
     const refLabel = textbookTitle || `SGK & chuẩn chương trình GDPT 2018 môn ${SUBJECT_LABELS[subject]} Lớp ${grade}`;
 
-    const hasFreeQuizProvider =
-      isGroqConfigured() || isMistralConfigured() || isCloudflareConfigured();
     const effectiveQuizConfig = config || getAuthoritativeAiConfigSnapshot();
     const hasQuizOneTimeOverride = Boolean(
       effectiveQuizConfig.taskModels?.quiz_generation?.oneTimeOverrideModel?.trim()
@@ -3083,7 +2978,7 @@ export class QuizGenerationService {
     const runResult = await runQuizGenerationWithTopUp({
       baseTargetCount,
       advancedTargetCount: safeAdvancedExtra,
-      maxTopUpPasses: !hasFreeQuizProvider && isBearApiConfigured() ? 1 : 2,
+      maxTopUpPasses: 2,
       generateBatch: async ({ attempt, missingBase, missingAdvanced, existingQuestions }) => {
         const batchTotal = missingBase + missingAdvanced;
         const allowTextbookOnThisPass =
@@ -3915,26 +3810,6 @@ export class ExamPipelineService {
               jsonMode: true,
               jsonSchemaHint: sampleSchemaHint,
               maxOutputTokens: 6144,
-              signal,
-            })
-          );
-          accumulateRawTokens(tokensOut, resp);
-          return safeParseModelJson<{
-            detectedTitle?: string;
-            questions: RawCopiedQuestion[];
-          }>(resp.text || '', '{"questions":[]}');
-        }
-
-        if (isBearApiModelId(modelId)) {
-          const resp = await callWithTimeout((signal) =>
-            callBearApiChatCompletion({
-              modelId: imageParts.length > 0 ? getBearApiVisionModel() : modelId,
-              prompt: promptText,
-              images: imageParts.length > 0 ? imageParts : undefined,
-              jsonMode: true,
-              jsonSchemaHint: sampleSchemaHint,
-              maxOutputTokens: 6144,
-              reasoningEffort: 'none',
               signal,
             })
           );

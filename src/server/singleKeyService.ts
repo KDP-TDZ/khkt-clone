@@ -1617,24 +1617,17 @@ export function resolveScopedApiKeyForStage(
 
 export function getColdStartEnvTemplate(): string {
   return [
-    '# BearAPI (Mặc định #1 cho Tab Kiểm định: Quét -> Chấm -> Dò — chỉ cần 1 API key duy nhất)',
-    'BEARAPI_API_KEY=',
-    '# BEARAPI_BASE_URL=https://api.bearapiai.com/v1',
-    '# 3 model mặc định của BearAPI (không cần chỉnh nếu dùng cấu hình chuẩn):',
-    '# BEARAPI_VISION_MODEL=bear:gemini-3.8-flash   (Quét OCR ảnh)',
-    '# BEARAPI_GRADE_MODEL=bear:gpt-6-sol          (Chấm chính)',
-    '# BEARAPI_VERIFY_MODEL=bear:gpt-5.6-sol        (Dò phản biện & dự phòng Chấm)',
-    '# BEARAPI_GRADE_EFFORT=low',
-    '# BEARAPI_VERIFY_MODE=smart',
+    '# Google Gemini (Chính hãng — Mặc định #1 cho Kiểm định & OCR)',
+    'GEMINI_API_KEY=',
     '',
     '# Khóa bí mật ngẫu nhiên (tối thiểu 32 ký tự) để bảo vệ cấu hình khi server khởi động lại',
     'KEY_ENCRYPTION_SECRET=',
     '# Tên miền web production của bạn (nếu frontend và backend khác domain)',
     'ALLOWED_ORIGIN=',
     '',
-    '# API Free (Tự động dùng cho các tab ngoài Kiểm định như Trắc nghiệm/Flashcard; nếu bỏ trống sẽ tự fallback sang BearAPI nhẹ lúc cold start)',
-    'GROQ_API_KEY=',
+    '# Mistral AI, Groq & Cloudflare Workers AI (Chính hãng — Dự phòng chéo & Trắc nghiệm/Flashcard)',
     'MISTRAL_API_KEY=',
+    'GROQ_API_KEY=',
     'CLOUDFLARE_ACCOUNT_ID=',
     'CLOUDFLARE_API_TOKEN=',
   ].join('\n');
@@ -1642,19 +1635,8 @@ export function getColdStartEnvTemplate(): string {
 
 export function detectProviderFromModelId(modelId: string): AiProviderId {
   const lower = (modelId || '').trim().toLowerCase();
-  if (lower.startsWith('gemini:')) {
+  if (lower.startsWith('gemini:') || lower.startsWith('gemini-')) {
     return 'gemini';
-  }
-  if (
-    lower.startsWith('bear:') ||
-    lower.startsWith('bearapi:') ||
-    lower.startsWith('claude-') ||
-    lower.startsWith('gpt-5') ||
-    lower.startsWith('gpt-6') ||
-    lower.startsWith('gemini-3.8') ||
-    lower.startsWith('gemini-4')
-  ) {
-    return 'bearapi';
   }
   if (lower.startsWith('groq:')) return 'groq';
   if (lower.startsWith('cf:') || lower.startsWith('cloudflare:') || lower.startsWith('@cf/')) {
@@ -1668,7 +1650,6 @@ export interface ColdStartReadinessInput {
   runtimePlatform: 'vercel' | 'render' | 'standard';
   encryptionSecretConfigured: boolean;
   geminiEnvConfigured?: boolean;
-  bearapiEnvConfigured?: boolean;
   mistralEnvConfigured: boolean;
   mistralAdminOverrideActive: boolean;
   groqEnvConfigured: boolean;
@@ -1682,7 +1663,6 @@ export function buildColdStartReadinessReport(
 ): ColdStartReadinessReport {
   const activeProvider = detectProviderFromModelId(input.activeModel);
   const geminiEnv = Boolean(input.geminiEnvConfigured);
-  const bearapiEnv = Boolean(input.bearapiEnvConfigured);
 
   const gemini: ColdStartProviderReadiness = {
     provider: 'gemini',
@@ -1692,16 +1672,6 @@ export function buildColdStartReadinessReport(
     adminOverrideActive: false,
     configuredNow: geminiEnv,
     survivesColdStartWhenAdminOffline: geminiEnv,
-  };
-
-  const bearapi: ColdStartProviderReadiness = {
-    provider: 'bearapi',
-    label: 'BearAPI (Tùy chọn)',
-    envVarNames: ['BEARAPI_API_KEY'],
-    envConfigured: bearapiEnv,
-    adminOverrideActive: false,
-    configuredNow: bearapiEnv,
-    survivesColdStartWhenAdminOffline: bearapiEnv,
   };
 
   const mistral: ColdStartProviderReadiness = {
@@ -1734,13 +1704,12 @@ export function buildColdStartReadinessReport(
     survivesColdStartWhenAdminOffline: input.cloudflareEnvConfigured,
   };
 
-  const providers = { gemini, bearapi, mistral, groq, cloudflare };
+  const providers = { gemini, mistral, groq, cloudflare };
   const activeProviderInfo = providers[activeProvider];
   const activeModelCoveredByEnv =
-    activeProviderInfo.envConfigured || gemini.envConfigured || bearapi.envConfigured;
+    activeProviderInfo.envConfigured || gemini.envConfigured;
   const anyProviderCoveredByEnv =
     gemini.envConfigured ||
-    bearapi.envConfigured ||
     mistral.envConfigured ||
     groq.envConfigured ||
     cloudflare.envConfigured;
@@ -1749,7 +1718,7 @@ export function buildColdStartReadinessReport(
 
   if (!anyProviderCoveredByEnv) {
     warnings.push(
-      'Chưa có API key nào trong biến môi trường máy chủ (BEARAPI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY / CLOUDFLARE_*). Khi Vercel hoặc Render tự ngủ và khởi động lại lúc Admin ngoại tuyến, học sinh sẽ gặp lỗi 503.'
+      'Chưa có API key nào trong biến môi trường máy chủ (GEMINI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY / CLOUDFLARE_*). Khi Vercel hoặc Render tự ngủ và khởi động lại lúc Admin ngoại tuyến, học sinh sẽ gặp lỗi 503.'
     );
   } else if (!activeModelCoveredByEnv) {
     warnings.push(
@@ -1810,7 +1779,7 @@ export function evaluateColdStartReadiness(activeModel: string): ColdStartReadin
     activeModel,
     runtimePlatform,
     encryptionSecretConfigured: isPersistentEncryptionSecretConfigured(),
-    bearapiEnvConfigured: Boolean(String(process.env.BEARAPI_API_KEY || '').trim()),
+    geminiEnvConfigured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
     mistralEnvConfigured: Boolean(getEnvFallbackMistralKey()),
     mistralAdminOverrideActive: Boolean(cachedMistralKey?.rawKey),
     groqEnvConfigured: Boolean(getEnvFallbackGroqKey()),

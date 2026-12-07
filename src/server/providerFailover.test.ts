@@ -62,26 +62,15 @@ test('classifyProviderFailure detects Mistral HTTP 402 subscription errors for b
   const c3 = classifyProviderFailure(new Error('Mistral 429 RESOURCE_EXHAUSTED (mistral-small-latest): rate limit'));
   assert.equal(c3.code, 'PROVIDER_QUOTA_EXCEEDED');
   assert.equal(c3.shouldCooldown, false);
-
-  const c4 = classifyProviderFailure(
-    new Error('BearAPI 402 BEARAPI_BILLING_REQUIRED (claude-sonnet-5): insufficient credits')
-  );
-  assert.equal(c4.code, 'BEARAPI_BILLING_REQUIRED');
-  assert.equal(c4.shouldCooldown, true);
-  assert.equal(c4.cooldownStatus, 'billing_blocked');
 });
 
-test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly without BearAPI, and Quiz falls back from Groq to Gemini 2.5 Flash', async () => {
-  const prevBear = process.env.BEARAPI_API_KEY;
+test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly, and Quiz falls back from Groq to Gemini 3.6 Flash', async () => {
   const prevGemini = process.env.GEMINI_API_KEY;
-  const prevLegacy = process.env.ENABLE_LEGACY_FREE_PROVIDERS;
   const prevMistral = process.env.MISTRAL_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
   const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
   const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
 
-  delete process.env.BEARAPI_API_KEY;
-  delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
   process.env.GEMINI_API_KEY = 'gemini_unit_test_key_123456';
   process.env.MISTRAL_API_KEY = 'mistral_free_key_123456';
   process.env.GROQ_API_KEY = 'gsk_free_key_123456';
@@ -156,19 +145,14 @@ test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly without BearA
 
     const snap = getProviderHealthSnapshot();
     assert.equal(snap.gemini.configured, true);
-    assert.equal(snap.bearapi.configured, false);
     assert.equal(snap.mistral.configured, false);
     assert.equal(snap.groq.configured, false);
     assert.equal(snap.cloudflare.configured, false);
   } finally {
     clearProviderCooldown();
     clearAiResponseCache();
-    if (prevBear === undefined) delete process.env.BEARAPI_API_KEY;
-    else process.env.BEARAPI_API_KEY = prevBear;
     if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemini;
-    if (prevLegacy === undefined) delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
-    else process.env.ENABLE_LEGACY_FREE_PROVIDERS = prevLegacy;
     if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
     else process.env.MISTRAL_API_KEY = prevMistral;
     if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
@@ -180,16 +164,14 @@ test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly without BearA
   }
 });
 
-test('Mistral 402 auto-fails over to Groq when legacy free providers are enabled, cools down Mistral, and bypasses Mistral until reset', async () => {
-  const prevBear = process.env.BEARAPI_API_KEY;
-  const prevLegacy = process.env.ENABLE_LEGACY_FREE_PROVIDERS;
+test('Mistral 402 auto-fails over to Groq, cools down Mistral, and bypasses Mistral until reset', async () => {
+  const prevGemini = process.env.GEMINI_API_KEY;
   const prevMistral = process.env.MISTRAL_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
   const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
   const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
 
-  delete process.env.BEARAPI_API_KEY;
-  process.env.ENABLE_LEGACY_FREE_PROVIDERS = 'true';
+  delete process.env.GEMINI_API_KEY;
   process.env.MISTRAL_API_KEY = 'mistral_test_key_for_unit_test_123456';
   process.env.GROQ_API_KEY = 'gsk_test_key_for_unit_test_1234567890';
   delete process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -258,10 +240,8 @@ test('Mistral 402 auto-fails over to Groq when legacy free providers are enabled
   } finally {
     clearProviderCooldown();
     clearAiResponseCache();
-    if (prevBear === undefined) delete process.env.BEARAPI_API_KEY;
-    else process.env.BEARAPI_API_KEY = prevBear;
-    if (prevLegacy === undefined) delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
-    else process.env.ENABLE_LEGACY_FREE_PROVIDERS = prevLegacy;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
     if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
     else process.env.MISTRAL_API_KEY = prevMistral;
     if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
@@ -273,16 +253,14 @@ test('Mistral 402 auto-fails over to Groq when legacy free providers are enabled
   }
 });
 
-test('executeRoutedAiTask attaches multi-hop attemptTrace when all configured legacy providers fail', async () => {
-  const prevBear = process.env.BEARAPI_API_KEY;
-  const prevLegacy = process.env.ENABLE_LEGACY_FREE_PROVIDERS;
+test('executeRoutedAiTask attaches multi-hop attemptTrace when all configured providers fail', async () => {
+  const prevGemini = process.env.GEMINI_API_KEY;
   const prevMistral = process.env.MISTRAL_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
   const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
   const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
 
-  delete process.env.BEARAPI_API_KEY;
-  process.env.ENABLE_LEGACY_FREE_PROVIDERS = 'true';
+  delete process.env.GEMINI_API_KEY;
   process.env.MISTRAL_API_KEY = 'mistral_test_key_for_unit_test_123456';
   process.env.GROQ_API_KEY = 'gsk_test_key_for_unit_test_1234567890';
   delete process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -322,10 +300,8 @@ test('executeRoutedAiTask attaches multi-hop attemptTrace when all configured le
   } finally {
     clearProviderCooldown();
     clearAiResponseCache();
-    if (prevBear === undefined) delete process.env.BEARAPI_API_KEY;
-    else process.env.BEARAPI_API_KEY = prevBear;
-    if (prevLegacy === undefined) delete process.env.ENABLE_LEGACY_FREE_PROVIDERS;
-    else process.env.ENABLE_LEGACY_FREE_PROVIDERS = prevLegacy;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
     if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
     else process.env.MISTRAL_API_KEY = prevMistral;
     if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
