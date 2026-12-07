@@ -74,6 +74,7 @@ interface OcrDraftCache {
   pages: ExtractedPage[];
   ocrConfirmed?: boolean;
   ocrTextHash?: string;
+  ocrDurationMs?: number;
   savedAt: string;
 }
 
@@ -272,6 +273,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
   };
 
   const validateAndSetFiles = (incoming: FileList | File[]) => {
+    const extractStartMs = Date.now();
     setError(null);
     setWarning(null);
     setLastFailedAction(null);
@@ -529,6 +531,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
   ) => {
     if (!user || draft.pages.length === 0) return;
 
+    const verifyWallStartMs = Date.now();
     setActiveStage('retrieving_references');
     setProgressDetail({ current: 1, total: 3 });
     setStatusLabel(
@@ -603,6 +606,8 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
                 .slice(0, 16);
       }
 
+      const referenceLookupMs = Math.max(0, Date.now() - verifyWallStartMs);
+
       setActiveStage('verifying');
       setProgressDetail({ current: 2, total: 3 });
       setStatusLabel(
@@ -645,6 +650,22 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
       setStatusLabel('Đang chấm điểm độc lập & lưu báo cáo kết quả...');
 
       const now = new Date().toISOString();
+      const serverTimings = data.accuracyBreakdown?.gradingAudit?.processingTimingsMs as
+        | { prepMs?: number; gradeMs?: number; verifyMs?: number; totalServerMs?: number }
+        | undefined;
+      const verificationWallMs = Math.max(0, Date.now() - verifyWallStartMs);
+      const ocrMs = typeof draft.ocrDurationMs === 'number' ? draft.ocrDurationMs : undefined;
+      const processingTimings = {
+        ...(typeof ocrMs === 'number' ? { ocrMs } : {}),
+        referenceLookupMs,
+        ...(typeof serverTimings?.gradeMs === 'number' ? { gradeMs: serverTimings.gradeMs } : {}),
+        ...(typeof serverTimings?.verifyMs === 'number' ? { verifyMs: serverTimings.verifyMs } : {}),
+        ...(typeof serverTimings?.totalServerMs === 'number'
+          ? { serverTotalMs: serverTimings.totalServerMs }
+          : {}),
+        clientTotalMs: (ocrMs ?? 0) + verificationWallMs,
+      };
+
       const record: AnalysisRecord = {
         analysisId: draft.documentId || `an_${Date.now()}`,
         ownerUid: user.uid,
@@ -683,6 +704,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
         ...(data.webGroundingNotice ? { webGroundingNotice: data.webGroundingNotice } : {}),
         jobId,
         ...(data.modelUsed ? { modelUsed: data.modelUsed } : {}),
+        processingTimings,
         createdAt: now,
         updatedAt: now,
       };
@@ -729,6 +751,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
       return;
     }
 
+    const extractStartMs = Date.now();
     setError(null);
     setWarning(null);
     setLastFailedAction(null);
@@ -1071,6 +1094,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
         pages,
         ocrConfirmed: false,
         ocrTextHash: computeStableTextDigest(pages.map((p) => p.rawText).join('\n')),
+        ocrDurationMs: Math.max(0, Date.now() - extractStartMs),
         savedAt: new Date().toISOString(),
       };
 

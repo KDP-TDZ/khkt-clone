@@ -10780,6 +10780,7 @@ ${readOnlyContext}
       });
     };
     const maxGradeOutputTokens = formattedStudentBlocks.length <= 2800 && fixedRubric.criteria.length <= 10 ? 3072 : 4096;
+    const gradeStageStartMs = Date.now();
     let primaryRoutedResult;
     let rawEval;
     let anyGradeUsedFallback = false;
@@ -11067,6 +11068,8 @@ ${h.chunk.content}`
         evidences
       };
     });
+    const gradeDurationMs = Math.max(0, Date.now() - gradeStageStartMs);
+    const verifyStageStartMs = Date.now();
     const verifySchemaHint = '{"adjustments":[{"claimIndex":0,"claimId":"...","previousStatus":"CORRECT","evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|UNVERIFIED|AMBIGUOUS|OCR_UNCERTAIN|OUT_OF_SCOPE","reason":"...","evidenceBasis":"...","blockId":"p1_b1","sourceText":"...","errorSpan":"...","contextBefore":"...","contextAfter":"...","shortFix":"...","explanation":"...","correctKnowledge":"...","suggestedFix":"..."}]}';
     const verifyModelsUsed = [];
     let verifyExecutedApiCount = 0;
@@ -11291,6 +11294,7 @@ ${textbookSlice.slice(0, 1500)}` : ""
       pages
     );
     verifyAdjustmentsCount = reconciliation.appliedCount;
+    const verifyDurationMs = Math.max(0, Date.now() - verifyStageStartMs);
     const coverageSyncedClaims = synthesizeMissingClaimsFromCoverage({
       claims: reconciliation.claims,
       coverageItems,
@@ -11324,6 +11328,8 @@ ${textbookSlice.slice(0, 1500)}` : ""
         verifyAdjustmentsCount
       }
     );
+    const totalServerMs = Math.max(0, Date.now() - analysisStartMs);
+    const prepMs = Math.max(0, totalServerMs - gradeDurationMs - verifyDurationMs);
     const gradingAudit = {
       requestedModel: primaryRoutedResult.requestedModel,
       actualModel: modelUsed,
@@ -11348,7 +11354,13 @@ ${textbookSlice.slice(0, 1500)}` : ""
       webGroundingEnabled: Boolean(enableWebGrounding),
       deterministicSeed: DETERMINISTIC_GRADING_SEED,
       ...verificationIncomplete ? { verificationIncomplete: true } : {},
-      adaptiveApiPlan: adaptiveApiPlanAudit
+      adaptiveApiPlan: adaptiveApiPlanAudit,
+      processingTimingsMs: {
+        prepMs,
+        gradeMs: gradeDurationMs,
+        verifyMs: verifyDurationMs,
+        totalServerMs
+      }
     };
     const accuracyBreakdown = {
       ...baseAccuracyBreakdown,

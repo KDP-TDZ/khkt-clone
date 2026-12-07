@@ -2091,6 +2091,7 @@ export class KnowledgeAnalysisService {
     //   API 1 (e.g. Mistral) and API 2 (distinct provider, e.g. Groq) grade disjoint clusters in parallel waves,
     //   each receiving targeted SGK chunks + compact read-only whole-document context, with a hard server-side
     //   blockId scope fence and parallel targeted compensation retry within the hard wall-clock budget.
+    const gradeStageStartMs = Date.now();
     let primaryRoutedResult!: RoutedAiTaskResult<ProviderJsonResult<RawKnowledgeEvalResult>>;
     let rawEval: RawKnowledgeEvalResult;
     let anyGradeUsedFallback = false;
@@ -2487,7 +2488,10 @@ export class KnowledgeAnalysisService {
       };
     });
 
+    const gradeDurationMs = Math.max(0, Date.now() - gradeStageStartMs);
+
     // Stage 3 — 1-API Independent Two-Way Cross-Provider Verification with Whole-Document Context
+    const verifyStageStartMs = Date.now();
     type VerifyBatchOutput = { adjustments?: VerifierAdjustment[] };
 
     const verifySchemaHint =
@@ -2778,6 +2782,7 @@ export class KnowledgeAnalysisService {
       pages
     );
     verifyAdjustmentsCount = reconciliation.appliedCount;
+    const verifyDurationMs = Math.max(0, Date.now() - verifyStageStartMs);
 
     // Automatically synchronize unrepresented MISSING coverageItems into anchored MISSING claims
     const coverageSyncedClaims = synthesizeMissingClaimsFromCoverage({
@@ -2824,6 +2829,9 @@ export class KnowledgeAnalysisService {
       }
     );
 
+    const totalServerMs = Math.max(0, Date.now() - analysisStartMs);
+    const prepMs = Math.max(0, totalServerMs - gradeDurationMs - verifyDurationMs);
+
     const gradingAudit: GradingAuditMetadata = {
       requestedModel: primaryRoutedResult.requestedModel,
       actualModel: modelUsed,
@@ -2851,6 +2859,12 @@ export class KnowledgeAnalysisService {
       deterministicSeed: DETERMINISTIC_GRADING_SEED,
       ...(verificationIncomplete ? { verificationIncomplete: true } : {}),
       adaptiveApiPlan: adaptiveApiPlanAudit,
+      processingTimingsMs: {
+        prepMs,
+        gradeMs: gradeDurationMs,
+        verifyMs: verifyDurationMs,
+        totalServerMs,
+      },
     };
 
     const accuracyBreakdown = {

@@ -232,6 +232,12 @@ export interface GradingAuditMetadata {
   deterministicSeed: number;
   verificationIncomplete?: boolean;
   adaptiveApiPlan?: AdaptiveApiPlanAudit;
+  processingTimingsMs?: {
+    prepMs?: number;
+    gradeMs: number;
+    verifyMs: number;
+    totalServerMs: number;
+  };
 }
 
 export interface KnowledgeCoverageItem {
@@ -368,6 +374,14 @@ export interface AnalysisRecord {
   jobId?: string;
   modelUsed?: string;
   verificationIncomplete?: boolean;
+  processingTimings?: {
+    ocrMs?: number;
+    referenceLookupMs?: number;
+    gradeMs?: number;
+    verifyMs?: number;
+    serverTotalMs?: number;
+    clientTotalMs?: number;
+  };
   createdAt: string;
   updatedAt: string;
 }

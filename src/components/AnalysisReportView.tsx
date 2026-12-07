@@ -4,6 +4,7 @@ import {
   BookCheck,
   CheckCircle2,
   ChevronDown,
+  Clock,
   ExternalLink,
   FileCheck2,
   FileSpreadsheet,
@@ -73,6 +74,15 @@ const FEEDBACK_CATEGORIES: FeedbackEntry['category'][] = [
   'Ngoài phạm vi',
   'Khó hiểu',
 ];
+
+function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0 ms';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.round((ms % 60_000) / 1000);
+  return `${minutes}p ${seconds}s`;
+}
 
 export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
   analysis,
@@ -620,6 +630,14 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
               {analysis.textbookTitle || 'Đối chiếu chương trình phổ thông'} ·{' '}
               {new Date(analysis.createdAt).toLocaleString('vi-VN')}
               {analysis.scope ? ` · Phạm vi: ${analysis.scope}` : ''}
+              {(() => {
+                const pt = analysis.processingTimings;
+                const st = analysis.accuracyBreakdown?.gradingAudit?.processingTimingsMs;
+                const totalMs = pt?.clientTotalMs ?? pt?.serverTotalMs ?? st?.totalServerMs;
+                return typeof totalMs === 'number' && totalMs > 0
+                  ? ` · Thời gian xử lí: ${formatDurationMs(totalMs)}`
+                  : '';
+              })()}
             </p>
           </div>
         </div>
@@ -1750,6 +1768,68 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Processing Time Statistics */}
+      {(() => {
+        const pt = analysis.processingTimings;
+        const st = analysis.accuracyBreakdown?.gradingAudit?.processingTimingsMs;
+        const ocrMs = pt?.ocrMs;
+        const referenceLookupMs = pt?.referenceLookupMs;
+        const gradeMs = pt?.gradeMs ?? st?.gradeMs;
+        const verifyMs = pt?.verifyMs ?? st?.verifyMs;
+        const serverTotalMs = pt?.serverTotalMs ?? st?.totalServerMs;
+        const totalMs = pt?.clientTotalMs ?? serverTotalMs;
+
+        const timingItems = [
+          typeof ocrMs === 'number' ? { label: 'Trích xuất OCR', value: formatDurationMs(ocrMs) } : null,
+          typeof referenceLookupMs === 'number'
+            ? { label: 'Truy xuất SGK', value: formatDurationMs(referenceLookupMs) }
+            : null,
+          typeof gradeMs === 'number' ? { label: 'Chấm & đối chiếu', value: formatDurationMs(gradeMs) } : null,
+          typeof verifyMs === 'number' && verifyMs > 0
+            ? { label: 'Kiểm định chéo', value: formatDurationMs(verifyMs) }
+            : null,
+          typeof serverTotalMs === 'number'
+            ? { label: 'Xử lí máy chủ', value: formatDurationMs(serverTotalMs) }
+            : null,
+        ].filter((item): item is { label: string; value: string } => item !== null);
+
+        if (timingItems.length === 0 && typeof totalMs !== 'number') return null;
+
+        return (
+          <section
+            aria-label="Thống kê thời gian xử lí kiểm định"
+            className="rounded-2xl border border-[#E2ECF4] dark:border-[#2A2926] bg-[#FCFDFE] dark:bg-[#141413] px-4 py-3 text-xs text-[#475B78] dark:text-[#94A3B8] space-y-2 no-print"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#16243E] dark:text-[#E6EFFC]">
+                <Clock className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" aria-hidden="true" />
+                Thống kê thời gian xử lí
+              </span>
+              {typeof totalMs === 'number' && totalMs > 0 && (
+                <span className="font-mono font-semibold text-[#0284C7] dark:text-[#38BDF8]">
+                  Tổng thời gian: {formatDurationMs(totalMs)}
+                </span>
+              )}
+            </div>
+            {timingItems.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {timingItems.map((item) => (
+                  <span
+                    key={item.label}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2ECF4] dark:border-[#2A2926] bg-white dark:bg-[#1C1B19] px-2.5 py-1 text-[11px]"
+                  >
+                    <span>{item.label}:</span>
+                    <code className="font-mono font-semibold text-[#16243E] dark:text-[#E6EFFC]">
+                      {item.value}
+                    </code>
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Compact AI Model Transparency Footer */}
       {(displayedModelUsed || isVerificationIncomplete) && (
