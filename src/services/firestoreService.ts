@@ -1214,11 +1214,27 @@ export async function listExams(
     }
     return sorted;
   } catch (error) {
-    if (cached && cached.docs.length > 0) {
+    if (!options?.forceRefresh && cached && cached.docs.length > 0) {
       console.warn('Firestore listExams fallback to cached docs after error:', error);
       return cached.docs;
     }
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function getExamDocumentsByIds(
+  examIds: string[]
+): Promise<import('../core/types').ExamDocument[]> {
+  const uniqueIds = Array.from(new Set(examIds.filter(Boolean))).slice(0, 120);
+  try {
+    const snapshots = await Promise.all(
+      uniqueIds.map((examId) => getDoc(doc(db, 'exams', makeSafeId(examId))))
+    );
+    return snapshots
+      .filter((snapshot) => snapshot.exists())
+      .map((snapshot) => snapshot.data() as import('../core/types').ExamDocument);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'exams');
   }
 }
 

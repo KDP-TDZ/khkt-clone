@@ -55,7 +55,7 @@ import {
   type BatchGenerationMode,
   type ParsedRawQuestion,
 } from '../core/rawExamParser';
-import { asPracticeExam, validateRawImportFormat, validatePracticeQuestions, type RawInputFormat } from '../core/rawPracticeImport';
+import { filterExamsForCatalogMode, findRawImportSyncMismatches, normalizeRawImportExam, validateRawImportFormat, validatePracticeQuestions, type RawImportTarget, type RawInputFormat } from '../core/rawPracticeImport';
 import {
   DEFAULT_RATE_LIMITS,
   EDITABLE_RATE_LIMIT_FIELDS,
@@ -105,6 +105,7 @@ import {
   listAllFeedbackForAdmin,
   listAllUsersForAdmin,
   listExamBlueprints,
+  getExamDocumentsByIds,
   listExams,
   listReferenceBooks,
   listReferenceChunksForBook,
@@ -128,7 +129,6 @@ import { GlassSurface } from './LiquidGlass/GlassSurface';
 import { SlidingTabs } from './LiquidGlass/SlidingTabs';
 import { WaterRippleButton } from './LiquidGlass/WaterRippleButton';
 
-type RawImportTarget = 'exam' | 'practice';
 type AdminTab =
   | 'overview'
   | 'models'
@@ -1920,7 +1920,7 @@ export const AdminControlCenter: React.FC = () => {
       const skipped = files.length - validFiles.length;
       if (hasJsonExamFile) {
         setRawBatchMode('exam_file');
-        const docs = loaded.flatMap((item) => item.examDocuments ?? []).map((exam) => rawImportTarget === 'practice' ? asPracticeExam(exam) : exam);
+        const docs = loaded.flatMap((item) => item.examDocuments ?? []).map((exam) => normalizeRawImportExam(exam, rawImportTarget, examType));
         setRawBatchDrafts(docs);
         setNotice(`Đã phân tích ${loaded.length} tệp: ${docs.length} đề, ${totalQuestions} câu hỏi. Chưa lưu; hãy kiểm tra bản xem trước.${skipped ? ` Bỏ qua ${skipped} tệp không đúng định dạng.` : ''}`);
       } else {
@@ -1941,7 +1941,7 @@ export const AdminControlCenter: React.FC = () => {
     setRawBatchMode('exam_file');
     const parsed = parseRawExamQuestions(sample);
     if (parsed.examDocuments && parsed.examDocuments.length > 0) {
-      setRawBatchDrafts(parsed.examDocuments.map((exam) => rawImportTarget === 'practice' ? asPracticeExam(exam) : exam));
+      setRawBatchDrafts(parsed.examDocuments.map((exam) => normalizeRawImportExam(exam, rawImportTarget, examType)));
     }
     setError(null);
     setNotice(
@@ -2016,7 +2016,7 @@ export const AdminControlCenter: React.FC = () => {
       setError('Không thể tạo bộ đề từ dữ liệu hiện tại.');
       return;
     }
-    const normalizedDrafts = drafts.map((draft) => rawImportTarget === 'practice' ? asPracticeExam(draft) : draft);
+    const normalizedDrafts = drafts.map((draft) => normalizeRawImportExam(draft, rawImportTarget, examType));
 
     setRawBatchDrafts(normalizedDrafts);
     setNotice(
@@ -2032,9 +2032,8 @@ export const AdminControlCenter: React.FC = () => {
     try {
       const baseMs = Date.now();
       const sanitizedList: ExamDocument[] = rawBatchDrafts.map((draft, idx) => ({
-        ...draft,
+        ...normalizeRawImportExam(draft, rawImportTarget, examType),
         title: draft.title.trim().slice(0, 200) || (rawImportTarget === 'practice' ? 'Đề ôn tập' : 'Đề kiểm tra'),
-        examType: rawImportTarget === 'practice' ? 'on_tap_tong_hop' : draft.examType,
         published: typeof draft.published === 'boolean' ? draft.published : true,
         questions: draft.questions.slice(0, 60).map((q, qIdx) => ({
           ...q,
@@ -2045,16 +2044,20 @@ export const AdminControlCenter: React.FC = () => {
       }));
 
       const savedDocs = await saveExamDocumentsBatch(sanitizedList);
-
-      setExams((prev) => {
-        const savedIds = new Set(savedDocs.map((s) => s.examId));
-        return [...savedDocs, ...prev.filter((ex) => !savedIds.has(ex.examId))];
-      });
+      const persistedDocs = await getExamDocumentsByIds(savedDocs.map((doc) => doc.examId));
+      const missing = findRawImportSyncMismatches(savedDocs, persistedDocs);
+      const refreshedExams = await listExams(false, { forceRefresh: true });
+      if (missing.length) {
+        setExams(refreshedExams);
+        window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
+        throw new Error(`Đã ghi dữ liệu nhưng chưa xác minh được ${missing.length}/${savedDocs.length} đề trong kho. Hãy làm mới danh sách rồi kiểm tra lại trước khi nhập tiếp.`);
+      }
+      setExams(refreshedExams);
       setRawBatchDrafts([]);
       window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
       const publishedCount = savedDocs.filter((d) => d.published).length;
       const destinationLabel = rawImportTarget === 'practice' ? 'Kho Đề ôn tập' : 'Trung tâm Đề kiểm tra';
-      setNotice(`Đã lưu thành công ${savedDocs.length} bộ đề vào ${destinationLabel} (${publishedCount} đề đang mở cho học sinh, ${savedDocs.length - publishedCount} bản nháp).`);
+      setNotice(`Đã lưu và xác minh ${savedDocs.length} bộ đề vào ${destinationLabel} (${publishedCount} đề đang mở cho học sinh, ${savedDocs.length - publishedCount} bản nháp).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi khi lưu hàng loạt bộ đề.');
     } finally {
@@ -4723,7 +4726,7 @@ type Question = (
                           <option value="exam">Trung tâm Đề kiểm tra</option>
                           <option value="practice">Kho Đề ôn tập</option>
                         </select>
-                        <p className="text-[11px] text-[#475B78] dark:text-[#B4C7E2] mt-1">{rawImportTarget === 'practice' ? 'Tự gán examType = on_tap_tong_hop và đưa đề sang Kho Đề ôn tập.' : 'Giữ examType theo dữ liệu hoặc trường Kỳ kiểm tra.'}</p>
+                        <p className="text-[11px] text-[#475B78] dark:text-[#B4C7E2] mt-1">{rawImportTarget === 'practice' ? 'Tự gán examType = on_tap_tong_hop và đưa đề sang Kho Đề ôn tập.' : 'Đề ôn tập trong JSON sẽ được đổi sang Kỳ kiểm tra đã chọn; các kỳ kiểm tra khác được giữ nguyên.'}</p>
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] mb-1">Định dạng dữ liệu đầu vào</label>
@@ -4744,7 +4747,7 @@ type Question = (
                     <details className="text-xs text-[#475B78] dark:text-[#B4C7E2]">
                       <summary className="cursor-pointer font-semibold">Mẫu dữ liệu và quy tắc ánh xạ</summary>
                       <div className="space-y-2 mt-2">
-                        <p>JSON: dùng mẫu ExamFile phía trên. Giữ metadata từng đề; riêng đích Đề ôn tập luôn đặt examType = on_tap_tong_hop, kể cả JSON ghi kỳ kiểm tra khác.</p>
+                        <p>JSON: dùng mẫu ExamFile phía trên. Giữ metadata từng đề; đích Đề ôn tập luôn đặt examType = on_tap_tong_hop, còn đích Đề kiểm tra đổi đề ôn tập trong JSON sang Kỳ kiểm tra đã chọn.</p>
                         <p>CSV/TSV: tự ánh xạ tên cột, không cần chọn cột thủ công. type/loai → loại câu; question/cau_hoi → nội dung; a/option_a đến d/option_d → lựa chọn; answer/dap_an → đáp án; explanation/giai_thich → giải thích. TXT/CSV lấy môn, lớp, tên đề từ biểu mẫu.</p>
                         <pre className="overflow-x-auto whitespace-pre rounded-xl glass-control p-3">{'type,question,a,b,c,d,answer,explanation\nabcd,2 + 2 bằng bao nhiêu?,1,2,3,4,D,2 + 2 = 4\nshort_answer,3 + 2 bằng bao nhiêu?,,,,,5,3 + 2 = 5'}</pre>
                         <p>Văn bản: mỗi câu bắt đầu bằng Q1 hoặc Câu 1; dùng [TF] cho Đúng/Sai, [TLN] cho trả lời ngắn. Giữ công thức LaTeX trong $...$; trường JSON cần escape dấu gạch chéo ngược.</p>
@@ -6124,11 +6127,11 @@ type Question = (
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2.5">
                           <h3 className="font-display text-base font-bold text-[#16243E] dark:text-[#E6EFFC]">
-                            Danh sách Đề kiểm tra đã tạo ({filteredAdminExams.length}
+                            Danh sách Đề kiểm tra / Đề ôn tập đã tạo ({filteredAdminExams.length}
                             {filteredAdminExams.length !== exams.length ? ` / ${exams.length}` : ''})
                           </h3>
-                          <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
-                            · Đang mở ở tab Đề kiểm tra: {exams.filter((e) => e.published).length} đề
+                          <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                            · Đang mở ở tab Đề kiểm tra: {filterExamsForCatalogMode(exams.filter((e) => e.published), 'exam').length} đề · Đề ôn tập: {filterExamsForCatalogMode(exams.filter((e) => e.published), 'practice').length} đề
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -6153,7 +6156,7 @@ type Question = (
                                 );
                                 window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
                                 setNotice(
-                                  `Đã xuất bản toàn bộ ${draftsToPublish.length} đề nháp sang tab Đề kiểm tra.`
+                                  `Đã xuất bản ${draftsToPublish.length} đề nháp. Hãy mở tab Đề kiểm tra hoặc Đề ôn tập tương ứng với loại đề.`
                                 );
                               }}
                               className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-xs font-semibold shadow-sm hover:brightness-105 cursor-pointer"

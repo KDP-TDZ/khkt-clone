@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildSampleExamFileJson, parseRawExamQuestions } from './rawExamParser';
-import { asPracticeExam, validatePracticeQuestions, validateRawImportFormat } from './rawPracticeImport';
+import { asPracticeExam, filterExamsForCatalogMode, findRawImportSyncMismatches, normalizeRawImportExam, validatePracticeQuestions, validateRawImportFormat } from './rawPracticeImport';
 
 const text = 'Q1: 2 + 2 bằng bao nhiêu?: A. 1: B. 2: C. 3: D. 4: Đáp án: D';
 const csv = 'type,question,a,b,c,d,answer,explanation\nabcd,2 + 2 bằng bao nhiêu?,1,2,3,4,D,2 + 2 = 4\nshort_answer,3 + 2 bằng bao nhiêu?,,,,,5,3 + 2 = 5';
@@ -45,4 +45,30 @@ test('practice conversion preserves title, questions, metadata and original exam
   assert.notEqual(copy, exam);
   assert.notEqual(exam.examType, 'on_tap_tong_hop');
   assert.deepEqual({ ...copy, examType: exam.examType }, exam);
+});
+
+test('raw import target normalization keeps exam and practice catalogs separate', () => {
+  const exam = parseRawExamQuestions(buildSampleExamFileJson()).examDocuments![0];
+  const practice = normalizeRawImportExam(exam, 'practice');
+  const restoredExam = normalizeRawImportExam(practice, 'exam', 'cuoi_ky_1');
+  assert.equal(practice.examType, 'on_tap_tong_hop');
+  assert.equal(restoredExam.examType, 'cuoi_ky_1');
+  assert.equal(normalizeRawImportExam(exam, 'exam', 'cuoi_ky_1').examType, exam.examType);
+  assert.deepEqual(filterExamsForCatalogMode([exam, practice], 'exam'), [exam]);
+  assert.deepEqual(filterExamsForCatalogMode([exam, practice], 'practice'), [practice]);
+});
+
+test('raw import sync verification detects missing or misclassified persisted exams', () => {
+  const exam = parseRawExamQuestions(buildSampleExamFileJson()).examDocuments![0];
+  const saved = normalizeRawImportExam(exam, 'practice');
+  assert.deepEqual(findRawImportSyncMismatches([saved], [saved]), []);
+  assert.deepEqual(findRawImportSyncMismatches([saved], []), [saved]);
+  assert.deepEqual(
+    findRawImportSyncMismatches([saved], [{ ...saved, examType: 'giua_ky_1' }]),
+    [saved]
+  );
+  assert.deepEqual(
+    findRawImportSyncMismatches([saved], [{ ...saved, published: !saved.published }]),
+    [saved]
+  );
 });

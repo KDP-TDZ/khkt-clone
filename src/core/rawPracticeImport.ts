@@ -1,6 +1,43 @@
 import type { RawParseResult } from './rawExamParser';
 import type { ExamDocument } from './types';
 
+export type RawImportTarget = 'exam' | 'practice';
+
+export function normalizeRawImportExam(
+  exam: ExamDocument,
+  target: RawImportTarget,
+  fallbackExamType: ExamDocument['examType'] = 'giua_ky_1'
+): ExamDocument {
+  if (target === 'practice') return { ...exam, examType: 'on_tap_tong_hop' };
+  const safeFallback = fallbackExamType === 'on_tap_tong_hop' ? 'giua_ky_1' : fallbackExamType;
+  return {
+    ...exam,
+    examType: exam.examType === 'on_tap_tong_hop' ? safeFallback : exam.examType,
+  };
+}
+
+export function filterExamsForCatalogMode(
+  exams: ExamDocument[],
+  mode: 'exam' | 'practice'
+): ExamDocument[] {
+  return exams.filter((exam) =>
+    mode === 'practice'
+      ? exam.examType === 'on_tap_tong_hop'
+      : exam.examType !== 'on_tap_tong_hop'
+  );
+}
+
+export function findRawImportSyncMismatches(
+  saved: ExamDocument[],
+  persisted: ExamDocument[]
+): ExamDocument[] {
+  const persistedById = new Map(persisted.map((exam) => [exam.examId, exam]));
+  return saved.filter((exam) => {
+    const stored = persistedById.get(exam.examId);
+    return !stored || stored.examType !== exam.examType || stored.published !== exam.published;
+  });
+}
+
 export type RawInputFormat = 'auto' | 'exam_file' | 'text' | 'csv';
 
 export function validateRawImportFormat(parsed: RawParseResult, format: RawInputFormat): string | null {
@@ -34,5 +71,5 @@ export function validatePracticeQuestions(parsed: RawParseResult): string[] {
 }
 
 export function asPracticeExam(exam: ExamDocument): ExamDocument {
-  return { ...exam, examType: 'on_tap_tong_hop' };
+  return normalizeRawImportExam(exam, 'practice');
 }

@@ -24,6 +24,7 @@ import {
   mapKeyToAbcdChoice,
 } from '../core/answerKeyboard';
 import { generateShuffledExamVariant } from '../core/quizValidation';
+import { filterExamsForCatalogMode } from '../core/rawPracticeImport';
 import {
   EXAM_TYPE_LABELS,
   SUBJECT_LABELS,
@@ -157,14 +158,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
         listUserExamAttempts(user.uid),
       ]);
       if (exRes.status === 'fulfilled') {
-        let loaded = exRes.value;
-        if (loaded.length === 0 && isSuperAdmin) {
-          const allAdminExams = await listExams(false, { forceRefresh }).catch(() => [] as ExamDocument[]);
-          if (allAdminExams.length > 0) {
-            loaded = allAdminExams;
-          }
-        }
-        setExams((mode === 'practice' ? loaded.filter((exam) => exam.examType === 'on_tap_tong_hop') : loaded.filter((exam) => exam.examType !== 'on_tap_tong_hop')));
+        setExams(filterExamsForCatalogMode(exRes.value, mode));
       } else {
         const rawErr = exRes.reason instanceof Error ? exRes.reason.message : String(exRes.reason || '');
         const lowerErr = rawErr.toLowerCase();
@@ -181,7 +175,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
     } finally {
       setLoading(false);
     }
-  }, [user, isSuperAdmin, mode]);
+  }, [user, mode]);
   useEffect(() => {
     void reloadExams(false);
     const onExamsUpdated = () => {
