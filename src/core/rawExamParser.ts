@@ -87,7 +87,7 @@ export interface ParsedRawQuestion {
 }
 
 export interface RawParseResult {
-  format?: 'exam_file' | 'legacy_raw' | 'empty';
+  format?: 'exam_file' | 'delimited_table' | 'legacy_raw' | 'empty';
   examFile?: ExamFile;
   examDocuments?: ExamDocument[];
   examCount?: number;
@@ -569,6 +569,7 @@ function tryParseDelimitedTable(cleanedInput: string): RawParseResult | null {
   if (questions.length === 0) return null;
 
   return {
+    format: 'delimited_table',
     questions,
     warnings: Array.from(new Set(warnings)),
     answeredCount: questions.filter((q) => q.hasExplicitAnswer).length,

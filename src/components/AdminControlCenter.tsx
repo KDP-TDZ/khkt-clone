@@ -55,6 +55,7 @@ import {
   type BatchGenerationMode,
   type ParsedRawQuestion,
 } from '../core/rawExamParser';
+import { asPracticeExam, validateRawImportFormat, validatePracticeQuestions, type RawInputFormat } from '../core/rawPracticeImport';
 import {
   DEFAULT_RATE_LIMITS,
   EDITABLE_RATE_LIMIT_FIELDS,
@@ -127,6 +128,7 @@ import { GlassSurface } from './LiquidGlass/GlassSurface';
 import { SlidingTabs } from './LiquidGlass/SlidingTabs';
 import { WaterRippleButton } from './LiquidGlass/WaterRippleButton';
 
+type RawImportTarget = 'exam' | 'practice';
 type AdminTab =
   | 'overview'
   | 'models'
@@ -449,6 +451,9 @@ export const AdminControlCenter: React.FC = () => {
   const [includeTrueFalseInSample, setIncludeTrueFalseInSample] = useState(false);
   const [importingSampleExam, setImportingSampleExam] = useState(false);
   const [editingExamQuestionId, setEditingExamQuestionId] = useState<string | null>(null);
+  // Raw ExamFile / Text Batch Exam Generator State (Admin-only)
+  const [rawImportTarget, setRawImportTarget] = useState<RawImportTarget>('exam');
+  const [rawInputFormat, setRawInputFormat] = useState<RawInputFormat>('auto');
 
   // Raw ExamFile / Text Batch Exam Generator State (Admin-only)
   const [rawTextInput, setRawTextInput] = useState('');
@@ -1885,61 +1890,46 @@ export const AdminControlCenter: React.FC = () => {
   };
 
   const handleRawTextFilesSelected = async (files: File[]) => {
-    const validFiles = files.filter(
-      (f) =>
-        /\.(json|txt|md|csv|tsv|log)$/i.test(f.name) ||
-        f.type === 'application/json' ||
-        f.type.startsWith('text/')
-    );
-    if (validFiles.length === 0) {
-      setError('Vui lòng chọn tệp dữ liệu đề định dạng chuẩn ExamFile (.json) hoặc tệp văn bản (.txt, .md, .csv).');
+    setError(null);
+    setNotice(null);
+    setRawBatchDrafts([]);
+    const validFiles = files.filter((f) => {
+      if (rawInputFormat === 'exam_file') return /\.json$/i.test(f.name) || f.type === 'application/json';
+      if (rawInputFormat === 'csv') return /\.(csv|tsv)$/i.test(f.name);
+      if (rawInputFormat === 'text') return /\.(txt|md|log)$/i.test(f.name);
+      return /\.(json|txt|md|csv|tsv|log)$/i.test(f.name) || f.type === 'application/json' || f.type.startsWith('text/');
+    });
+    if (!validFiles.length) {
+      setError('Không có tệp phù hợp với định dạng đã chọn. Chọn lại định dạng hoặc tải đúng tệp JSON, TXT/MD/LOG, CSV/TSV.');
       return;
     }
-    setError(null);
-    const loaded = await Promise.all(
-      validFiles.map(async (f) => {
+    try {
+      const loaded = await Promise.all(validFiles.map(async (f) => {
         const text = await f.text();
         const parsed = parseRawExamQuestions(text);
-        return {
-          fileName: f.name,
-          rawText: text,
-          questions: parsed.questions,
-          examCount: parsed.examCount,
-          examDocuments: parsed.examDocuments,
-        };
-      })
-    );
-    setRawTextFiles(loaded);
-    const hasJsonExamFile = loaded.some((item) => (item.examCount ?? 0) > 0);
-    const combined = loaded
-      .map((item) =>
-        loaded.length > 1 && hasJsonExamFile
-          ? `// === TỆP: ${item.fileName} ===\n${item.rawText.trim()}`
-          : item.rawText.trim()
-      )
-      .filter(Boolean)
-      .join('\n\n');
-    setRawTextInput(combined);
-
-    const totalQuestions = loaded.reduce((s, item) => s + item.questions.length, 0);
-    const totalExams = loaded.reduce((s, item) => s + (item.examCount ?? 0), 0);
-
-    if (hasJsonExamFile) {
-      setRawBatchMode('exam_file');
-      const allExamDocs = loaded.flatMap((item) => item.examDocuments ?? []);
-      if (allExamDocs.length > 0) {
-        setRawBatchDrafts(allExamDocs);
+        const formatError = validateRawImportFormat(parsed, rawInputFormat);
+        const errors = rawImportTarget === 'practice' ? validatePracticeQuestions(parsed) : [];
+        if (formatError || errors.length) throw new Error(`${f.name}: ${formatError || errors.slice(0, 8).join(' ')}`);
+        return { fileName: f.name, rawText: text, questions: parsed.questions, examCount: parsed.examCount, examDocuments: parsed.examDocuments };
+      }));
+      setRawTextFiles(loaded);
+      const hasJsonExamFile = loaded.some((item) => (item.examCount ?? 0) > 0);
+      const combined = loaded.map((item) => loaded.length > 1 && hasJsonExamFile ? `// === TỆP: ${item.fileName} ===\n${item.rawText.trim()}` : item.rawText.trim()).filter(Boolean).join('\n\n');
+      setRawTextInput(combined);
+      const totalQuestions = loaded.reduce((s, item) => s + item.questions.length, 0);
+      const skipped = files.length - validFiles.length;
+      if (hasJsonExamFile) {
+        setRawBatchMode('exam_file');
+        const docs = loaded.flatMap((item) => item.examDocuments ?? []).map((exam) => rawImportTarget === 'practice' ? asPracticeExam(exam) : exam);
+        setRawBatchDrafts(docs);
+        setNotice(`Đã phân tích ${loaded.length} tệp: ${docs.length} đề, ${totalQuestions} câu hỏi. Chưa lưu; hãy kiểm tra bản xem trước.${skipped ? ` Bỏ qua ${skipped} tệp không đúng định dạng.` : ''}`);
+      } else {
+        if (loaded.length > 1) setRawBatchMode('per_file');
+        else if (rawBatchMode === 'exam_file') setRawBatchMode('split_sequential');
+        setNotice(`Đã đọc ${loaded.length} tệp, nhận diện ${totalQuestions} câu hỏi.${skipped ? ` Bỏ qua ${skipped} tệp không đúng định dạng.` : ''}`);
       }
-      setNotice(
-        `Đã nạp ${loaded.length} tệp ExamFile JSON: nhận diện ${totalExams} bộ đề với tổng cộng ${totalQuestions} câu hỏi. Bạn có thể bấm "Lưu tất cả ${allExamDocs.length} bộ đề" ngay.`
-      );
-    } else {
-      if (loaded.length > 1) {
-        setRawBatchMode('per_file');
-      } else if (rawBatchMode === 'exam_file') {
-        setRawBatchMode('split_sequential');
-      }
-      setNotice(`Đã đọc ${loaded.length} tệp dữ liệu thô và nhận diện ${totalQuestions} câu hỏi.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không đọc được tệp. Chưa có dữ liệu nào được lưu.');
     }
   };
 
@@ -1947,10 +1937,11 @@ export const AdminControlCenter: React.FC = () => {
     const sample = buildSampleExamFileJson();
     setRawTextFiles([]);
     setRawTextInput(sample);
+    setRawInputFormat('exam_file');
     setRawBatchMode('exam_file');
     const parsed = parseRawExamQuestions(sample);
     if (parsed.examDocuments && parsed.examDocuments.length > 0) {
-      setRawBatchDrafts(parsed.examDocuments);
+      setRawBatchDrafts(parsed.examDocuments.map((exam) => rawImportTarget === 'practice' ? asPracticeExam(exam) : exam));
     }
     setError(null);
     setNotice(
@@ -1974,11 +1965,14 @@ export const AdminControlCenter: React.FC = () => {
   const handleGenerateRawBatch = () => {
     setError(null);
     setNotice(null);
-    const pool = rawParsedPreview.questions;
-    if (pool.length === 0) {
-      setError('Chưa nhận diện được đề hoặc câu hỏi hợp lệ nào. Hãy kiểm tra lại định dạng ExamFile JSON hoặc bấm "Chèn mẫu ExamFile".');
+    setRawBatchDrafts([]);
+    const formatError = validateRawImportFormat(rawParsedPreview, rawInputFormat);
+    const practiceErrors = rawImportTarget === 'practice' ? validatePracticeQuestions(rawParsedPreview) : [];
+    if (formatError || practiceErrors.length) {
+      setError(formatError || practiceErrors.slice(0, 8).join('\n'));
       return;
     }
+    const pool = rawParsedPreview.questions;
 
     const effectiveMode: BatchGenerationMode =
       rawParsedPreview.format === 'exam_file' && rawParsedPreview.examFile?.exams.length
@@ -2003,7 +1997,7 @@ export const AdminControlCenter: React.FC = () => {
         grade: examGrade,
         subject: examSubject,
         textbookSeries: examSeries,
-        examType,
+        examType: rawImportTarget === 'practice' ? 'on_tap_tong_hop' : examType,
         academicYear: examYear,
         semester: examSemester,
         durationMinutes: examDuration,
@@ -2022,8 +2016,9 @@ export const AdminControlCenter: React.FC = () => {
       setError('Không thể tạo bộ đề từ dữ liệu hiện tại.');
       return;
     }
+    const normalizedDrafts = drafts.map((draft) => rawImportTarget === 'practice' ? asPracticeExam(draft) : draft);
 
-    setRawBatchDrafts(drafts);
+    setRawBatchDrafts(normalizedDrafts);
     setNotice(
       `Đã tạo xem trước ${drafts.length} bộ đề (${pool.length} câu hỏi). Kiểm tra rồi bấm "Lưu tất cả ${drafts.length} bộ đề".`
     );
@@ -2038,7 +2033,8 @@ export const AdminControlCenter: React.FC = () => {
       const baseMs = Date.now();
       const sanitizedList: ExamDocument[] = rawBatchDrafts.map((draft, idx) => ({
         ...draft,
-        title: draft.title.trim().slice(0, 200) || 'Đề kiểm tra',
+        title: draft.title.trim().slice(0, 200) || (rawImportTarget === 'practice' ? 'Đề ôn tập' : 'Đề kiểm tra'),
+        examType: rawImportTarget === 'practice' ? 'on_tap_tong_hop' : draft.examType,
         published: typeof draft.published === 'boolean' ? draft.published : true,
         questions: draft.questions.slice(0, 60).map((q, qIdx) => ({
           ...q,
@@ -2057,9 +2053,8 @@ export const AdminControlCenter: React.FC = () => {
       setRawBatchDrafts([]);
       window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
       const publishedCount = savedDocs.filter((d) => d.published).length;
-      setNotice(
-        `Đã lưu và đồng bộ thành công ${savedDocs.length} bộ đề vào Trung tâm Đề kiểm tra (${publishedCount} đề đang mở cho học sinh, ${savedDocs.length - publishedCount} bản nháp).`
-      );
+      const destinationLabel = rawImportTarget === 'practice' ? 'Kho Đề ôn tập' : 'Trung tâm Đề kiểm tra';
+      setNotice(`Đã lưu thành công ${savedDocs.length} bộ đề vào ${destinationLabel} (${publishedCount} đề đang mở cho học sinh, ${savedDocs.length - publishedCount} bản nháp).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi khi lưu hàng loạt bộ đề.');
     } finally {
@@ -4616,7 +4611,7 @@ export const AdminControlCenter: React.FC = () => {
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  Nạp đề từ dữ liệu thô (ExamFile JSON · 60 đề/file)
+                  Nhập dữ liệu thô — Đề kiểm tra / Đề ôn tập
                 </button>
                 <button
                   type="button"
@@ -4686,7 +4681,7 @@ interface Exam {
   subject: "toan" | "vat_ly" | "hoa_hoc" | "sinh_hoc" | "ngu_van" | "lich_su" | "dia_ly" | "tieng_anh" | "tin_hoc" | "gdkt_pl";
   grade: "10" | "11" | "12";
   textbookSeries: string;  // VD: "Kết nối tri thức với cuộc sống"
-  examType: "giua_ky_1" | "cuoi_ky_1" | "giua_ky_2" | "cuoi_ky_2";
+  examType: "giua_ky_1" | "cuoi_ky_1" | "giua_ky_2" | "cuoi_ky_2" | "on_tap_tong_hop";
   academicYear: "2025-2026" | "2026-2027";
   semester: "1" | "2";
   durationMinutes: number; // 45 hoặc 50
@@ -4720,6 +4715,44 @@ type Question = (
                     </div>
                   )}
 
+                  <div className="rounded-2xl border border-sky-200/80 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/25 p-4 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] mb-1">Đích nhập dữ liệu</label>
+                        <select value={rawImportTarget} onChange={(e) => { setRawImportTarget(e.target.value as RawImportTarget); setRawBatchDrafts([]); setNotice(null); }} className={INPUT_CLASS}>
+                          <option value="exam">Trung tâm Đề kiểm tra</option>
+                          <option value="practice">Kho Đề ôn tập</option>
+                        </select>
+                        <p className="text-[11px] text-[#475B78] dark:text-[#B4C7E2] mt-1">{rawImportTarget === 'practice' ? 'Tự gán examType = on_tap_tong_hop và đưa đề sang Kho Đề ôn tập.' : 'Giữ examType theo dữ liệu hoặc trường Kỳ kiểm tra.'}</p>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#16243E] dark:text-[#E6EFFC] mb-1">Định dạng dữ liệu đầu vào</label>
+                        <select value={rawInputFormat} onChange={(e) => { setRawInputFormat(e.target.value as RawInputFormat); setRawBatchDrafts([]); setNotice(null); }} className={INPUT_CLASS}>
+                          <option value="auto">Tự nhận diện</option>
+                          <option value="exam_file">ExamFile JSON: &#123; exams: Exam[] &#125;</option>
+                          <option value="text">Văn bản: TXT / Markdown / LOG</option>
+                          <option value="csv">Bảng CSV / TSV</option>
+                        </select>
+                        <p className="text-[11px] text-[#475B78] dark:text-[#B4C7E2] mt-1">Chọn định dạng trước khi tải tệp; dữ liệu dán trực tiếp vẫn được phân tích theo lựa chọn này.</p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] text-[#475B78] dark:text-[#B4C7E2]">
+                      <div><strong className="text-slate-700 dark:text-slate-200">Ánh xạ:</strong> title → tiêu đề, grade → khối, subject → môn, chapters/chapterId → chương.</div>
+                      <div><strong className="text-slate-700 dark:text-slate-200">Câu hỏi:</strong> questionText + questionType + options/statements/shortAnswerAccepted + correctAnswer.</div>
+                      <div><strong className="text-slate-700 dark:text-slate-200">Kiểm hợp lệ:</strong> Đề ôn tập bắt buộc có nội dung và đáp án; ABCD đủ 4 lựa chọn A–D; Đúng/Sai đủ 4 ý; trả lời ngắn có ít nhất 1 đáp số. Câu lỗi bị chặn trước khi lưu.</div>
+                    </div>
+                    <details className="text-xs text-[#475B78] dark:text-[#B4C7E2]">
+                      <summary className="cursor-pointer font-semibold">Mẫu dữ liệu và quy tắc ánh xạ</summary>
+                      <div className="space-y-2 mt-2">
+                        <p>JSON: dùng mẫu ExamFile phía trên. Giữ metadata từng đề; riêng đích Đề ôn tập luôn đặt examType = on_tap_tong_hop, kể cả JSON ghi kỳ kiểm tra khác.</p>
+                        <p>CSV/TSV: tự ánh xạ tên cột, không cần chọn cột thủ công. type/loai → loại câu; question/cau_hoi → nội dung; a/option_a đến d/option_d → lựa chọn; answer/dap_an → đáp án; explanation/giai_thich → giải thích. TXT/CSV lấy môn, lớp, tên đề từ biểu mẫu.</p>
+                        <pre className="overflow-x-auto whitespace-pre rounded-xl glass-control p-3">{'type,question,a,b,c,d,answer,explanation\nabcd,2 + 2 bằng bao nhiêu?,1,2,3,4,D,2 + 2 = 4\nshort_answer,3 + 2 bằng bao nhiêu?,,,,,5,3 + 2 = 5'}</pre>
+                        <p>Văn bản: mỗi câu bắt đầu bằng Q1 hoặc Câu 1; dùng [TF] cho Đúng/Sai, [TLN] cho trả lời ngắn. Giữ công thức LaTeX trong $...$; trường JSON cần escape dấu gạch chéo ngược.</p>
+                        <pre className="overflow-x-auto whitespace-pre rounded-xl glass-control p-3">{'Q1: 2 + 2 bằng bao nhiêu?: A. 1: B. 2: C. 3: D. 4: Đáp án: D\n\n[TLN] 3 + 2 bằng bao nhiêu?: 5'}</pre>
+                        <p>Giới hạn lưu: tối đa 60 câu/đề; dữ liệu nhiều câu được chia theo số câu mỗi đề. Phân tích chỉ tạo bản xem trước, chưa ghi dữ liệu. Sau khi lưu, thông báo hiển thị số đề, số bản xuất bản và số bản nháp.</p>
+                      </div>
+                    </details>
+                  </div>
                   {/* Metadata + Batch Controls (used when input is legacy text or for overriding batch options) */}
                   {rawParsedPreview.format !== 'exam_file' && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -4770,8 +4803,9 @@ type Question = (
                           Kỳ kiểm tra
                         </label>
                         <select
-                          value={examType}
+                          value={rawImportTarget === 'practice' ? 'on_tap_tong_hop' : examType}
                           onChange={(e) => setExamType(e.target.value as ExamType)}
+                          disabled={rawImportTarget === 'practice'}
                           className={INPUT_CLASS}
                         >
                           {(Object.keys(EXAM_TYPE_LABELS) as ExamType[]).map((et) => (
@@ -4910,6 +4944,7 @@ type Question = (
                               onClick={() => {
                                 const remaining = rawTextFiles.filter((_, fIdx) => fIdx !== idx);
                                 setRawTextFiles(remaining);
+                                setRawBatchDrafts([]);
                                 const hasJson = remaining.some((item) => (item.examCount ?? 0) > 0);
                                 setRawTextInput(
                                   remaining
@@ -4937,6 +4972,7 @@ type Question = (
                       value={rawTextInput}
                       onChange={(e) => {
                         setRawTextInput(e.target.value);
+                        setRawBatchDrafts([]);
                         if (rawTextFiles.length > 0) setRawTextFiles([]);
                       }}
                       placeholder={`{\n  "exams": [\n    {\n      "title": "Đề kiểm tra Giữa kỳ I - Toán 11 (THPT Việt Đức 2025-2026)",\n      "description": "Đề chuẩn cấu trúc THPT 2025",\n      "subject": "toan",\n      "grade": "11",\n      "textbookSeries": "Kết nối tri thức với cuộc sống",\n      "examType": "giua_ky_1",\n      "academicYear": "2025-2026",\n      "semester": "1",\n      "durationMinutes": 45,\n      "totalScore": 10,\n      "published": true,\n      "chapters": ["Chương I: Hàm số lượng giác và phương trình lượng giác"],\n      "questions": [\n        {\n          "questionType": "abcd",\n          "options": ["$T = 2\\\\pi$", "$T = \\\\pi$", "$T = \\\\frac{\\\\pi}{2}$", "$T = 4\\\\pi$"],\n          "correctAnswer": "A",\n          "chapterId": "Chương I: Hàm số lượng giác và phương trình lượng giác",\n          "cognitiveLevel": "nhan_biet",\n          "questionText": "Chu kỳ tuần hoàn của hàm số $y = \\\\sin x$ là:",\n          "explanation": "Hàm số $y = \\\\sin x$ có chu kỳ $T = 2\\\\pi$.",\n          "sourceReference": "THPT Việt Đức 2025-2026"\n        }\n      ]\n    }\n  ]\n}`}
@@ -5035,7 +5071,7 @@ type Question = (
                       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700 pb-3">
                         <div>
                           <p className="text-xs font-semibold text-sky-700 dark:text-sky-400">
-                            Danh sách bộ đề chuẩn bị lưu ({rawBatchDrafts.length} bộ đề)
+                            {rawImportTarget === 'practice' ? 'Đề ôn tập' : 'Bộ đề'} chuẩn bị lưu ({rawBatchDrafts.length} bộ đề)
                           </p>
                           <p className="text-[11px] text-[#475B78] dark:text-[#B4C7E2] mt-0.5">
                             Bạn có thể sửa tên, bật/tắt xuất bản từng đề hoặc mở vào trình biên tập chi tiết trước khi lưu hàng loạt.
