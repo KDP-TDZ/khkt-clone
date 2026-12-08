@@ -51,6 +51,7 @@ import { MathText } from './MathText';
 
 interface ExamCenterViewProps {
   onOpenLeaderboard?: () => void;
+  mode?: 'exam' | 'practice';
 }
 
 const COGNITIVE_LABELS: Record<CognitiveLevel, string> = {
@@ -96,8 +97,7 @@ function extractExamChapters(exam: ExamDocument): string[] {
   }
   return result;
 }
-
-export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboard }) => {
+export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboard, mode = 'exam' }) => {
   const { user, profile, isSuperAdmin } = useAuth();
   const [exams, setExams] = useState<ExamDocument[]>([]);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
@@ -164,7 +164,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
             loaded = allAdminExams;
           }
         }
-        setExams(loaded);
+        setExams((mode === 'practice' ? loaded.filter((exam) => exam.examType === 'on_tap_tong_hop') : loaded.filter((exam) => exam.examType !== 'on_tap_tong_hop')));
       } else {
         const rawErr = exRes.reason instanceof Error ? exRes.reason.message : String(exRes.reason || '');
         const lowerErr = rawErr.toLowerCase();
@@ -181,8 +181,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
     } finally {
       setLoading(false);
     }
-  }, [user, isSuperAdmin]);
-
+  }, [user, isSuperAdmin, mode]);
   useEffect(() => {
     void reloadExams(false);
     const onExamsUpdated = () => {
@@ -869,11 +868,12 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-[#16243E] dark:text-[#E6EFFC]">
-            Trung tâm Đề Kiểm Tra Giữa kỳ & Cuối kỳ
+            {mode === 'practice' ? 'Kho Đề Ôn Tập' : 'Trung tâm Đề Kiểm Tra Giữa kỳ & Cuối kỳ'}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
-            Đề thi theo ma trận chuẩn (ABCD, Đúng/Sai, Trả lời ngắn). Hoàn thành bài thi để cộng
-            điểm vào bảng Đua Top theo Khối & Toàn trường.
+            {mode === 'practice'
+              ? 'Các đề tổng hợp để củng cố kiến thức theo chương, làm lại không giới hạn và không tính vào bảng Đua Top.'
+              : 'Đề thi theo ma trận chuẩn (ABCD, Đúng/Sai, Trả lời ngắn). Hoàn thành bài thi để cộng điểm vào bảng Đua Top theo Khối & Toàn trường.'}
           </p>
         </div>
 
@@ -891,15 +891,19 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
         ariaLabel="Phân loại kỳ thi"
         activeId={activeTab}
         onChange={setActiveTab}
-        items={[
-          { id: 'all', label: 'Tất cả kỳ thi' },
-          { id: 'giua_ky_1', label: 'Giữa kỳ I' },
-          { id: 'cuoi_ky_1', label: 'Cuối kỳ I' },
-          { id: 'giua_ky_2', label: 'Giữa kỳ II' },
-          { id: 'cuoi_ky_2', label: 'Cuối kỳ II' },
-          { id: 'on_tap_tong_hop', label: 'Ôn tập tổng hợp' },
-          { id: 'history', label: `Lịch sử bài thi (${attempts.length})` },
-        ]}
+        items={mode === 'practice'
+          ? [
+              { id: 'all', label: 'Tất cả đề ôn tập' },
+              { id: 'history', label: `Lịch sử ôn tập (${attempts.length})` },
+            ]
+          : [
+              { id: 'all', label: 'Tất cả kỳ thi' },
+              { id: 'giua_ky_1', label: 'Giữa kỳ I' },
+              { id: 'cuoi_ky_1', label: 'Cuối kỳ I' },
+              { id: 'giua_ky_2', label: 'Giữa kỳ II' },
+              { id: 'cuoi_ky_2', label: 'Cuối kỳ II' },
+              { id: 'history', label: `Lịch sử bài thi (${attempts.length})` },
+            ]}
       />
 
       {activeTab !== 'history' && (

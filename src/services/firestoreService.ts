@@ -21,6 +21,7 @@ import { calculateNextReviewSchedule } from '../core/examScoring';
 import { evaluateMasteryStatus } from '../core/scoring';
 import { sanitizeReferenceChunkForFirestore } from '../core/retrieval';
 import { repairUtf8Mojibake } from '../core/textEncoding';
+import { dedupeExams } from '../core/examCatalog';
 import type {
   AnalysisRecord,
   GradeLevel,
@@ -1192,7 +1193,7 @@ export async function listExams(
       if (usedDirectFallback) break;
     }
 
-    const sorted = sortExams(allDocs);
+    const sorted = dedupeExams(allDocs);
     const now = Date.now();
     examListCache.set(cacheKey, {
       expiresAt: now + EXAM_LIST_CACHE_TTL_MS,

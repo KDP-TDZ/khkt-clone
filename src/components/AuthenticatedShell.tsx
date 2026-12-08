@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
+  BookOpen,
   ClipboardCheck,
   FilePlus2,
   HelpCircle,
@@ -101,6 +102,7 @@ type AppView =
   | 'quiz'
   | 'practice'
   | 'exams'
+  | 'practice-exams'
   | 'leaderboard'
   | 'squad'
   | 'analytics'
@@ -114,8 +116,8 @@ const ALL_VIEWS: AppView[] = [
   'quiz',
   'practice',
   'exams',
+  'practice-exams',
   'leaderboard',
-  'squad',
   'analytics',
   'history',
   'admin',
@@ -416,6 +418,7 @@ export const AuthenticatedShell: React.FC = () => {
     { id: 'dashboard', label: 'Tổng quan', shortLabel: 'Tổng quan', hint: 'Bảng điều khiển học tập', icon: LayoutDashboard },
     { id: 'upload', label: 'Kiểm định mới', shortLabel: 'Kiểm định', hint: 'Tải tài liệu tự học, PDF hoặc DOCX', icon: FilePlus2 },
     { id: 'exams', label: 'Trung tâm Đề kiểm tra', shortLabel: 'Đề kiểm tra', hint: 'Thi thử chuẩn GDPT 2018', icon: ClipboardCheck },
+    { id: 'practice-exams', label: 'Đề ôn tập', shortLabel: 'Đề ôn tập', hint: 'Củng cố kiến thức theo chương', icon: BookOpen },
     { id: 'practice', label: 'Ngân hàng luyện tập', shortLabel: 'Luyện tập', hint: 'Ôn câu sai & Flashcard', icon: Repeat },
     { id: 'quiz', label: 'Bài trắc nghiệm', shortLabel: 'Trắc nghiệm', hint: 'Đề thích ứng & nâng cao', icon: HelpCircle },
     { id: 'leaderboard', label: 'Đua Top Khối & Trường', shortLabel: 'Đua Top', hint: 'Bảng xếp hạng theo khối', icon: Trophy },
@@ -485,6 +488,10 @@ export const AuthenticatedShell: React.FC = () => {
           <ExamCenterView onOpenLeaderboard={() => handleNavigate('leaderboard')} />
         )}
 
+        {activeView === 'practice-exams' && (
+          <ExamCenterView mode="practice" onOpenLeaderboard={() => handleNavigate('leaderboard')} />
+        )}
+
         {activeView === 'leaderboard' && (
           <LeaderboardView onOpenExams={() => handleNavigate('exams')} />
         )}
@@ -550,6 +557,7 @@ export const AuthenticatedShell: React.FC = () => {
     dashboard: 'Tổng quan',
     upload: 'Kiểm định',
     exams: 'Đề kiểm tra',
+    'practice-exams': 'Đề ôn tập',
     practice: 'Luyện tập',
     quiz: 'Trắc nghiệm',
     squad: 'Phòng học nhóm',
@@ -558,7 +566,7 @@ export const AuthenticatedShell: React.FC = () => {
     history: 'Lịch sử',
     admin: 'Admin',
   };
-  const SIDEBAR_MAIN: AppView[] = ['dashboard', 'upload', 'exams', 'practice', 'quiz'];
+  const SIDEBAR_MAIN: AppView[] = ['dashboard', 'upload', 'exams', 'practice-exams', 'practice', 'quiz'];
   const SIDEBAR_EXTRA: AppView[] = ['squad', 'analytics', 'leaderboard', 'history', 'admin'];
   const sidebarMain = SIDEBAR_MAIN.map((id) => navItems.find((n) => n.id === id)).filter(
     (n): n is (typeof navItems)[number] => Boolean(n)
