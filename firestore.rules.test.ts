@@ -40,3 +40,10 @@ test('firestore.rules enforces Eight Pillars and Dirty Dozen defenses', () => {
   assert.match(rules, /data\.processingTimings\s+is\s+map\s*&&\s*data\.processingTimings\.size\(\)\s*<=\s*10/);
   assert.match(rules, /match\s+\/analyses\/\{analysisId\}[\s\S]*?affectedKeys\(\)\.hasOnly\(\[[\s\S]*?'processingTimings'/);
 });
+
+test('examCatalog grants only verified reads and Super Admin writes for the two modes', () => {
+  const rules = fs.readFileSync('firestore.rules', 'utf8');
+  const block = rules.match(/match \/examCatalog\/\{catalogId\} \{([^}]+)\}/)?.[1] || '';
+  assert.match(block, /allow get, list: if catalogId in \['exam', 'practice'\] && isVerifiedUser\(\);/);
+  assert.match(block, /allow create, update, delete: if catalogId in \['exam', 'practice'\] && isSuperAdmin\(\);/);
+});

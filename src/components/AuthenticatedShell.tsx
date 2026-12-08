@@ -485,11 +485,11 @@ export const AuthenticatedShell: React.FC = () => {
         )}
 
         {activeView === 'exams' && (
-          <ExamCenterView onOpenLeaderboard={() => handleNavigate('leaderboard')} />
+          <ExamCenterView key="exam-center" onOpenLeaderboard={() => handleNavigate('leaderboard')} />
         )}
 
         {activeView === 'practice-exams' && (
-          <ExamCenterView mode="practice" onOpenLeaderboard={() => handleNavigate('leaderboard')} />
+          <ExamCenterView key="practice-center" mode="practice" onOpenLeaderboard={() => handleNavigate('leaderboard')} />
         )}
 
         {activeView === 'leaderboard' && (

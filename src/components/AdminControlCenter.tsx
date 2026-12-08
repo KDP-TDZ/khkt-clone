@@ -55,7 +55,8 @@ import {
   type BatchGenerationMode,
   type ParsedRawQuestion,
 } from '../core/rawExamParser';
-import { filterExamsForCatalogMode, findRawImportSyncMismatches, normalizeRawImportExam, validateRawImportFormat, validatePracticeQuestions, type RawImportTarget, type RawInputFormat } from '../core/rawPracticeImport';
+import { filterExamsForCatalogMode, normalizeRawImportExam, validateRawImportFormat, validatePracticeQuestions, type RawImportTarget, type RawInputFormat } from '../core/rawPracticeImport';
+import { toExamCatalogItem } from '../core/examCatalog';
 import {
   DEFAULT_RATE_LIMITS,
   EDITABLE_RATE_LIMIT_FIELDS,
@@ -79,6 +80,7 @@ import {
   type ExamBlueprint,
   type ExamBlueprintRow,
   type ExamDocument,
+  type ExamCatalogItem,
   type ExamQuestion,
   type ExamQuestionType,
   type ExamType,
@@ -105,8 +107,9 @@ import {
   listAllFeedbackForAdmin,
   listAllUsersForAdmin,
   listExamBlueprints,
-  getExamDocumentsByIds,
-  listExams,
+  getExamDocumentById,
+  listExamCatalog,
+  rebuildExamCatalogFromExams,
   listReferenceBooks,
   listReferenceChunksForBook,
   saveExamBlueprint,
@@ -293,7 +296,9 @@ export const AdminControlCenter: React.FC = () => {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [feedbackList, setFeedbackList] = useState<FeedbackEntry[]>([]);
   const [blueprints, setBlueprints] = useState<ExamBlueprint[]>([]);
-  const [exams, setExams] = useState<ExamDocument[]>([]);
+  const [exams, setExams] = useState<ExamCatalogItem[]>([]);
+  const [rebuildingExamCatalog, setRebuildingExamCatalog] = useState(false);
+  const [publishingAllExams, setPublishingAllExams] = useState(false);
   const [adminExamPage, setAdminExamPage] = useState(1);
   const [adminExamSearch, setAdminExamSearch] = useState('');
 
@@ -484,6 +489,41 @@ export const AdminControlCenter: React.FC = () => {
     includeAnswers: boolean;
   } | null>(null);
 
+  const mergeExamCatalog = (current: ExamCatalogItem[], incoming: ExamCatalogItem[]) => {
+    const byId = new Map<string, ExamCatalogItem>();
+    for (const exam of [...incoming, ...current]) {
+      if (!byId.has(exam.examId)) byId.set(exam.examId, exam);
+    }
+    return Array.from(byId.values()).sort((a, b) =>
+      (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+    );
+  };
+
+  const loadFullExam = async (examId: string): Promise<ExamDocument> => {
+    const exam = await getExamDocumentById(examId);
+    if (!exam) throw new Error(`Không tìm thấy nội dung đầy đủ của đề ${examId}. Chưa lưu thay đổi nào.`);
+    return exam;
+  };
+
+  const handleRebuildExamCatalog = async () => {
+    setRebuildingExamCatalog(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await rebuildExamCatalogFromExams();
+      const [examItems, practiceItems] = await Promise.all([
+        listExamCatalog('exam', false),
+        listExamCatalog('practice', false),
+      ]);
+      setExams(mergeExamCatalog(examItems, practiceItems));
+      setNotice('Đã đồng bộ và tải lại mục lục đề kiểm tra / đề ôn tập.');
+    } catch (err) {
+      setError(`Không thể đồng bộ mục lục đề: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRebuildingExamCatalog(false);
+    }
+  };
+
   const loadAllAdminData = async () => {
     setLoading(true);
     setError(null);
@@ -496,10 +536,12 @@ export const AdminControlCenter: React.FC = () => {
         listAllUsersForAdmin(),
         listAllFeedbackForAdmin().catch(() => [] as FeedbackEntry[]),
         listExamBlueprints().catch(() => [] as ExamBlueprint[]),
-        listExams(false, { forceRefresh: true }).catch((err) => {
-          examLoadWarning = err instanceof Error ? err.message : String(err || 'Lỗi tải kho đề Firestore');
-          return [] as ExamDocument[];
-        }),
+        Promise.all([listExamCatalog('exam', false), listExamCatalog('practice', false)])
+          .then(([examItems, practiceItems]) => mergeExamCatalog(examItems, practiceItems))
+          .catch((err) => {
+            examLoadWarning = err instanceof Error ? err.message : String(err || 'Lỗi tải mục lục đề Firestore');
+            return [] as ExamCatalogItem[];
+          }),
       ]);
       if (examLoadWarning) {
         setError(`Không thể tải danh sách đề thi từ Firestore: ${examLoadWarning.slice(0, 220)}`);
@@ -1741,7 +1783,7 @@ export const AdminControlCenter: React.FC = () => {
       await saveExamDocument(updated);
       setActiveExamDraft(updated);
       setEditingExamQuestionId(null);
-      setExams((prev) => [updated, ...prev.filter((e) => e.examId !== updated.examId)]);
+      setExams((prev) => mergeExamCatalog(prev, [toExamCatalogItem(updated)]));
       window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
       setNotice(
         updated.published
@@ -2042,22 +2084,15 @@ export const AdminControlCenter: React.FC = () => {
         createdBy: user?.uid || draft.createdBy || 'admin',
         updatedAt: new Date(baseMs + (rawBatchDrafts.length - idx)).toISOString(),
       }));
+      const uniqueDocs = Array.from(new Map(sanitizedList.map((doc) => [doc.examId, doc])).values());
 
-      const savedDocs = await saveExamDocumentsBatch(sanitizedList);
-      const persistedDocs = await getExamDocumentsByIds(savedDocs.map((doc) => doc.examId));
-      const missing = findRawImportSyncMismatches(savedDocs, persistedDocs);
-      const refreshedExams = await listExams(false, { forceRefresh: true });
-      if (missing.length) {
-        setExams(refreshedExams);
-        window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
-        throw new Error(`Đã ghi dữ liệu nhưng chưa xác minh được ${missing.length}/${savedDocs.length} đề trong kho. Hãy làm mới danh sách rồi kiểm tra lại trước khi nhập tiếp.`);
-      }
-      setExams(refreshedExams);
+      const savedDocs = await saveExamDocumentsBatch(uniqueDocs);
+      setExams((prev) => mergeExamCatalog(prev, savedDocs.map(toExamCatalogItem)));
       setRawBatchDrafts([]);
       window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
       const publishedCount = savedDocs.filter((d) => d.published).length;
       const destinationLabel = rawImportTarget === 'practice' ? 'Kho Đề ôn tập' : 'Trung tâm Đề kiểm tra';
-      setNotice(`Đã lưu và xác minh ${savedDocs.length} bộ đề vào ${destinationLabel} (${publishedCount} đề đang mở cho học sinh, ${savedDocs.length - publishedCount} bản nháp).`);
+      setNotice(`Đã lưu ${savedDocs.length} bộ đề vào ${destinationLabel} (${publishedCount} đề đang mở cho học sinh, ${savedDocs.length - publishedCount} bản nháp).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi khi lưu hàng loạt bộ đề.');
     } finally {
@@ -6109,12 +6144,7 @@ type Question = (
                   const normQ = normalizeText(adminExamSearch);
                   const filteredAdminExams = exams.filter((ex) => {
                     if (!rawQ) return true;
-                    const chs = [
-                      ...(ex.chapters || []),
-                      ...(ex.questions || []).map((q) => q.chapterId || ''),
-                    ]
-                      .filter(Boolean)
-                      .join(' ');
+                    const chs = (ex.chapters || []).filter(Boolean).join(' ');
                     const hayRaw = `${ex.title} ${chs} ${ex.description || ''} ${SUBJECT_LABELS[ex.subject] || ''} ${EXAM_TYPE_LABELS[ex.examType] || ''}`.toLowerCase();
                     const hayNorm = normalizeText(hayRaw);
                     return hayRaw.includes(rawQ) || (Boolean(normQ) && hayNorm.includes(normQ));
@@ -6139,31 +6169,42 @@ type Question = (
                             <button
                               type="button"
                               onClick={async () => {
-                                const draftsToPublish = exams
-                                  .filter((e) => !e.published)
-                                  .map((e) => ({
-                                    ...e,
+                                setPublishingAllExams(true);
+                                setError(null);
+                                try {
+                                  const draftIds = exams.filter((e) => !e.published).map((e) => e.examId);
+                                  if (draftIds.length === 0) return;
+                                  const fullDocs = await Promise.all(draftIds.map(loadFullExam));
+                                  const draftsToPublish = fullDocs.map((doc) => ({
+                                    ...doc,
                                     published: true,
                                     updatedAt: new Date().toISOString(),
                                   }));
-                                if (draftsToPublish.length === 0) return;
-                                await saveExamDocumentsBatch(draftsToPublish);
-                                const pubIds = new Set(draftsToPublish.map((d) => d.examId));
-                                setExams((prev) =>
-                                  prev.map((item) =>
-                                    pubIds.has(item.examId) ? { ...item, published: true } : item
-                                  )
-                                );
-                                window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
-                                setNotice(
-                                  `Đã xuất bản ${draftsToPublish.length} đề nháp. Hãy mở tab Đề kiểm tra hoặc Đề ôn tập tương ứng với loại đề.`
-                                );
+                                  const savedDocs = await saveExamDocumentsBatch(draftsToPublish);
+                                  setExams((prev) => mergeExamCatalog(prev, savedDocs.map(toExamCatalogItem)));
+                                  window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
+                                  setNotice(`Đã xuất bản ${savedDocs.length} đề nháp. Hãy mở tab Đề kiểm tra hoặc Đề ôn tập tương ứng với loại đề.`);
+                                } catch (err) {
+                                  setError(`Không thể xuất bản tất cả đề nháp: ${err instanceof Error ? err.message : String(err)}`);
+                                } finally {
+                                  setPublishingAllExams(false);
+                                }
                               }}
-                              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-xs font-semibold shadow-sm hover:brightness-105 cursor-pointer"
+                              disabled={publishingAllExams}
+                              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-xs font-semibold shadow-sm hover:brightness-105 cursor-pointer disabled:opacity-50"
                             >
                               Xuất bản tất cả đề nháp ({exams.filter((e) => !e.published).length})
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={handleRebuildExamCatalog}
+                            disabled={rebuildingExamCatalog}
+                            className="px-3 py-1.5 rounded-xl glass-control text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                          >
+                            <RefreshCw className={`inline w-3.5 h-3.5 mr-1 ${rebuildingExamCatalog ? 'animate-spin' : ''}`} />
+                            Đồng bộ mục lục
+                          </button>
                           {filteredAdminExams.length > 10 && (
                             <span className="text-xs text-slate-500 dark:text-slate-400">
                               Trang {currentAdminPage} / {totalAdminPages}
@@ -6216,14 +6257,7 @@ type Question = (
                             .slice((currentAdminPage - 1) * 10, currentAdminPage * 10)
                             .map((ex) => {
                               const uniqueChapters = Array.from(
-                                new Set(
-                                  [
-                                    ...(ex.chapters || []),
-                                    ...(ex.questions || []).map((q) => q.chapterId || ''),
-                                  ]
-                                    .map((c) => c.trim())
-                                    .filter(Boolean)
-                                )
+                                new Set((ex.chapters || []).map((c) => c.trim()).filter(Boolean))
                               );
                               return (
                                 <div
@@ -6236,7 +6270,7 @@ type Question = (
                                     </p>
                                     <p className="text-slate-600 dark:text-slate-300">
                                       {SUBJECT_LABELS[ex.subject]} · Lớp {ex.grade} · {EXAM_TYPE_LABELS[ex.examType]} ·{' '}
-                                      {ex.questions.length} câu · {ex.durationMinutes} phút ·{' '}
+                                      {ex.questionCount} câu · {ex.durationMinutes} phút ·{' '}
                                       <strong className={ex.published ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
                                         {ex.published ? 'Đang mở cho HS' : 'Bản nháp'}
                                       </strong>
@@ -6265,14 +6299,20 @@ type Question = (
                                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        const v = generateShuffledExamVariant(ex, '101');
-                                        setPrintPreview({
-                                          exam: ex,
-                                          variantCode: '101',
-                                          questions: v.questions,
-                                          includeAnswers: true,
-                                        });
+                                      onClick={async () => {
+                                        setError(null);
+                                        try {
+                                          const fullExam = await loadFullExam(ex.examId);
+                                          const v = generateShuffledExamVariant(fullExam, '101');
+                                          setPrintPreview({
+                                            exam: fullExam,
+                                            variantCode: '101',
+                                            questions: v.questions,
+                                            includeAnswers: true,
+                                          });
+                                        } catch (err) {
+                                          setError(`Không thể tải mã đề để in: ${err instanceof Error ? err.message : String(err)}`);
+                                        }
                                       }}
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl glass-control font-semibold cursor-pointer"
                                     >
@@ -6281,7 +6321,15 @@ type Question = (
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => setActiveExamDraft(ex)}
+                                      onClick={async () => {
+                                        setError(null);
+                                        try {
+                                          setActiveExamDraft(await loadFullExam(ex.examId));
+                                          setEditingExamQuestionId(null);
+                                        } catch (err) {
+                                          setError(`Không thể tải đề để chỉnh sửa: ${err instanceof Error ? err.message : String(err)}`);
+                                        }
+                                      }}
                                       className="px-2.5 py-1.5 rounded-xl glass-control font-semibold cursor-pointer"
                                     >
                                       Chỉnh sửa
@@ -6289,15 +6337,20 @@ type Question = (
                                     <button
                                       type="button"
                                       onClick={async () => {
-                                        const next = {
-                                          ...ex,
-                                          published: !ex.published,
-                                          updatedAt: new Date().toISOString(),
-                                        };
-                                        await saveExamDocument(next);
-                                        setExams((prev) =>
-                                          prev.map((item) => (item.examId === ex.examId ? next : item))
-                                        );
+                                        setError(null);
+                                        try {
+                                          const fullExam = await loadFullExam(ex.examId);
+                                          const next = {
+                                            ...fullExam,
+                                            published: !ex.published,
+                                            updatedAt: new Date().toISOString(),
+                                          };
+                                          await saveExamDocument(next);
+                                          setExams((prev) => mergeExamCatalog(prev, [toExamCatalogItem(next)]));
+                                          window.dispatchEvent(new CustomEvent('studycheck:exams-updated'));
+                                        } catch (err) {
+                                          setError(`Không thể thay đổi trạng thái đề: ${err instanceof Error ? err.message : String(err)}`);
+                                        }
                                       }}
                                       className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 text-white font-semibold shadow-sm hover:brightness-105 cursor-pointer"
                                     >

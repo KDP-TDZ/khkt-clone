@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -21,9 +22,11 @@ import { calculateNextReviewSchedule } from '../core/examScoring';
 import { evaluateMasteryStatus } from '../core/scoring';
 import { sanitizeReferenceChunkForFirestore } from '../core/retrieval';
 import { repairUtf8Mojibake } from '../core/textEncoding';
-import { dedupeExams } from '../core/examCatalog';
+import { dedupeExams, getExamCatalogMode, getStableExamId, toExamCatalogItem, type ExamCatalogMode } from '../core/examCatalog';
 import type {
   AnalysisRecord,
+  ExamCatalogItem,
+  ExamDocument,
   GradeLevel,
   KnowledgeProgress,
   PracticeItem,
@@ -1035,7 +1038,7 @@ export async function deleteExamBlueprint(blueprintId: string): Promise<void> {
 function sanitizeExamForFirestore(
   exam: import('../core/types').ExamDocument
 ): import('../core/types').ExamDocument {
-  const safeId = makeSafeId(exam.examId);
+  const safeId = makeSafeId(exam.examId || getStableExamId(exam));
   const now = new Date().toISOString();
   const validGrades = new Set(['10', '11', '12']);
   const validExamTypes = new Set([
@@ -1094,6 +1097,7 @@ const examListCache = new Map<
 
 export function invalidateExamListCache(): void {
   examListCache.clear();
+  invalidateExamCatalogCache();
   try {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(`${EXAM_LIST_SESSION_PREFIX}published`);
@@ -1102,6 +1106,133 @@ export function invalidateExamListCache(): void {
   } catch {
     // Ignore storage access errors in private mode or restricted environments
   }
+}
+
+const EXAM_CATALOG_PREFIX = 'studycheck_exam_catalog_v1_';
+const examCatalogCache = new Map<ExamCatalogMode, { expiresAt: number; items: ExamCatalogItem[] }>();
+const examDocumentCache = new Map<string, { expiresAt: number; exam: ExamDocument }>();
+const examDocumentRequests = new Map<string, Promise<ExamDocument | null>>();
+let examCacheGeneration = 0;
+
+export function invalidateExamCatalogCache(): void {
+  examCacheGeneration += 1;
+  examCatalogCache.clear();
+  for (const mode of ['exam', 'practice'] as const) {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(`${EXAM_CATALOG_PREFIX}${mode}`);
+    } catch { /* Restricted storage must not prevent successful writes. */ }
+  }
+}
+
+export async function listExamCatalog(
+  mode: ExamCatalogMode,
+  onlyPublished = true,
+  options?: { forceRefresh?: boolean }
+): Promise<ExamCatalogItem[]> {
+  const select = (items: ExamCatalogItem[]) => items
+    .filter((item) => !onlyPublished || item.published)
+    .sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
+  if (!options?.forceRefresh) {
+    const cached = examCatalogCache.get(mode);
+    if (cached && cached.expiresAt > Date.now()) return select(cached.items);
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`${EXAM_CATALOG_PREFIX}${mode}`) : null;
+      if (raw) {
+        const stored = JSON.parse(raw) as { expiresAt: number; items: ExamCatalogItem[] };
+        if (stored.expiresAt > Date.now() && Array.isArray(stored.items)) {
+          examCatalogCache.set(mode, stored);
+          return select(stored.items);
+        }
+      }
+    } catch { /* Ignore corrupted or unavailable browser storage. */ }
+  }
+  const generation = examCacheGeneration;
+  try {
+    const snapshot = await getDoc(doc(db, 'examCatalog', mode));
+    const items = Object.values((snapshot.exists() ? snapshot.data().items : {}) || {}) as ExamCatalogItem[];
+    const cached = { expiresAt: Date.now() + EXAM_LIST_CACHE_TTL_MS, items };
+    if (generation === examCacheGeneration) {
+      examCatalogCache.set(mode, cached);
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(`${EXAM_CATALOG_PREFIX}${mode}`, JSON.stringify(cached));
+      } catch { /* Quota or private mode: in-memory cache is sufficient. */ }
+    }
+    return select(items);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `examCatalog/${mode}`);
+  }
+}
+
+export async function getExamDocumentById(examId: string): Promise<ExamDocument | null> {
+  const id = makeSafeId(examId);
+  const cached = examDocumentCache.get(id);
+  if (cached && cached.expiresAt > Date.now()) return cached.exam;
+  const pending = examDocumentRequests.get(id);
+  if (pending) return pending;
+  const generation = examCacheGeneration;
+  const request = (async () => {
+    try {
+      const snapshot = await getDoc(doc(db, 'exams', id));
+      const exam = snapshot.exists() ? { ...snapshot.data(), examId: id } as ExamDocument : null;
+      if (exam && generation === examCacheGeneration) {
+        examDocumentCache.set(id, { exam, expiresAt: Date.now() + EXAM_LIST_CACHE_TTL_MS });
+      }
+      return exam;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `exams/${id}`);
+    }
+  })();
+  examDocumentRequests.set(id, request);
+  try { return await request; }
+  finally { if (examDocumentRequests.get(id) === request) examDocumentRequests.delete(id); }
+}
+
+export async function syncExamCatalogEntries(exams: ExamDocument[]): Promise<void> {
+  if (!exams.length) return;
+  const items: Record<ExamCatalogMode, Record<string, ExamCatalogItem | ReturnType<typeof deleteField>>> = { exam: {}, practice: {} };
+  for (const exam of exams) {
+    const mode = getExamCatalogMode(exam);
+    items[mode][exam.examId] = stripUndefinedDeep(toExamCatalogItem(exam));
+    items[mode === 'exam' ? 'practice' : 'exam'][exam.examId] = deleteField();
+  }
+  try {
+    await Promise.all((['exam', 'practice'] as const).map((mode) =>
+      setDoc(doc(db, 'examCatalog', mode), { mode, updatedAt: new Date().toISOString(), items: items[mode] }, { merge: true })
+    ));
+  } finally { invalidateExamCatalogCache(); }
+}
+
+export async function rebuildExamCatalogFromExams(): Promise<ExamCatalogItem[]> {
+  try {
+    // Deliberately unbounded: an explicit rebuild must include every document, not the legacy 600-item list.
+    const snapshot = await getDocs(collection(db, 'exams'));
+    const items: Record<ExamCatalogMode, Record<string, ExamCatalogItem>> = { exam: {}, practice: {} };
+    for (const entry of snapshot.docs) {
+      const exam = { ...entry.data(), examId: entry.id } as ExamDocument;
+      items[getExamCatalogMode(exam)][entry.id] = stripUndefinedDeep(toExamCatalogItem(exam));
+    }
+    const batch = writeBatch(db);
+    for (const mode of ['exam', 'practice'] as const) {
+      batch.set(doc(db, 'examCatalog', mode), { mode, updatedAt: new Date().toISOString(), items: items[mode] });
+    }
+    await batch.commit();
+    invalidateExamListCache();
+    examDocumentCache.clear();
+    return [...Object.values(items.exam), ...Object.values(items.practice)];
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'examCatalog');
+  }
+}
+
+async function prepareExamDocuments(exams: ExamDocument[]): Promise<ExamDocument[]> {
+  const catalogs = await Promise.all([listExamCatalog('exam', false), listExamCatalog('practice', false)]);
+  const existing = new Map(catalogs.flat().map((item) => [item.examId, item]));
+  return exams.map((exam) => {
+    const clean = sanitizeExamForFirestore(exam);
+    const previous = existing.get(clean.examId);
+    if (previous) clean.createdAt = previous.createdAt;
+    return clean;
+  });
 }
 
 export async function listExams(
@@ -1225,24 +1356,23 @@ export async function listExams(
 export async function getExamDocumentsByIds(
   examIds: string[]
 ): Promise<import('../core/types').ExamDocument[]> {
-  const uniqueIds = Array.from(new Set(examIds.filter(Boolean))).slice(0, 120);
+  const uniqueIds = Array.from(new Set(examIds.filter(Boolean)));
   try {
-    const snapshots = await Promise.all(
-      uniqueIds.map((examId) => getDoc(doc(db, 'exams', makeSafeId(examId))))
-    );
-    return snapshots
-      .filter((snapshot) => snapshot.exists())
-      .map((snapshot) => snapshot.data() as import('../core/types').ExamDocument);
+    const exams = await Promise.all(uniqueIds.map(getExamDocumentById));
+    return exams.filter((exam): exam is ExamDocument => exam !== null);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, 'exams');
   }
 }
 
 export async function saveExamDocument(exam: import('../core/types').ExamDocument): Promise<void> {
-  const clean = sanitizeExamForFirestore(exam);
+  const [clean] = await prepareExamDocuments([exam]);
   const path = `exams/${clean.examId}`;
   try {
     await setDoc(doc(db, 'exams', clean.examId), clean);
+    examDocumentCache.delete(clean.examId);
+    examDocumentRequests.delete(clean.examId);
+    await syncExamCatalogEntries([clean]);
     invalidateExamListCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1254,9 +1384,9 @@ export async function saveExamDocumentsBatch(
 ): Promise<import('../core/types').ExamDocument[]> {
   if (examsList.length === 0) return [];
   const path = 'exams';
-  const cleaned = examsList.map((e) => sanitizeExamForFirestore(e));
+  const cleaned = await prepareExamDocuments(examsList);
   try {
-    const BATCH_LIMIT = 25;
+    const BATCH_LIMIT = 50;
     for (let i = 0; i < cleaned.length; i += BATCH_LIMIT) {
       const slice = cleaned.slice(i, i + BATCH_LIMIT);
       const batch = writeBatch(db);
@@ -1265,6 +1395,11 @@ export async function saveExamDocumentsBatch(
       }
       await batch.commit();
     }
+    for (const exam of cleaned) {
+      examDocumentCache.delete(exam.examId);
+      examDocumentRequests.delete(exam.examId);
+    }
+    await syncExamCatalogEntries(cleaned);
     invalidateExamListCache();
     return cleaned;
   } catch (error) {
@@ -1276,6 +1411,15 @@ export async function deleteExamDocument(examId: string): Promise<void> {
   const path = `exams/${examId}`;
   try {
     await deleteDoc(doc(db, 'exams', examId));
+    examDocumentCache.delete(examId);
+    examDocumentRequests.delete(examId);
+    await Promise.all((['exam', 'practice'] as const).map((mode) =>
+      setDoc(doc(db, 'examCatalog', mode), {
+        mode,
+        updatedAt: new Date().toISOString(),
+        items: { [examId]: deleteField() },
+      }, { merge: true })
+    ));
     invalidateExamListCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);

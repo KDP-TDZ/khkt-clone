@@ -33,10 +33,11 @@ import { useAuth } from '../context/AuthContext';
 import {
   SUBJECT_LABELS,
   type ExamDocument,
+  type ExamCatalogItem,
   type GradeLevel,
   type SubjectId,
 } from '../core/types';
-import { listExams } from '../services/firestoreService';
+import { getExamDocumentById, listExamCatalog } from '../services/firestoreService';
 import {
   buildFiveMatchQuestions,
   cancelOrDeleteSoloMatch,
@@ -404,7 +405,7 @@ export const StudySquadView: React.FC<StudySquadViewProps> = ({
   const [myGradePref, setMyGradePref] = useState<GradeLevel>(userGrade);
 
   // Exam Bank
-  const [examBank, setExamBank] = useState<ExamDocument[]>([]);
+  const [examBank, setExamBank] = useState<ExamCatalogItem[]>([]);
   const [examBankLoading, setExamBankLoading] = useState(true);
   const [duelSubjectFilter, setDuelSubjectFilter] = useState<SubjectId | 'all'>('all');
 
@@ -494,9 +495,9 @@ export const StudySquadView: React.FC<StudySquadViewProps> = ({
   useEffect(() => {
     let active = true;
     setExamBankLoading(true);
-    listExams(true)
-      .then((docs) => {
-        if (active) setExamBank(docs);
+    Promise.all([listExamCatalog('exam'), listExamCatalog('practice')])
+      .then((catalogs) => {
+        if (active) setExamBank(catalogs.flat());
       })
       .catch(() => {
         if (active) setExamBank([]);
@@ -508,6 +509,12 @@ export const StudySquadView: React.FC<StudySquadViewProps> = ({
       active = false;
     };
   }, []);
+
+  const loadMatchExams = React.useCallback(async (grade: GradeLevel, subject: SubjectId): Promise<ExamDocument[]> => {
+    const candidates = examBank.filter((exam) => exam.grade === grade && exam.subject === subject).slice(0, 2);
+    const exams = await Promise.all(candidates.map((exam) => getExamDocumentById(exam.examId)));
+    return exams.filter((exam): exam is ExamDocument => exam !== null && exam.published);
+  }, [examBank]);
 
   // 2. Subscribe to Lobby studyRooms collection in realtime
   useEffect(() => {
@@ -757,19 +764,13 @@ export const StudySquadView: React.FC<StudySquadViewProps> = ({
     setRtStartingQuestions(true);
 
     const agreed = activeRealtimeMatch.hostSubject;
-    const questions = buildFiveMatchQuestions(
-      examBank,
-      activeRealtimeMatch.grade,
-      agreed,
-      5
-    );
-
-    startSoloMatchWithQuestions(
-      activeRoomCode,
-      activeRealtimeMatch.matchId,
-      agreed,
-      questions
-    )
+    loadMatchExams(activeRealtimeMatch.grade, agreed)
+      .then((exams) => startSoloMatchWithQuestions(
+        activeRoomCode,
+        activeRealtimeMatch.matchId,
+        agreed,
+        buildFiveMatchQuestions(exams, activeRealtimeMatch.grade, agreed, 5)
+      ))
       .catch(() => {
         startingMatchIdsRef.current.delete(activeRealtimeMatch.matchId);
         showToast('Không thể khởi tạo bộ đề thi đấu, vui lòng thử lại.');
@@ -777,7 +778,7 @@ export const StudySquadView: React.FC<StudySquadViewProps> = ({
       .finally(() => {
         setRtStartingQuestions(false);
       });
-  }, [activeRealtimeMatch, activeRoomCode, myUid, examBank]);
+  }, [activeRealtimeMatch, activeRoomCode, myUid, loadMatchExams]);
 
   // Host announces finished Solo 1v1 result in room chat once
   useEffect(() => {
@@ -1199,12 +1200,18 @@ export const StudySquadView: React.FC<StudySquadViewProps> = ({
   // HANDLERS — REALTIME SOLO 1v1 & LOCAL/DEMO DUELS
   // ============================================================================
 
-  const startLocalDemoDuel = (mode: 'solo_1v1' | 'team_3v3', targetOpponent?: SquadMember) => {
+  const startLocalDemoDuel = async (mode: 'solo_1v1' | 'team_3v3', targetOpponent?: SquadMember) => {
     if (!me) return;
     const others = members.filter((m) => !m.isMe);
     const desiredSub: SubjectId =
       duelSubjectFilter === 'all' ? me.subject : duelSubjectFilter;
-    const flatQuestions = buildFiveMatchQuestions(examBank, me.grade, desiredSub, 5);
+    let matchExams: ExamDocument[];
+    try { matchExams = await loadMatchExams(me.grade, desiredSub); }
+    catch {
+      showToast('Không thể tải bộ đề thi đấu, vui lòng thử lại.');
+      return;
+    }
+    const flatQuestions = buildFiveMatchQuestions(matchExams, me.grade, desiredSub, 5);
     const pickedQuestions = flatQuestions.map(flatToRealQuestion);
 
     if (mode === 'solo_1v1') {

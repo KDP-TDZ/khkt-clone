@@ -24,13 +24,13 @@ import {
   mapKeyToAbcdChoice,
 } from '../core/answerKeyboard';
 import { generateShuffledExamVariant } from '../core/quizValidation';
-import { filterExamsForCatalogMode } from '../core/rawPracticeImport';
 import {
   EXAM_TYPE_LABELS,
   SUBJECT_LABELS,
   type CognitiveLevel,
   type ExamAttempt,
   type ExamDocument,
+  type ExamCatalogItem,
   type ExamQuestion,
   type ExamQuestionAnswer,
   type ExamType,
@@ -39,7 +39,8 @@ import {
 } from '../core/types';
 import { gsap, MOTION_ALLOWED_MEDIA, useGSAP } from '../lib/gsapSetup';
 import {
-  listExams,
+  listExamCatalog,
+  getExamDocumentById,
   listUserExamAttempts,
   submitExamAttemptAndSyncLeaderboard,
 } from '../services/firestoreService';
@@ -79,28 +80,13 @@ function normalizeSearchText(value: string): string {
     .trim();
 }
 
-function extractExamChapters(exam: ExamDocument): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const ch of exam.chapters || []) {
-    const trimmed = (ch || '').trim();
-    if (trimmed && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      result.push(trimmed);
-    }
-  }
-  for (const q of exam.questions || []) {
-    const trimmed = (q.chapterId || '').trim();
-    if (trimmed && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      result.push(trimmed);
-    }
-  }
-  return result;
+function extractExamChapters(exam: ExamCatalogItem): string[] {
+  return exam.chapters || [];
 }
 export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboard, mode = 'exam' }) => {
   const { user, profile, isSuperAdmin } = useAuth();
-  const [exams, setExams] = useState<ExamDocument[]>([]);
+  const [exams, setExams] = useState<ExamCatalogItem[]>([]);
+  const [loadingExamId, setLoadingExamId] = useState<string | null>(null);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -154,18 +140,18 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
     setLoadError(null);
     try {
       const [exRes, attRes] = await Promise.allSettled([
-        listExams(true, { forceRefresh }),
+        listExamCatalog(mode, true, { forceRefresh }),
         listUserExamAttempts(user.uid),
       ]);
       if (exRes.status === 'fulfilled') {
-        setExams(filterExamsForCatalogMode(exRes.value, mode));
+        setExams(exRes.value);
       } else {
         const rawErr = exRes.reason instanceof Error ? exRes.reason.message : String(exRes.reason || '');
         const lowerErr = rawErr.toLowerCase();
         if (lowerErr.includes('resource-exhausted') || lowerErr.includes('quota')) {
           setLoadError('Firestore đã tạm chạm hạn mức đọc trong ngày (Quota exceeded). Hãy thử làm mới lại sau hoặc kiểm tra gói Firebase Spark/Blaze.');
         } else if (lowerErr.includes('permission') || lowerErr.includes('insufficient')) {
-          setLoadError('Không có quyền đọc bộ sưu tập exams trên Firestore (kiểm tra trạng thái xác minh email hoặc Firestore Rules).');
+          setLoadError('Không có quyền đọc mục lục đề trên Firestore (kiểm tra trạng thái xác minh email hoặc Firestore Rules).');
         } else {
           setLoadError(`Không thể tải kho đề từ cơ sở dữ liệu Firestore: ${rawErr.slice(0, 220)}`);
         }
@@ -299,6 +285,26 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
     setSubmitError('');
     setSecondsLeft(exam.durationMinutes * 60);
     setStartedAtMs(Date.now());
+  };
+
+  const openCatalogExam = async (item: ExamCatalogItem, action: 'start' | 'print') => {
+    if (loadingExamId) return;
+    setLoadingExamId(item.examId);
+    setLoadError(null);
+    try {
+      const exam = await getExamDocumentById(item.examId);
+      if (!exam || !exam.published) throw new Error('Đề không còn khả dụng. Hãy làm mới kho đề.');
+      if (action === 'start') startExam(exam);
+      else {
+        setPrintExam(exam);
+        setPrintVariantSeed(0);
+        setPrintIncludeKey(false);
+      }
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Không thể tải nội dung đề.');
+    } finally {
+      setLoadingExamId(null);
+    }
   };
 
   // Desktop keyboard shortcuts (1-4 / A-D for focused ABCD question, ArrowUp/ArrowDown to switch question)
@@ -1218,7 +1224,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <FileCheck2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                        {exam.questions.length} câu ({exam.totalScore} điểm)
+                        {exam.questionCount} câu ({exam.totalScore} điểm)
                       </span>
                       {bestPct !== undefined && (
                         <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-bold">
@@ -1232,18 +1238,15 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-sky-200/60 dark:border-slate-700/70">
                     <button
                       type="button"
-                      onClick={() => {
-                        setPrintExam(exam);
-                        setPrintVariantSeed(0);
-                        setPrintIncludeKey(false);
-                      }}
+                      disabled={loadingExamId !== null}
+                      onClick={() => void openCatalogExam(exam, 'print')}
                       className="glass-control inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer"
                     >
                       <Printer className="w-3.5 h-3.5" />
                       In / Đảo mã đề
                     </button>
 
-                    <WaterRippleButton size="sm" onClick={() => startExam(exam)}>
+                    <WaterRippleButton size="sm" disabled={loadingExamId !== null} onClick={() => void openCatalogExam(exam, 'start')}>
                       <ShieldCheck className="w-4 h-4" />
                       {bestPct !== undefined && exam.allowRetake ? 'Làm lại bài thi' : 'Vào phòng thi'}
                     </WaterRippleButton>

@@ -700,6 +700,11 @@ export interface ExamDocument {
   updatedAt: string;
 }
 
+/** Lightweight card metadata; never stores question content or answers. */
+export interface ExamCatalogItem extends Omit<ExamDocument, 'questions'> {
+  questionCount: number;
+}
+
 export interface ExamQuestionAnswer {
   questionId: string;
   selectedOption?: 'A' | 'B' | 'C' | 'D';

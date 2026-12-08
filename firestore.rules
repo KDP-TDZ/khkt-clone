@@ -652,6 +652,11 @@ service cloud.firestore {
       allow delete: if isValidId(examId) && isSuperAdmin();
     }
 
+    match /examCatalog/{catalogId} {
+      allow get, list: if catalogId in ['exam', 'practice'] && isVerifiedUser();
+      allow create, update, delete: if catalogId in ['exam', 'practice'] && isSuperAdmin();
+    }
+
     // Exam Attempts (strict UID ownership, immutable log)
     match /examAttempts/{attemptId} {
       allow get: if isValidId(attemptId) && isVerifiedUser() && (existing().uid == request.auth.uid || isSuperAdmin());

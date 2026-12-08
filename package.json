@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js api/index.mjs",
     "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "test": "tsx --test src/core/*.test.ts src/server/*.test.ts"
   },
   "dependencies": {

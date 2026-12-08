@@ -1,3 +1,4 @@
+import { getStableExamId } from './examCatalog';
 import { distributeExamQuestionScores, syncShuffledAbcdExplanation } from './quizValidation.js';
 import type {
   CognitiveLevel,
@@ -48,6 +49,7 @@ export type Question = (
 };
 
 export interface Exam {
+  examId?: string;
   title: string; // VD: "Đề kiểm tra Giữa kỳ I - Toán 11 (THPT Việt Đức 2025-2026)"
   description: string;
   subject: ExamFileSubject;
@@ -1731,8 +1733,10 @@ export function convertExamToExamDocument(
     String(exam.description || '').trim() ||
     `${title} (${normalizedQuestions.length} câu · ${durationMinutes} phút · ${totalScore} điểm)`;
 
-  const deterministicSuffix = deterministicHash(`${title}:${subject}:${grade}:${index}`).toString(36);
-  const examId = `exam_file_${baseStamp}_${index + 1}_${deterministicSuffix}`;
+  const sourceId = exam.examId;
+  const examId = typeof sourceId === 'string' && sourceId.trim()
+    ? sourceId.trim()
+    : getStableExamId({ title, subject, grade, examType });
 
   const cappedParsed = parsedQuestions.slice(0, 60);
   const examQuestions = distributeExamQuestionScores(
@@ -1745,6 +1749,7 @@ export function convertExamToExamDocument(
   const needsReview = examQuestions.some((q) => q.validationStatus === 'needs_review');
 
   const normalizedExam: Exam = {
+    examId,
     title,
     description,
     subject,
@@ -2378,7 +2383,7 @@ export function generateExamBatchFromRawQuestions(params: {
         )
       );
     }
-    return outDocs.slice(0, 120);
+    return outDocs;
   }
 
   if (pool.length === 0) return [];

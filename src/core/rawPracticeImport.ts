@@ -16,10 +16,10 @@ export function normalizeRawImportExam(
   };
 }
 
-export function filterExamsForCatalogMode(
-  exams: ExamDocument[],
+export function filterExamsForCatalogMode<T extends Pick<ExamDocument, 'examType'>>(
+  exams: T[],
   mode: 'exam' | 'practice'
-): ExamDocument[] {
+): T[] {
   return exams.filter((exam) =>
     mode === 'practice'
       ? exam.examType === 'on_tap_tong_hop'
