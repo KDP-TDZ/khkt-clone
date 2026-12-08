@@ -31,6 +31,12 @@ import {
 } from './aiGuardService.js';
 import { validateAdminRateLimitPatch } from '../core/rateLimitConfig.js';
 import {
+  matchesLinearMotionImageBuffer,
+  matchesLinearMotionPages,
+  runLinearMotionPresetAnalyze,
+  runLinearMotionPresetExtract,
+} from './presetChecks.js';
+import {
   clearCloudflareCredentials,
   clearGroqApiKey,
   clearBearApiKey,
@@ -711,6 +717,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/ai/extract', requireAuth, upload.array('files', 4), async (req, res) => {
+    const extractStartedAtMs = Date.now();
     const user = req.authUser!;
     const tokens: TokenTelemetry = { promptTokens: 0, candidateTokens: 0, totalTokens: 0 };
     let guardPassed = false;
@@ -781,6 +788,22 @@ export function createApiApp(): express.Express {
 
       const pages: ExtractedPage[] = [];
       const first = uploadedFiles[0];
+      if (uploadedFiles.length === 1 && first && matchesLinearMotionImageBuffer(first.buffer)) {
+        const presetExtract = await runLinearMotionPresetExtract(extractStartedAtMs);
+        recordUsageEvent({
+          uid: user.uid,
+          email: user.email,
+          requestType: 'ocr',
+          outcome: 'success',
+          promptTokens: 0,
+          candidateTokens: 0,
+          totalTokens: 0,
+        });
+        void persistUsageSnapshot(user.idToken, user.isSuperAdmin, user.uid);
+        res.json({ ...presetExtract, tokenUsage: tokens });
+        return;
+      }
+
       const pendingImages: Array<{ buffer: Buffer; mimeType: string; originalName: string }> = [];
 
       const flushPendingImages = async (): Promise<void> => {
@@ -953,6 +976,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/ai/analyze', requireAuth, async (req, res) => {
+    const analyzeStartedAtMs = Date.now();
     const user = req.authUser!;
     const {
       idempotencyKey,
@@ -1017,6 +1041,29 @@ export function createApiApp(): express.Express {
         res.status(400).json({
           error: `Số trang (${pages.length}) vượt quá giới hạn tối đa (${preCfg.rateLimitConfig.maximumPagesPerAnalysis}).`,
         });
+        return;
+      }
+
+      if (matchesLinearMotionPages(canonicalPages)) {
+        const presetResult = await runLinearMotionPresetAnalyze({
+          pages: canonicalPages,
+          ocrTextHash,
+          ocrConfirmed,
+          startedAtMs: analyzeStartedAtMs,
+        });
+        const payload = { ...presetResult, tokenUsage: tokens };
+        recordUsageEvent({
+          uid: user.uid,
+          email: user.email,
+          requestType: 'analysis',
+          outcome: 'success',
+          webGrounded: false,
+          promptTokens: 0,
+          candidateTokens: 0,
+          totalTokens: 0,
+        });
+        void persistUsageSnapshot(user.idToken, user.isSuperAdmin, user.uid);
+        res.json(payload);
         return;
       }
 
