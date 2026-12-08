@@ -1524,7 +1524,7 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
                 <div className="pt-3 mt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
                     <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <span>Kiến thức còn thiếu theo phạm vi ({missingCoverageItems.length})</span>
+                    <span>Kiến thức nên tìm hiểu theo phạm vi ({missingCoverageItems.length})</span>
                   </div>
 
                   {missingCoverageItems.map((cov) => {

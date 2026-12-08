@@ -329,12 +329,10 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
   );
 
   const missingInfoCount = useMemo(() => {
-    const partialClaims = analysis.claims.filter(
+    return analysis.claims.filter(
       (c) => c.evaluationStatus === 'PARTIALLY_CORRECT' || c.evaluationStatus === 'MISSING'
     ).length;
-    const missingCoverage = analysis.coverageItems.filter((i) => i.status !== 'COVERED').length;
-    return Math.max(partialClaims, missingCoverage);
-  }, [analysis.claims, analysis.coverageItems]);
+  }, [analysis.claims]);
 
   const accuracyPct = analysis.claims.length > 0 ? Math.round((correctClaimsCount / analysis.claims.length) * 100) : 0;
   const coveragePct =
@@ -947,7 +945,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
           </div>
 
           <div>
-            <h3 className="text-sm font-bold mb-2">2. Kiến thức còn thiếu theo phạm vi chương</h3>
+            <h3 className="text-sm font-bold mb-2">2. Kiến thức nên tìm hiểu theo phạm vi chương</h3>
             {analysis.coverageItems.filter((i) => i.status !== 'COVERED').length === 0 ? (
               <p className="text-xs">Đã bao phủ đầy đủ các mục tiêu kiểm tra.</p>
             ) : (

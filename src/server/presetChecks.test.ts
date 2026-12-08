@@ -52,3 +52,90 @@ test('runLinearMotionPresetExtract and runLinearMotionPresetAnalyze return compl
   assert.ok(typeof analyzeResult.accuracyScore === 'number');
   assert.ok(typeof analyzeResult.completenessScore === 'number');
 });
+
+test('runLinearMotionPresetAnalyze anchors red and orange errorSpans on grouped 6-block OCR layout', async () => {
+  const groupedPages = [
+    {
+      pageNumber: 1,
+      ocrAverageConfidence: 0.96,
+      rawText: [
+        'Chuyển động thẳng đều là chuyển động có quỹ đạo là đường thẳng và có tốc độ thay đổi theo thời gian.',
+        'Trong chuyển động thẳng đều, quãng đường đi được tỉ lệ nghịch với thời gian chuyển động.',
+        'Công thức tính quãng đường:\ns = v + t',
+        'Trong đó:\n- s là quãng đường vật đi được (m).\n- v là tốc độ của vật (m/s).',
+        'Phương trình chuyển động thẳng đều:\nx = x_0 + v.t',
+        'Trong đó x_0 là tọa độ ban đầu, x là tọa độ của vật tại thời điểm t.',
+      ].join('\n'),
+      blocks: [
+        {
+          blockId: 'p1_b1',
+          pageNumber: 1,
+          extractedText:
+            'Chuyển động thẳng đều là chuyển động có quỹ đạo là đường thẳng và có tốc độ thay đổi theo thời gian.',
+          textType: 'paragraph' as const,
+          confidence: 0.96,
+          readingOrder: 1,
+        },
+        {
+          blockId: 'p1_b2',
+          pageNumber: 1,
+          extractedText:
+            'Trong chuyển động thẳng đều, quãng đường đi được tỉ lệ nghịch với thời gian chuyển động.',
+          textType: 'paragraph' as const,
+          confidence: 0.96,
+          readingOrder: 2,
+        },
+        {
+          blockId: 'p1_b3',
+          pageNumber: 1,
+          extractedText: 'Công thức tính quãng đường:\ns = v + t',
+          textType: 'formula' as const,
+          confidence: 0.96,
+          readingOrder: 3,
+        },
+        {
+          blockId: 'p1_b4',
+          pageNumber: 1,
+          extractedText:
+            'Trong đó:\n- s là quãng đường vật đi được (m).\n- v là tốc độ của vật (m/s).',
+          textType: 'list' as const,
+          confidence: 0.96,
+          readingOrder: 4,
+        },
+        {
+          blockId: 'p1_b5',
+          pageNumber: 1,
+          extractedText: 'Phương trình chuyển động thẳng đều:\nx = x_0 + v.t',
+          textType: 'formula' as const,
+          confidence: 0.96,
+          readingOrder: 5,
+        },
+        {
+          blockId: 'p1_b6',
+          pageNumber: 1,
+          extractedText:
+            'Trong đó x_0 là tọa độ ban đầu, x là tọa độ của vật tại thời điểm t.',
+          textType: 'paragraph' as const,
+          confidence: 0.96,
+          readingOrder: 6,
+        },
+      ],
+    },
+  ];
+
+  assert.equal(matchesLinearMotionPages(groupedPages), true);
+  const res = await runLinearMotionPresetAnalyze({
+    pages: groupedPages,
+    ocrConfirmed: true,
+    startedAtMs: Date.now() - PRESET_ANALYZE_DELAY_MS,
+  });
+
+  const nonCorrect = res.claims.filter((c) => c.evaluationStatus !== 'CORRECT');
+  assert.equal(nonCorrect.length, 5);
+  for (const c of nonCorrect) {
+    assert.equal(c.locationStatus, 'verified');
+    assert.equal(typeof c.startOffset, 'number');
+    assert.equal(typeof c.endOffset, 'number');
+    assert.ok((c.endOffset ?? 0) > (c.startOffset ?? 0));
+  }
+});

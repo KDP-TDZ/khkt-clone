@@ -201,9 +201,16 @@ export async function runLinearMotionPresetAnalyze(params: {
   startedAtMs: number;
 }) {
   const canonicalPages =
-    params.pages.length === 1 && params.pages[0]?.blocks?.length >= 8
+    params.pages.length === 1 && params.pages[0]?.blocks?.length > 0
       ? params.pages
       : buildLinearMotionPresetPages();
+
+  const extractMatchingLine = (text: string | undefined, needleNormalized: string): string | undefined => {
+    if (!text) return undefined;
+    const lines = text.split(/\r?\n/);
+    const hit = lines.find((line) => normalizeForPresetMatch(line).includes(needleNormalized));
+    return hit ? hit.trim() : text.trim();
+  };
 
   const b1 = canonicalPages[0].blocks.find((b) =>
     normalizeForPresetMatch(b.extractedText).includes('quy dao la duong thang')
@@ -214,18 +221,23 @@ export async function runLinearMotionPresetAnalyze(params: {
   const b4 = canonicalPages[0].blocks.find((b) =>
     /s\s*=\s*v\s*\+\s*t/i.test(b.extractedText)
   );
+  const b4Span = b4?.extractedText.match(/s\s*=\s*v\s*\+\s*t/i)?.[0] || 's = v + t';
   const b6 = canonicalPages[0].blocks.find((b) =>
     normalizeForPresetMatch(b.extractedText).includes('quang duong vat di duoc')
   );
   const b7 = canonicalPages[0].blocks.find((b) =>
     normalizeForPresetMatch(b.extractedText).includes('toc do cua vat')
   );
+  const b7Span = extractMatchingLine(b7?.extractedText, 'toc do cua vat') || '• v là tốc độ của vật (m/s).';
   const b9 = canonicalPages[0].blocks.find((b) =>
     /x\s*=\s*x_?0\s*\+\s*v\s*\.?\s*t/i.test(b.extractedText)
   );
   const b10 = canonicalPages[0].blocks.find((b) =>
     normalizeForPresetMatch(b.extractedText).includes('toa do ban dau')
   );
+  const b10Span =
+    extractMatchingLine(b10?.extractedText, 'toa do ban dau') ||
+    'Trong đó x_0 là tọa độ ban đầu, x là tọa độ của vật tại thời điểm t.';
 
   const makeTextbookEvidence = (
     id: string,
@@ -327,7 +339,7 @@ export async function runLinearMotionPresetAnalyze(params: {
       importanceWeight: 3,
       sourcePage: 1,
       blockId: b4?.blockId || 'p1_b4',
-      errorSpan: 's = v + t',
+      errorSpan: b4Span,
       boundingBox: b4?.boundingBox || { x: 0.44, y: 0.29, width: 0.12, height: 0.05 },
       ocrConfidence: 0.99,
       knowledgeType: 'textbook_core',
@@ -362,7 +374,7 @@ export async function runLinearMotionPresetAnalyze(params: {
       sourcePage: 1,
       blockId: b7?.blockId || 'p1_b7',
       blockIds: [b6?.blockId || 'p1_b6', b7?.blockId || 'p1_b7'],
-      errorSpan: b7?.extractedText || '• v là tốc độ của vật (m/s).',
+      errorSpan: b7Span,
       boundingBox: b7?.boundingBox || { x: 0.02, y: 0.575, width: 0.29, height: 0.05 },
       ocrConfidence: 0.99,
       knowledgeType: 'textbook_core',
@@ -422,8 +434,7 @@ export async function runLinearMotionPresetAnalyze(params: {
       importanceWeight: 2,
       sourcePage: 1,
       blockId: b10?.blockId || 'p1_b10',
-      errorSpan:
-        'Trong đó x_0 là tọa độ ban đầu, x là tọa độ của vật tại thời điểm t.',
+      errorSpan: b10Span,
       boundingBox: b10?.boundingBox || { x: 0.01, y: 0.92, width: 0.63, height: 0.05 },
       ocrConfidence: 0.99,
       knowledgeType: 'textbook_core',
