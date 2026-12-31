@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyProviderFailure,
@@ -10,7 +10,7 @@ import {
   isProviderCoolingDown,
   type RoutedAttemptTrace,
 } from './modelRouter.js';
-import type { SystemAiConfig } from '../core/types.js';
+import type { ReferenceChunk, SubjectId, SystemAiConfig } from '../core/types.js';
 import { getAuthoritativeAiConfigSnapshot, mergeTaskModels, updateAuthoritativeAiConfig } from './aiGuardService.js';
 import { llmDeadline, MIN_HOP_MS } from './llmAttempt.js';
 import { DocumentExtractionService, KnowledgeAnalysisService } from './geminiPipeline.js';
@@ -193,7 +193,164 @@ test('CHAM sends Flash Lite and DO falls back from Groq 120B to Flash Lite', asy
   assert.deepEqual(gradingAudit.adaptiveApiPlan?.verifyModels, ['gemini:gemini-3.1-flash-lite']);
 });
 
-test('length retries the same model with double tokens before provider fallback', async (t) => {
+async function gradePages(
+  t: TestContext, texts: string[], intercept?: (ids: string[], model: string) => Response | undefined,
+  referenceChunks: ReferenceChunk[] = [], subject: SubjectId = 'toan',
+) {
+  const env = process.env;
+  process.env = { ...env, GEMINI_API_KEY: 'test_gemini', GROQ_API_KEY: 'gsk_test', AI_VERIFY_MODE: 'off' };
+  clearAiResponseCache();
+  clearProviderCooldown();
+  t.after(() => {
+    process.env = env;
+    clearAiResponseCache();
+    clearProviderCooldown();
+  });
+  const logs = t.mock.method(console, 'log', () => {});
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const { messages, model } = JSON.parse(String(init?.body));
+    const prompt: string = messages.at(-1).content;
+    const blocks = [...prompt.matchAll(/\[blockId=(p\d+_b\d+) [^\]]+\] ([^\n]+)/g)];
+    const response = intercept?.(blocks.map((m) => m[1]), model);
+    if (response) return response;
+    const claims = blocks.filter((m) => !m[2].startsWith('Phần ')).map(([, blockId, sourceText]) => ({
+      blockId, sourceText, evaluationStatus: 'CORRECT',
+    }));
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ claims }) } }] });
+  });
+  const result = await KnowledgeAnalysisService.runFullVerification({
+    pages: texts.map((rawText, i) => ({ pageNumber: i + 1, rawText, blocks: [], ocrAverageConfidence: 1 })),
+    config: createBaseConfig('groq:openai/gpt-oss-120b', 'gemini:gemini-3.1-flash-lite'),
+    grade: '10', subject, textbookReferenceId: '', textbookTitle: '',
+    selectedChapters: [], scope: '', referenceChunks, enableWebGrounding: false,
+    tokensOut: { promptTokens: 0, candidateTokens: 0, totalTokens: 0 },
+  });
+  const attempts = logs.mock.calls.filter((c) => c.arguments[0] === '[llm-attempt]').map((c) => c.arguments[1]);
+  return { ...result, attempts };
+}
+
+const motionDefinitions = 's là quãng đường (m); v là vận tốc (m/s); t là thời gian';
+
+test('full grading anchors only the missing seconds on the formula, not the velocity unit', async (t) => {
+  const result = await gradePages(t, [motionDefinitions, 's=v.t'], undefined, [], 'vat_ly');
+  const formula = result.claims.find((c) => c.blockId === 'p2_b1');
+  assert.equal(formula?.evaluationStatus, 'PARTIALLY_CORRECT');
+  assert.equal(formula?.shortFix, 'Cần bổ sung: t: (s)');
+  assert.deepEqual(result.annotations.map((a) => [a.annotationKind, a.errorSpan, a.locationStatus]),
+    [['partial', 's=v.t', 'verified']]);
+});
+
+test('full grading keeps the original operation correction even when seconds are missing', async (t) => {
+  const shortFix = 'Sai phép toán: sửa s=v+t thành s=v.t';
+  const result = await gradePages(t, [motionDefinitions, 's=v+t'], (ids) => {
+    if (!ids.includes('p2_b1')) return;
+    const claims = [{ blockId: 'p2_b1', sourceText: 's=v+t', evaluationStatus: 'INCORRECT',
+      errorSpan: 's=v+t', shortFix, correctKnowledge: 's=v.t' }];
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ claims }) } }] });
+  }, [], 'vat_ly');
+  const formula = result.claims.find((c) => c.blockId === 'p2_b1');
+  assert.equal(formula?.evaluationStatus, 'INCORRECT');
+  assert.equal(formula?.shortFix, shortFix);
+  assert.equal(formula?.correctKnowledge, 's=v.t');
+  assert.match(formula?.explanation ?? '', /Cần bổ sung: t: \(s\)/);
+  assert.deepEqual(result.annotations.map((a) => [a.annotationColor, a.errorSpan]), [['red', 's=v+t']]);
+});
+
+test('full grading marks explicitly wrong seconds as a knowledge error', async (t) => {
+  const result = await gradePages(t, [`${motionDefinitions} (m/s).`, 's=v.t'], undefined, [], 'vat_ly');
+  const formula = result.claims.find((c) => c.blockId === 'p2_b1');
+  assert.equal(formula?.evaluationStatus, 'INCORRECT');
+  assert.equal(formula?.shortFix, 'Sai đơn vị: t: m/s → s');
+  assert.deepEqual(result.annotations.map((a) => a.annotationColor), ['red']);
+});
+
+test('full grading does not borrow mol/L from another quantity', async (t) => {
+  const result = await gradePages(t, ['n là số mol (mol); V là thể tích (L); [H+] (mol/L).', 'C_M = n/V'], undefined, [], 'hoa_hoc');
+  const formula = result.claims.find((c) => c.blockId === 'p2_b1');
+  assert.equal(formula?.evaluationStatus, 'PARTIALLY_CORRECT');
+  assert.equal(formula?.shortFix, 'Cần bổ sung: nồng độ mol (mol/L)');
+  assert.deepEqual(result.annotations.map((a) => a.annotationKind), ['partial']);
+});
+
+for (const [subject, definitions, formula] of [
+  ['vat_ly', `${motionDefinitions} (s).`, 's=v.t'],
+  ['hoa_hoc', 'C_M là nồng độ mol (mol/L); n là số mol (mol); V là thể tích (L).', 'C_M = n/V'],
+] as const) {
+  test(`full grading accepts ${formula} with all definitions on the preceding page`, async (t) => {
+    const result = await gradePages(t, [definitions, formula], undefined, [], subject);
+    assert.deepEqual(result.claims.map((c) => c.evaluationStatus), ['CORRECT', 'CORRECT']);
+    assert.deepEqual(result.annotations, []);
+  });
+}
+
+test('failed definition cluster still supplies OCR units and cannot cause a false MISSING', async (t) => {
+  const result = await gradePages(t, [`${motionDefinitions} (s).`, 's=v.t'], (ids) => {
+    if (ids.includes('p1_b1')) return new Response('unavailable', { status: 503 });
+    const content = JSON.stringify({
+      claims: [
+        { blockId: 'p2_b1', sourceText: 's=v.t', evaluationStatus: 'CORRECT' },
+        { blockId: 'p2_b1', sourceText: 'Đơn vị thời gian', evaluationStatus: 'MISSING' },
+      ],
+      coverageItems: [{ concept: 'Đơn vị thời gian', status: 'MISSING' }],
+    });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  }, [], 'vat_ly');
+  assert.deepEqual(result.gradingAudit.incompleteClusters, ['cluster_1']);
+  assert.deepEqual(result.claims.map((c) => [c.sourceText, c.evaluationStatus]), [['s=v.t', 'CORRECT']]);
+  assert.equal(result.coverageItems.some((c) => c.status === 'MISSING'), false);
+  assert.deepEqual(result.annotations, []);
+});
+
+test('all eight sections count, including two consecutive empty headings omitted by the model', async (t) => {
+  const headings = Array.from({ length: 8 }, (_, i) => `Phần ${i + 1}: Phép cộng`);
+  const parts = headings.map((heading, i) => i < 6 ? `${heading}\n${i} + 1 = ${i + 1}` : heading);
+  const result = await gradePages(t, [parts.slice(0, 4).join('\n'), parts.slice(4).join('\n')]);
+  assert.deepEqual(result.coverageItems.map((c) => c.concept), headings);
+  assert.equal(result.completenessBreakdown.missingCount, 2);
+  assert.equal(result.completenessScore, 75);
+  assert.deepEqual(result.claims.filter((c) => c.evaluationStatus === 'MISSING').map((c) => c.blockId), ['p2_b5', 'p2_b6']);
+  assert.equal(result.verificationIncomplete, false);
+});
+
+test('large prompts split before the first request, retaining both ends of the same OCR block', async (t) => {
+  const large = `First ${'word '.repeat(3000)}last.`;
+  const result = await gradePages(t, [large, 'The sum of two and three is five.']);
+  const parts = result.claims.filter((c) => c.blockId === 'p1_b1');
+  assert.ok(parts.length >= 2);
+  assert.ok(parts.some((c) => c.sourceText.startsWith('First')));
+  assert.ok(parts.some((c) => c.sourceText.endsWith('last.')));
+  assert.ok(!result.attempts.some((a) => a.clusterId === 'cluster_1'));
+});
+
+test('length at 6144 splits the failed cluster without replaying it or its successful sibling', async (t) => {
+  const result = await gradePages(t, ['Two and three make five.\nFour and three make seven.', 'Five and six make eleven.'],
+    (ids) => ids.length === 2 ? Response.json({ choices: [{ finish_reason: 'length', message: { content: '{}' } }],
+      usage: { completion_tokens: 6144 } }) : undefined);
+  assert.deepEqual(result.attempts.map((a) => a.clusterId).sort(), ['cluster_1', 'cluster_1.1', 'cluster_1.2', 'cluster_2']);
+  assert.ok(result.attempts.every((a) => a.maxTokens === 6144));
+  assert.equal(result.claims.length, 3);
+  assert.equal(result.verificationIncomplete, false);
+});
+
+test('a failed cluster reports its ID and preserves the other grade without false rubric omissions', async (t) => {
+  const result = await gradePages(t, ['Two and three make five.', 'Five and six make eleven.'], (ids, model) =>
+    ids.includes('p2_b1') ? Response.json({ error: { code: 'rate_limit_exceeded' } }, {
+      status: model.startsWith('gemini') ? 429 : 413, headers: { 'Retry-After': '46' },
+    }) : undefined, [{
+      chunkId: 'addition', referenceId: 'math', grade: '10', subject: 'toan', textbookSeries: 'Math',
+      chapter: 'Arithmetic', lesson: 'Addition', pageNumber: 1, sectionTitle: 'Addition across ten',
+      content: 'Five and six make eleven.', keywords: [], learningObjectives: [], conceptTags: [],
+    }]);
+  assert.equal(result.attempts.length, 3);
+  assert.deepEqual(result.claims.map((c) => c.blockId), ['p1_b1']);
+  assert.equal(result.gradingAudit.rubricMode, 'fixed_textbook_rubric');
+  assert.equal(result.coverageItems.some((item) => item.status === 'MISSING'), false);
+  assert.equal(result.claims.some((claim) => claim.evaluationStatus === 'MISSING'), false);
+  assert.equal(result.verificationIncomplete, true);
+  assert.deepEqual(result.gradingAudit.incompleteClusters, ['cluster_2']);
+});
+
+test('length below budget retries the same model with double tokens outside grading before fallback', async (t) => {
   const previousEnv = process.env;
   process.env = { ...previousEnv, GEMINI_API_KEY: 'test_gemini', GROQ_API_KEY: 'gsk_test' };
   clearProviderCooldown();
@@ -208,7 +365,7 @@ test('length retries the same model with double tokens before provider fallback'
     if (body.model.startsWith('gemini')) {
       return Response.json({
         choices: [{ finish_reason: 'length', message: { content: '{}' } }],
-        usage: { prompt_tokens: 10, completion_tokens: body.max_tokens },
+        usage: { prompt_tokens: 10, completion_tokens: body.max_tokens - 1 },
       });
     }
     return Response.json({

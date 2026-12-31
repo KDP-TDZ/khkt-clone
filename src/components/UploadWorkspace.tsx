@@ -29,6 +29,7 @@ import {
   type SubjectId,
 } from '../core/types';
 import { computeStableTextDigest } from '../core/cache';
+import { documentHeadings, scopeSample } from '../core/documentSections';
 import { retrieveRelevantChunks } from '../core/retrieval';
 import {
   buildFileNameSuggestionCacheKey,
@@ -531,6 +532,13 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
   ) => {
     if (!user || draft.pages.length === 0) return;
 
+    // OCR edits and restored drafts may have a different outline from the last batch.
+    const fullText = draft.pages.map((p) => p.rawText).join('\n');
+    const headings = documentHeadings(fullText);
+    if (headings.length) {
+      draft = { ...draft, selectedChapters: headings, scopeNote: headings.join(', ') };
+    }
+
     const verifyWallStartMs = Date.now();
     setActiveStage('retrieving_references');
     setProgressDetail({ current: 1, total: 3 });
@@ -587,7 +595,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
 
       let relevantChunks: ReferenceChunk[] = [];
       if (matchedBook && allChunks.length > 0) {
-        const queryText = draft.pages.map((p) => p.rawText).join('\n').slice(0, 16000);
+        const queryText = fullText.length > 16000 ? scopeSample(fullText, headings) : fullText;
         const retrieved = retrieveRelevantChunks(queryText, allChunks, {
           referenceId: matchedBook.referenceId,
           selectedChapters: draft.selectedChapters.length > 0 ? draft.selectedChapters : undefined,
@@ -614,9 +622,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
         `Đang kiểm định từng câu, công thức & chú thích trên ${draft.pages.length} trang tài liệu...`
       );
 
-      const ocrTextHash =
-        draft.ocrTextHash ||
-        computeStableTextDigest(draft.pages.map((p) => p.rawText).join('\n'));
+      const ocrTextHash = computeStableTextDigest(fullText);
       const scopeSignature = computeStableTextDigest(
         `${matchedBook?.referenceId || 'none'}|${draft.selectedChapters.join(',')}|${draft.scopeNote || ''}`
       ).slice(0, 10);
@@ -812,6 +818,11 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
       let pages: ExtractedPage[] = [];
       let suggestion: Record<string, any> = {};
 
+      const appendPreviousText = (form: FormData, previous = pages) => {
+        if (!manualSubject && previous.length) {
+          form.append('previousText', previous.map((page) => page.rawText).join('\n'));
+        }
+      };
       if (!isImageUpload) {
         const hasPdf = preparedFiles.some(
           (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
@@ -873,6 +884,9 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
                 batch.forEach((f) => formData.append('files', f));
                 formData.append('pageOffset', String(pageOffsetCursor));
                 formData.append('skipScope', Boolean(manualSubject) || !isLastBatch ? 'true' : 'false');
+                if (isLastBatch) {
+                  appendPreviousText(formData, [...pages, ...fileDirectPages, ...fileOcrPages].sort((a, b) => a.pageNumber - b.pageNumber));
+                }
                 if (manualSubject) {
                   formData.append('presetGrade', manualGrade);
                   formData.append('presetSubject', manualSubject);
@@ -931,6 +945,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
           if (!clientPdfSucceeded) {
             const formData = new FormData();
             formData.append('files', pdfFile);
+            appendPreviousText(formData);
             formData.append('pageOffset', String(pageOffsetCursor));
             if (manualSubject) {
               formData.append('skipScope', 'true');
@@ -966,6 +981,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
           );
           const formData = new FormData();
           nonPdfFiles.forEach((f) => formData.append('files', f));
+          appendPreviousText(formData);
           formData.append('pageOffset', String(pageOffsetCursor));
           if (manualSubject) {
             formData.append('skipScope', 'true');
@@ -1013,7 +1029,6 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
       } else {
         const totalPages = preparedFiles.length;
         const batches = splitFilesIntoByteBudgetBatches(preparedFiles);
-        let accumulatedText = '';
         let pageCursor = 0;
 
         for (let bIdx = 0; bIdx < batches.length; bIdx += 1) {
@@ -1041,8 +1056,8 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
           if (manualSubject) {
             formData.append('presetGrade', manualGrade);
             formData.append('presetSubject', manualSubject);
-          } else if (isLastBatch && accumulatedText) {
-            formData.append('previousText', accumulatedText.slice(0, 1500));
+          } else if (isLastBatch) {
+            appendPreviousText(formData);
           }
 
           const res = await authorizedFetch('/api/ai/extract', {
@@ -1053,7 +1068,6 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
           const data = await parseApiResponse<any>(res, 'Không thể trích xuất nội dung tài liệu.');
           const batchPages: ExtractedPage[] = data.pages || [];
           pages = [...pages, ...batchPages];
-          accumulatedText = pages.map((p) => p.rawText).join('\n');
           if (isLastBatch) {
             suggestion = data.scopeSuggestion || {};
           }
@@ -1081,8 +1095,10 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
       const nextSubject: SubjectId = manualSubject
         ? manualSubject
         : suggestion.suggestedSubject || fallbackContentGuess.suggestedSubject || 'khac';
-      const nextChapters: string[] = Array.isArray(suggestion.suggestedChapters)
-        ? suggestion.suggestedChapters.slice(0, 5)
+      const nextChapters: string[] = fallbackContentGuess.suggestedChapters.length
+        ? fallbackContentGuess.suggestedChapters
+        : Array.isArray(suggestion.suggestedChapters)
+        ? suggestion.suggestedChapters
         : [];
       const nextScope = nextChapters.join(', ');
 

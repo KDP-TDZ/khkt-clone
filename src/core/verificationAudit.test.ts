@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { applyFormulaRubric } from './rubric.js';
 import { calculateAccuracyScore, computeClaimScoreSummary } from './scoring.js';
 import {
   computeInlineHighlightSegments,
@@ -62,6 +63,55 @@ function makePage(
     ocrAverageConfidence: avgConf,
   };
 }
+
+test('s=v.t missing only the unit of t gets one targeted correction', () => {
+  const claim = makeClaim({ sourceText: 's=v.t', evaluationStatus: 'CORRECT' });
+  const claims = applyFormulaRubric([claim], 's=v.t\ns là quãng đường (m); v là vận tốc (m/s); t là thời gian.');
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].evaluationStatus, 'PARTIALLY_CORRECT');
+  assert.equal(claims[0].shortFix, 'Cần bổ sung: t: (s)');
+});
+
+test('result and adjacent variable units cannot leak into t, but an explicit wrong t unit is incorrect', () => {
+  const claim = makeClaim({ sourceText: 's=v.t', evaluationStatus: 'CORRECT' });
+  const text = 's=v.t (m)\ns là quãng đường; t là thời gian v là tốc độ (m/s).';
+  assert.equal(applyFormulaRubric([claim], text)[0].shortFix, 'Cần bổ sung: t: (s)');
+  for (const declaration of ['t (m/s)', 't = 3 m/s', 't tính bằng m/s']) {
+    const [result] = applyFormulaRubric([claim], `${text}\n${declaration}`);
+    assert.equal(result.evaluationStatus, 'INCORRECT');
+    assert.equal(result.shortFix, 'Sai đơn vị: t: m/s → s');
+  }
+});
+
+test('a partial content correction retains its own span and fix when seconds are missing', () => {
+  const claim = makeClaim({ sourceText: 's=v.t khi vật chuyển động', evaluationStatus: 'PARTIALLY_CORRECT',
+    errorSpan: 'khi vật chuyển động', shortFix: 'Nêu điều kiện chuyển động đều.', explanation: 'Thiếu điều kiện.' });
+  const [result] = applyFormulaRubric([claim], 's là quãng đường (m); v là vận tốc (m/s); t là thời gian.\ns=v.t khi vật chuyển động');
+  assert.equal(result.evaluationStatus, 'PARTIALLY_CORRECT');
+  assert.equal(result.errorSpan, claim.errorSpan);
+  assert.equal(result.shortFix, 'Nêu điều kiện chuyển động đều. Cần bổ sung: t: (s)');
+});
+
+test('an overlooked addition remains an operation error even with complete units', () => {
+  const claim = makeClaim({ sourceText: 's=v+t', evaluationStatus: 'CORRECT' });
+  const [result] = applyFormulaRubric([claim], 'Quãng đường s (m), vận tốc v (m/s), thời gian t (s).\ns=v+t');
+  assert.equal(result.evaluationStatus, 'INCORRECT');
+  assert.equal(result.shortFix, 'Sai phép toán: s=v+t → s=v.t');
+});
+
+test('molar concentration without mol/L needs the concentration unit', () => {
+  const claim = makeClaim({ subject: 'hoa_hoc', sourceText: 'C_M = n/V', evaluationStatus: 'CORRECT' });
+  const [result] = applyFormulaRubric([claim], 'C_M = n/V\nn là số mol (mol); V là thể tích (L).');
+  assert.equal(result.evaluationStatus, 'PARTIALLY_CORRECT');
+  assert.equal(result.shortFix, 'Cần bổ sung: nồng độ mol (mol/L)');
+});
+
+test('names and units stated before the formula need no correction', () => {
+  const motion = makeClaim({ sourceText: 's=v.t', evaluationStatus: 'CORRECT' });
+  const concentration = makeClaim({ subject: 'hoa_hoc', sourceText: 'C_M = n/V', evaluationStatus: 'CORRECT' });
+  assert.deepEqual(applyFormulaRubric([motion], 's là quãng đường (m); v là vận tốc (m/s); t là thời gian (s).\ns=v.t'), [motion]);
+  assert.deepEqual(applyFormulaRubric([concentration], 'C_M là nồng độ mol (mol/L); n là số mol (mol); V là thể tích (L).\nC_M = n/V'), [concentration]);
+});
 
 // ============================================================================
 // CASE A: Formula error (s = v + t) -> INCORRECT, red, exact errorSpan, verbatim

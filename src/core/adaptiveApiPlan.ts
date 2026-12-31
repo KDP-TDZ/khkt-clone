@@ -1046,7 +1046,7 @@ export function groupBlocksIntoAtomicUnits(blocks: GradingClusterBlock[]): Atomi
   return units;
 }
 
-function splitBlocksByAtomicUnits(blocks: GradingClusterBlock[]): [GradingClusterBlock[], GradingClusterBlock[]] | null {
+export function splitBlocksByAtomicUnits(blocks: GradingClusterBlock[]): [GradingClusterBlock[], GradingClusterBlock[]] | null {
   const units = groupBlocksIntoAtomicUnits(blocks);
   if (units.length < 2) return null;
 

@@ -727,7 +727,10 @@ export function synthesizeMissingClaimsFromCoverage(params: {
     const concept = (cov.concept || '').trim();
     if (!concept) continue;
 
-    if (outClaims.some((existing) => isCoverageItemRepresentedByClaim(cov, existing))) {
+    const anchor = orderedBlocks.find((b) => b.blockId === cov.anchorBlockId);
+    if (outClaims.some((existing) => anchor
+      ? existing.evaluationStatus === 'MISSING' && existing.blockId === anchor.blockId && existing.concept === concept
+      : isCoverageItemRepresentedByClaim(cov, existing))) {
       continue;
     }
 
@@ -737,10 +740,11 @@ export function synthesizeMissingClaimsFromCoverage(params: {
       new Set(extractAcademicContextTokens(cov.suggestedAddition || ''))
     );
 
-    let bestBlock: { blockId: string; pageNumber: number } | undefined;
+    let bestBlock: { blockId: string; pageNumber: number } | undefined = anchor;
     let bestScore = 0;
 
     for (const b of orderedBlocks) {
+      if (anchor) break;
       let score = 0;
       for (const tok of conceptTokens) {
         if (b.tokens.has(tok)) score += 3;

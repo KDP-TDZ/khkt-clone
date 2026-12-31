@@ -1,6 +1,7 @@
 import { buildDeterministicCacheKey } from './cache.js';
 import type {
   CoverageStatus,
+  ExtractedClaim,
   FixedRubric,
   GradeLevel,
   KnowledgeCoverageItem,
@@ -8,6 +9,101 @@ import type {
   RubricCriterion,
   SubjectId,
 } from './types.js';
+
+const factualChecks = 'Kiểm tra mốc thời gian, địa danh, tên riêng và số liệu kèm đơn vị.';
+const subjectChecks: Partial<Record<SubjectId, string>> = {
+  vat_ly: 'Mỗi đại lượng trong công thức phải có tên gọi và đơn vị SI. Với s=v.t, có s(m), v(m/s) vẫn phải kiểm tra t (thời gian, s). Với x=x0+v.t kiểm tra cả x (m), x0 (m), v (m/s), t (s).',
+  hoa_hoc: 'Kiểm tra ký hiệu nguyên tố/chất, trạng thái, mol, g/mol, nồng độ mol (mol/L), điều kiện phản ứng và cân bằng phương trình.',
+  toan: 'Kiểm tra ký hiệu biến, miền xác định, điều kiện và đơn vị đo trong bài toán thực tế.',
+  sinh_hoc: 'Kiểm tra tên cấu trúc/quá trình, đơn vị đo và điều kiện thí nghiệm.',
+  ngu_van: factualChecks,
+  lich_su: factualChecks,
+  dia_ly: factualChecks,
+};
+
+export function notationRubric(subject: SubjectId): string {
+  return [
+    'Rubric ký hiệu và đơn vị:', subjectChecks[subject] || 'Kiểm tra tên, ký hiệu và đơn vị theo môn.',
+    'Đối chiếu từng biến trên toàn bài, kể cả đoạn trước và trang khác. Không báo thiếu phần đã ghi cho cùng đại lượng.',
+    'Sai đơn vị: INCORRECT. Thiếu tên, đơn vị hoặc điều kiện: gộp đúng một PARTIALLY_CORRECT cho mỗi công thức/đoạn, liệt kê đủ biến và phần thiếu; không tách từng biến, không tạo MISSING. Tiêu chí liên quan: PARTIALLY_COVERED.',
+  ].join(' ');
+}
+
+// shortcut: only infer units for unambiguous formulas, extend with tested subject-specific rules.
+const motionQuantities = {
+  s: ['quãng đường', 'm'], x: ['tọa độ', 'm'], x0: ['tọa độ ban đầu', 'm'],
+  v: ['vận tốc', 'm/s'], t: ['thời gian', 's'],
+} as const;
+
+const motionFormula = /(?<![\p{L}\p{N}_])(?:s\s*=\s*v\s*[+·.×*]?\s*t|x\s*=\s*x(?:_?0|₀)\s*\+\s*v\s*[.·×*]?\s*t|v\s*=\s*s\s*\/\s*t)(?![\p{L}\p{N}_])/gu;
+const concentrationFormula = /\bC(?:_?M)?\s*=\s*n\s*\/\s*V\b/g;
+const unitToken = String.raw`(?:m/s2|m/s|km/h|kg|km|cm|m|s|ms|min|h|mol/L|mol/dm3|mol[.· ]+L[−-]1|g/mol|g/L|mol|L|g)(?![\p{L}\p{N}/])`;
+
+function readQuantity(text: string, symbol: string, name: string) {
+  // JS \b splits Vietnamese words like "tốc". Never cross a standalone symbol to reach its unit.
+  const key = String.raw`(?<![\p{L}\p{N}_/(\[])${symbol}(?![\p{L}\p{N}_])`;
+  const words = String.raw`(?: (?!và )\p{L}{2,}){0,5}`;
+  const label = ` *[:–-]?${words} *${name}`;
+  const bracketed = String.raw` *[(\[] *${unitToken} *[)\]]`;
+  const hasName = new RegExp(`${key}(?:${bracketed})?${label}|${name}${words} *:? *${key}`, 'iu').test(text);
+  const owner = `(?:${key}(?:${label}${words})?|${name})`;
+  const unitLabel = String.raw`(?:đơn vị|tính bằng|tính theo) *(?:là|:)?`;
+  const marker = String.raw`(?:[(\[] *(?:${unitLabel})?|(?:,? *${unitLabel}|= *\d+(?:[.,]\d+)?) *[(\[]?)`;
+  const declared = new RegExp(`${owner} *${marker} *(${unitToken})`, 'iu').exec(text)?.[1];
+  return { hasName, declared };
+}
+
+export function applyFormulaRubric(claims: ExtractedClaim[], fullText: string): ExtractedClaim[] {
+  const text = fullText.normalize('NFKC').replace(/x_0/g, 'x0').replace(/tốc độ/gi, 'vận tốc')
+    .replace(/toạ độ/gi, 'tọa độ').replace(/ *\/ */g, '/').replace(/[$]/g, '').replace(/[ \t]+/g, ' ')
+    // A trailing unit in s=v.t (m) describes the result, not t.
+    .replace(motionFormula, (formula) => formula[0]).replace(concentrationFormula, 'C_M');
+  return claims.map((claim): ExtractedClaim => {
+    const { subject, sourceText, evaluationStatus } = claim;
+    if (!sourceText || !['CORRECT', 'PARTIALLY_CORRECT', 'INCORRECT'].includes(evaluationStatus)) return claim;
+    const formula = subject === 'vat_ly'
+      ? sourceText.match(motionFormula)?.[0]
+      : subject === 'hoa_hoc'
+        ? sourceText.match(concentrationFormula)?.[0] ?? sourceText.match(/\bC_?M\s*=\s*\d+(?:[.,]\d+)?/)?.[0]
+        : undefined;
+    if (!formula) return claim;
+
+    const missing: string[] = [];
+    const wrong: string[] = [];
+    const addition = evaluationStatus !== 'INCORRECT' && formula.startsWith('s') && formula.includes('+');
+    if (subject === 'hoa_hoc') {
+      const { declared } = readQuantity(text, 'C(?:_?M)?', 'nồng độ mol');
+      if (!declared) missing.push('nồng độ mol (mol/L)');
+      else if (!/^mol(?:\/(?:L|dm3)|[.· ]+L[−-]1)$/i.test(declared) && declared !== 'M') wrong.push(`C_M: ${declared} → mol/L`);
+    } else {
+      const symbols = formula.startsWith('x') ? ['x', 'x0', 'v', 't'] as const : ['s', 'v', 't'] as const;
+      for (const symbol of symbols) {
+        const [name, unit] = motionQuantities[symbol];
+        const { hasName, declared } = readQuantity(text, symbol, name);
+        if (declared && declared !== unit) wrong.push(`${symbol}: ${declared} → ${unit}`);
+        if (!hasName || !declared) missing.push(`${symbol}: ${[!hasName && name, !declared && `(${unit})`].filter(Boolean).join(' ')}`);
+      }
+    }
+    if (!addition && !wrong.length && !missing.length) return claim;
+    const fix = [
+      addition && 'Sai phép toán: s=v+t → s=v.t',
+      wrong.length && `Sai đơn vị: ${wrong.join(', ')}`,
+      missing.length && `Cần bổ sung: ${missing.join(', ')}`,
+    ].filter(Boolean).join('. ');
+    const merge = (previous?: string) => {
+      if (!previous) return fix;
+      return previous.includes(fix) ? previous : `${previous} ${fix}`;
+    };
+    const explanation = evaluationStatus === 'CORRECT' && !claim.shortFix ? fix : merge(claim.explanation);
+    if (evaluationStatus === 'INCORRECT') return { ...claim, explanation };
+    return {
+      ...claim, evaluationStatus: addition || wrong.length ? 'INCORRECT' : 'PARTIALLY_CORRECT',
+      errorSpan: claim.errorSpan || formula, explanation,
+      shortFix: merge(claim.shortFix), suggestedFix: merge(claim.suggestedFix),
+      correctKnowledge: merge(claim.correctKnowledge),
+    };
+  });
+}
 
 function normalizeConceptKey(text: string): string {
   return (text || '')

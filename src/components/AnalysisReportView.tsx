@@ -536,6 +536,13 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
     }
   };
 
+  const incompleteClusters = analysis.accuracyBreakdown?.gradingAudit?.incompleteClusters;
+  const incompleteTitle = incompleteClusters?.length
+    ? `Chưa chấm xong: ${incompleteClusters.join(', ')}`
+    : 'Chưa hoàn tất kiểm định chéo độc lập';
+  const incompleteDetail = incompleteClusters?.length
+    ? 'Báo cáo chỉ có kết quả của các cụm đã chấm. Điểm số là tạm tính.'
+    : 'Bước phản biện độc lập bị gián đoạn hoặc quá thời gian chờ nên có thể còn sót lỗi kiến thức hoặc điều kiện áp dụng.';
   const isVerificationIncomplete = Boolean(
     analysis.verificationIncomplete ||
       analysis.accuracyBreakdown?.gradingAudit?.verificationIncomplete
@@ -563,11 +570,11 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
           activeWorkflowStep === 4
             ? actionableQueue.length === 0
               ? isVerificationIncomplete
-                ? 'Chưa hoàn tất kiểm định chéo độc lập — khuyên bấm Kiểm định lại'
+                ? incompleteTitle
                 : 'Bài làm đạt chuẩn — Không có lỗi kiến thức cần chỉnh sửa'
               : `Đã rà soát & sửa ${resolvedItemsCount}/${actionableQueue.length} mục cần khắc phục`
             : isVerificationIncomplete
-              ? `Chưa hoàn tất kiểm định chéo · ${analysis.claims.length} mệnh đề đã đối chiếu sơ bộ`
+              ? `${incompleteTitle} · ${analysis.claims.length} mệnh đề đã đối chiếu sơ bộ`
               : `Đã hoàn tất kiểm định · ${analysis.claims.length} mệnh đề đã đối chiếu · Đã sửa ${resolvedItemsCount}/${actionableQueue.length} mục`
         }
         onSelectStep={(stepId) => {
@@ -588,10 +595,10 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
             <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-0.5">
               <p className="text-sm font-bold">
-                Chưa hoàn tất kiểm định chéo độc lập — khuyên bấm Kiểm định lại
+                {incompleteTitle}
               </p>
               <p className="text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
-                Bước phản biện độc lập bị gián đoạn hoặc quá thời gian chờ nên có thể còn sót lỗi kiến thức hoặc điều kiện áp dụng.
+                {incompleteDetail}
               </p>
             </div>
           </div>
@@ -1050,10 +1057,10 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
                 <AlertTriangle className="w-10 h-10 text-amber-600 dark:text-amber-400 mx-auto" />
                 <div className="space-y-1">
                   <h3 className="font-display text-base font-bold text-amber-950 dark:text-amber-100">
-                    Chưa hoàn tất kiểm định chéo độc lập — khuyên bấm Kiểm định lại
+                    {incompleteTitle}
                   </h3>
                   <p className="text-xs text-amber-900 dark:text-amber-200 max-w-xl mx-auto leading-relaxed">
-                    Hiện chưa ghi nhận lỗi sai ở vòng chấm sơ bộ, nhưng vòng kiểm định chéo độc lập chưa hoàn tất.
+                    {incompleteDetail}
                     Vui lòng kiểm định lại để đảm bảo không bỏ sót lỗi công thức hoặc kiến thức hiển nhiên.
                   </p>
                 </div>
@@ -1853,7 +1860,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
           {isVerificationIncomplete && (
             <span className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-400">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              Chưa hoàn tất kiểm định chéo độc lập
+              {incompleteTitle}
             </span>
           )}
         </footer>

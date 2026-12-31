@@ -155,10 +155,10 @@ test('LLM attempts count HTTP retries and provider switches without logging requ
     return row;
   });
   assert.deepEqual(rows, [
-    { provider: 'gemini', model: 'gemini-4-hydrogen', attempt: 1, status: 429, finishReason: null },
-    { provider: 'gemini', model: 'gemini-4-hydrogen', attempt: 2, status: 429, finishReason: null },
-    { provider: 'groq', model: 'openai/gpt-oss-120b', attempt: 3, status: 200, finishReason: 'stop' },
-    { provider: 'groq', model: 'openai/gpt-oss-120b', attempt: 1, status: 'timeout', finishReason: null },
+    { provider: 'gemini', model: 'gemini-4-hydrogen', attempt: 1, status: 429, finishReason: null, clusterId: null, maxTokens: 8192 },
+    { provider: 'gemini', model: 'gemini-4-hydrogen', attempt: 2, status: 429, finishReason: null, clusterId: null, maxTokens: 8192 },
+    { provider: 'groq', model: 'openai/gpt-oss-120b', attempt: 3, status: 200, finishReason: 'stop', clusterId: null, maxTokens: 2048 },
+    { provider: 'groq', model: 'openai/gpt-oss-120b', attempt: 1, status: 'timeout', finishReason: null, clusterId: null, maxTokens: 2048 },
   ]);
 });
 
@@ -224,10 +224,34 @@ test('Groq retries one 429 after backoff before returning success', async (t) =>
   assert.equal(logs.mock.calls[0].arguments[1].errorCode, 'rate_limit_exceeded');
 });
 
+test('Retry-After above 3s skips both providers even with ample budget', async (t) => {
+  const requests = t.mock.method(globalThis, 'fetch', async () => Response.json(
+    { error: { code: 'rate_limit_exceeded' } },
+    { status: 429, headers: { 'Retry-After': '3.1' } }
+  ));
+  const params = { apiKeyOverride: 'test', prompt: 'test' };
+  await assert.rejects(callGroqChatCompletion({ ...params, modelId: 'groq:openai/gpt-oss-120b' }), /429/);
+  const result = await executeGeminiChatCompletion({ ...params, modelId: 'gemini:gemini-3.1-flash-lite', retry429BackoffMs: 1 });
+  assert.equal(result.ok, false);
+  assert.equal(requests.mock.callCount(), 2);
+});
+
+test('413 rate limit and 429 share a single retry', async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(
+    { error: { code: 'rate_limit_exceeded' } }, { status: ++calls === 1 ? 413 : 429 }
+  ));
+  const result = await executeGeminiChatCompletion({ modelId: 'gemini:gemini-3.1-flash-lite', strictModelLock: true,
+    apiKeyOverride: 'test', prompt: 'test', retry429BackoffMs: 1 });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.status, 429);
+  assert.equal(calls, 2);
+});
+
 test('Groq skips retries when Retry-After or a length retry would exceed the deadline', async (t) => {
   const responses = [
     new Response(null, { status: 429, headers: { 'Retry-After': '60' } }),
-    Response.json({ choices: [{ finish_reason: 'length', message: { content: '{}' } }] }),
+    Response.json({ choices: [{ finish_reason: 'length', message: { content: '{}' } }], usage: { completion_tokens: 100 } }),
   ];
   const requests = t.mock.method(globalThis, 'fetch', async () => responses.shift()!);
   const run = (ms: number) => llmDeadline.run({ deadline: Date.now() + ms, signal: new AbortController().signal }, () =>
@@ -268,6 +292,19 @@ test('Gemini skips the 429 retry and internal model switch with only 178 ms left
   assert.equal(requests.mock.callCount(), 1);
 });
 
+test('length without usage or at the token limit is not retried', async (t) => {
+  const requests = t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const { model, max_tokens } = JSON.parse(String(init?.body));
+    return Response.json({ choices: [{ finish_reason: 'length', message: { content: '{}' } }],
+      usage: model.startsWith('gemini') ? { completion_tokens: max_tokens } : undefined });
+  });
+  const params = { apiKeyOverride: 'test', prompt: 'test', strictModelLock: true };
+  await assert.rejects(callGroqChatCompletion({ ...params, modelId: 'groq:openai/gpt-oss-120b' }), /truncated/i);
+  const result = await executeGeminiChatCompletion({ ...params, modelId: 'gemini:gemini-3.1-flash-lite' });
+  assert.equal(result.ok, false);
+  assert.equal(requests.mock.callCount(), 2);
+});
+
 test('Groq and Gemini reject length-limited JSON even when it looks complete', async () => {
   const originalFetch = globalThis.fetch;
   const params = { prompt: 'test', apiKeyOverride: 'test', jsonMode: true, strictModelLock: true };
@@ -277,7 +314,8 @@ test('Groq and Gemini reject length-limited JSON even when it looks complete', a
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     if (String(body.model).includes('gemini')) geminiBodies.push(body);
     else groqBodies.push(body);
-    return new Response(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '{}' } }] }));
+    return Response.json({ choices: [{ finish_reason: 'length', message: { content: '{}' } }],
+      usage: { completion_tokens: Number(body.max_tokens) - 1 } });
   };
   try {
     await assert.rejects(callGroqChatCompletion({ ...params, modelId: 'groq:openai/gpt-oss-120b' }), /truncated/i);
@@ -321,7 +359,7 @@ test('Admin Gemini connectivity probe requests at least 1024 output tokens', asy
   const previousKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = 'test_gemini_key_123456';
   let body: Record<string, unknown> = {};
-  t.mock.method(globalThis, 'fetch', async (_, init) => {
+  t.mock.method(globalThis, 'fetch', async (_: RequestInfo | URL, init?: RequestInit) => {
     body = JSON.parse(String(init?.body));
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'OK' } }] });
   });

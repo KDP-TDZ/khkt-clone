@@ -15,7 +15,8 @@ import {
   isWeakGradingOrVerifyModel,
   mergeClusterGradings,
   selectCrossProviderVerifierModel,
-  selectSecondGraderModel,
+  splitBlocksByAtomicUnits,
+  splitStudentBlocksIntoTwoHalves,
   type AdaptiveSlotNumber,
   type AdaptiveStageCode,
   type GradingClusterBlock,
@@ -38,8 +39,10 @@ import {
   sanitizeReferenceChunkForFirestore,
 } from '../core/retrieval.js';
 import {
+  applyFormulaRubric,
   buildFixedRubricFromChunks,
   formatFixedRubricForPrompt,
+  notationRubric,
   reconcileCoverageAgainstFixedRubric,
 } from '../core/rubric.js';
 import {
@@ -56,6 +59,7 @@ import {
   type VerifierAdjustment,
 } from '../core/verificationPostProcess.js';
 import { inferScopeFromContentHeuristic } from '../core/uploadBatching.js';
+import { documentSections, scopeSample, sectionCoverage } from '../core/documentSections.js';
 import type {
   AiProviderId,
   AiTaskType,
@@ -110,6 +114,7 @@ import {
   GEMINI_PRIMARY_MODEL,
   GEMINI_VISION_MODEL,
   isGeminiConfigured,
+  isGeminiLiteModel,
   isGeminiModelId,
 } from './geminiProvider.js';
 import {
@@ -119,6 +124,7 @@ import {
   isGroqModelId,
 } from './groqProvider.js';
 import { resolveScopedApiKeyForStage } from './singleKeyService.js';
+import { ClusterLengthError, type GradingAttempt } from './llmAttempt.js';
 
 export function fencePromptData(text: string): string {
   const data = text.replace(/<(?=\s*\/?\s*untrusted_data\b)/gi, '&lt;');
@@ -232,7 +238,7 @@ function normalizeJsonEscapeAndControlChars(jsonCandidate: string): string {
 }
 
 export const DETERMINISTIC_GRADING_SEED = 20261123;
-export const GRADING_PROMPT_VERSION = 'v4.9.2_official_stack';
+export const GRADING_PROMPT_VERSION = 'v4.9.5_formula_units';
 export const MAX_STUDENT_GRADING_CHARS = 48_000;
 export const MAX_TEXTBOOK_GRADING_CHARS = 24_000;
 
@@ -806,6 +812,7 @@ async function generatePlainTextWithProvider(params: {
 }
 
 async function runTaskWithRouter<T>(params: {
+  grading?: GradingAttempt;
   taskType: AiTaskType;
   config?: SystemAiConfig;
   idToken?: string;
@@ -825,6 +832,7 @@ async function runTaskWithRouter<T>(params: {
 }): Promise<RoutedAiTaskResult<T>> {
   const cfg = params.config || getAuthoritativeAiConfigSnapshot();
   return executeRoutedAiTask({
+    grading: params.grading,
     taskType: params.taskType,
     config: cfg,
     consumeOneTimeOverride: (task) => consumeOneTimeModelOverride(task, params.idToken),
@@ -861,32 +869,13 @@ function buildExtractedBlocksFromRawText(
   return groupRawTextIntoSemanticBlocks(rawText, pageNumber, confidence);
 }
 
-const MAX_INLINE_SCOPE_PREFIX_ENTRIES = 50;
 const recentInlineScopeByTextHash = new Map<string, InlineScopeSuggestion>();
-const recentInlineScopeByPrefix = new Map<string, InlineScopeSuggestion>();
-
-function normalizeInlineScopePrefixKey(text: string): string {
-  return (text || '').trim().replace(/\s+/g, ' ').slice(0, 160);
-}
 
 export function getInlineScopeSuggestionForText(text: string): InlineScopeSuggestion | null {
   const trimmed = (text || '').trim();
   if (!trimmed) return null;
-  const hash = crypto.createHash('sha256').update(trimmed.slice(0, 1200)).digest('hex');
-  const direct = recentInlineScopeByTextHash.get(hash);
-  if (direct) return direct;
-  const normalizedPrefix = normalizeInlineScopePrefixKey(trimmed);
-  if (normalizedPrefix) {
-    const byPrefix = recentInlineScopeByPrefix.get(normalizedPrefix);
-    if (byPrefix) return byPrefix;
-  }
-  const normalizedFull = trimmed.replace(/\s+/g, ' ');
-  for (const [prefixKey, suggestion] of recentInlineScopeByPrefix.entries()) {
-    if (prefixKey.length >= 24 && normalizedFull.includes(prefixKey)) {
-      return suggestion;
-    }
-  }
-  return null;
+  const hash = crypto.createHash('sha256').update(trimmed).digest('hex');
+  return recentInlineScopeByTextHash.get(hash) ?? null;
 }
 
 export class DocumentExtractionService {
@@ -1111,13 +1100,13 @@ export class DocumentExtractionService {
           item.parsed.suggestedSubject && item.parsed.suggestedSubject in SUBJECT_LABELS
             ? (item.parsed.suggestedSubject as SubjectId)
             : heuristic?.suggestedSubject || 'khac';
-        const textHash = crypto.createHash('sha256').update(item.rawText.slice(0, 1200)).digest('hex');
+        const textHash = crypto.createHash('sha256').update(item.rawText.trim()).digest('hex');
         const suggestionObj: InlineScopeSuggestion = {
           suggestedGrade: grade,
           suggestedSubject: subject,
           suggestedChapters:
             Array.isArray(item.parsed.suggestedChapters) && item.parsed.suggestedChapters.length > 0
-              ? item.parsed.suggestedChapters.slice(0, 4)
+              ? item.parsed.suggestedChapters
               : heuristic?.suggestedChapters || [],
           suggestedTitle: resolveDisplayTitleFromOcr(
             item.file.originalName,
@@ -1125,15 +1114,6 @@ export class DocumentExtractionService {
           ),
         };
         recentInlineScopeByTextHash.set(textHash, suggestionObj);
-        const prefixKey = normalizeInlineScopePrefixKey(item.rawText);
-        if (prefixKey) {
-          recentInlineScopeByPrefix.delete(prefixKey);
-          recentInlineScopeByPrefix.set(prefixKey, suggestionObj);
-          if (recentInlineScopeByPrefix.size > MAX_INLINE_SCOPE_PREFIX_ENTRIES) {
-            const oldestPrefixKey = recentInlineScopeByPrefix.keys().next().value;
-            if (oldestPrefixKey) recentInlineScopeByPrefix.delete(oldestPrefixKey);
-          }
-        }
         if (recentInlineScopeByTextHash.size > 100) {
           const oldestKey = recentInlineScopeByTextHash.keys().next().value;
           if (oldestKey) recentInlineScopeByTextHash.delete(oldestKey);
@@ -1241,19 +1221,20 @@ export class SubjectDetectionService {
     suggestedChapters: string[];
     suggestedTitle: string;
   }> {
+    const heuristicFallback = inferScopeFromContentHeuristic(sampleText);
+    const headings = heuristicFallback.suggestedChapters;
     const inlineCached = getInlineScopeSuggestionForText(sampleText);
     if (inlineCached) {
-      return inlineCached;
+      return headings.length ? { ...inlineCached, suggestedChapters: headings } : inlineCached;
     }
 
+    const sample = scopeSample(sampleText, headings);
     const scopePrompt = [
-      'Phân tích đoạn ghi chép học tập sau để xác định ĐÚNG lớp (10, 11 hoặc 12), môn học THPT, tiêu đề ngắn và tối đa 3 chương/chủ đề phù hợp.',
+      'Xác định ĐÚNG lớp (10, 11 hoặc 12), môn học THPT, tiêu đề ngắn và các chương/chủ đề của toàn bài, kể cả mục bỏ trống.',
       'LƯU Ý QUAN TRỌNG: Xác định chủ đề dựa trên KHÁI NIỆM/ĐỐI TƯỢNG CHÍNH mà tài liệu đang trình bày hoặc định nghĩa (ví dụ: nếu đoạn văn viết "Chuyển động thẳng đều là..." nhưng học sinh viết nhầm chi tiết bên trong thành "tốc độ thay đổi", chủ đề VẪN LÀ "Chuyển động thẳng đều", TUYỆT ĐỐI KHÔNG bị lỗi sai của học sinh đánh lừa sang chương khác như "Chuyển động biến đổi").',
       '',
-      fencePromptData(sampleText.slice(0, 1800)),
+      fencePromptData(sample),
     ].join('\n');
-
-    const heuristicFallback = inferScopeFromContentHeuristic(sampleText);
 
     try {
       const { data: parsed } = await callWithTimeout(
@@ -1270,7 +1251,7 @@ export class SubjectDetectionService {
             allowGroqRescue: false,
             overallTimeoutMs: 4_000,
             maxFallbackRetries: 0,
-            cacheInput: { sample: sampleText.slice(0, 1500), rev: 'v4_3provider_topic_strict' },
+            cacheInput: { textHash: crypto.createHash('sha256').update(sampleText).digest('hex'), rev: 'v5_document_sections' },
             runWithModel: async (modelId) =>
               generateJsonWithProvider({
                 modelId,
@@ -1301,10 +1282,9 @@ export class SubjectDetectionService {
       return {
         suggestedGrade: grade,
         suggestedSubject: subject,
-        suggestedChapters:
-          Array.isArray(parsed.suggestedChapters) && parsed.suggestedChapters.length > 0
-            ? parsed.suggestedChapters.slice(0, 5)
-            : heuristicFallback.suggestedChapters,
+        suggestedChapters: headings.length || !Array.isArray(parsed.suggestedChapters)
+          ? headings
+          : parsed.suggestedChapters,
         suggestedTitle: parsed.suggestedTitle?.trim() || heuristicFallback.suggestedTitle,
       };
     } catch {
@@ -1449,6 +1429,7 @@ export class KnowledgeAnalysisService {
       Math.max(0, ANALYSIS_HARD_BUDGET_MS - (Date.now() - analysisStartMs) - reserveMs);
 
     const pages = normalizePagesForCanonicalGrading(rawPages);
+    const sections = documentSections(pages);
     const textbookReferenceId = (rawTextbookReferenceId || '').trim();
     const textbookTitle = (rawTextbookTitle || '').trim().normalize('NFC');
     const selectedChapters = Array.from(
@@ -1524,7 +1505,7 @@ export class KnowledgeAnalysisService {
     const rubricMode: RubricMode =
       fixedRubric.criteria.length > 0
         ? 'fixed_textbook_rubric'
-        : selectedChapters.length > 0 || scope.trim().length > 0
+        : sections.length > 0 || selectedChapters.length > 0 || scope.trim().length > 0
         ? 'scope_guided'
         : 'unscoped';
 
@@ -1551,6 +1532,7 @@ export class KnowledgeAnalysisService {
     const studentSlice = formattedStudentBlocks.slice(0, MAX_STUDENT_GRADING_CHARS);
     const textbookSlice = textbookContext.slice(0, MAX_TEXTBOOK_GRADING_CHARS);
 
+    const notationChecks = notationRubric(subject);
     const rubricSection =
       rubricMode === 'fixed_textbook_rubric'
         ? [
@@ -1580,7 +1562,21 @@ export class KnowledgeAnalysisService {
       const readOnlyContext = (promptOpts?.readOnlyContext || '').trim();
       const assignedBlockIds = promptOpts?.assignedBlockIds || [];
       const effectiveTextbook = promptOpts?.clusterTextbookSlice ?? textbookSlice;
-      const isScopedCluster = assignedBlockIds.length > 0;
+      if (assignedBlockIds.length) {
+        const criteria = fixedRubric.criteria.map((c) => `${c.criterionId}: ${c.concept}`).join('\n');
+        return [
+          `Kiểm định nghiêm khắc ${subjectName} lớp ${grade}, ${partNote}. Chấm mọi mệnh đề chỉ trong phần giao. Bỏ nhãn và tiêu đề trống (máy chủ tự xử lý).`,
+          'Tự tính lại từng ví dụ, kiểm tra dấu, hệ số, đơn vị, định nghĩa, cú pháp và điều kiện biên. Sai bản chất: INCORRECT. Thiếu điều kiện không nêu ở nơi khác: PARTIALLY_CORRECT. Cả hai cần errorSpan nguyên văn và shortFix ≤12 từ.',
+          notationChecks,
+          'Thiếu hoàn toàn ý bắt buộc: MISSING, không bịa errorSpan. Không đọc rõ hoặc ocrConf <0.65: OCR_UNCERTAIN. Lạc đề: OUT_OF_SCOPE. Chỉ CORRECT khi đúng và đủ.',
+          'JSON nén. Mỗi claim: blockId, sourceText nguyên văn ≤100 ký tự, concept, importanceWeight (1 phụ, 2 thường, 3 cốt lõi). Chỉ thêm matchedChunkId nếu đúng SGK. Với CORRECT bỏ trường giải thích và sửa lỗi. Với lỗi: explanation ≤15 từ, correctKnowledge ≤18 từ. Không lặp trang, chương, trường rỗng.',
+          criteria || !sections.length ? 'coverageItems: đánh giá từng tiêu chí (hoặc ý chính) COVERED, PARTIALLY_COVERED hoặc MISSING.' : '',
+          criteria ? fencePromptData(criteria) : '',
+          readOnlyContext ? `Ngữ cảnh chỉ đọc, không chấm:\n${fencePromptData(readOnlyContext)}` : '',
+          `Phần giao [${assignedBlockIds.join(', ')}]:\n${fencePromptData(studentBodyText)}`,
+          hasIndexedTextbookChunks ? `SGK:\n${fencePromptData(effectiveTextbook)}` : 'Theo chuẩn GDPT 2018, không bịa dẫn chứng.',
+        ].filter(Boolean).join('\n');
+      }
 
       return [
         'VAI TRÒ: Chuyên gia phản biện & kiểm định kiến thức THPT Việt Nam (StudyCheck AI).',
@@ -1609,6 +1605,7 @@ export class KnowledgeAnalysisService {
           ? '- Chỉ gắn matchedChunkId/matchedPage khi có thật trong đoạn trích SGK bên dưới; kiến thức GDPT 2018 ngoài đoạn trích vẫn chấm dứt khoát nhưng không bịa số trang.'
           : '- Chưa có đoạn trích SGK: dùng chuẩn GDPT 2018 & khoa học phổ thông để chấm dứt khoát, không bịa matchedChunkId/matchedPage.',
         coverageInstruction,
+        notationChecks,
         '',
         'TỐI ƯU TOKEN ĐẦU RA (BẮT BUỘC):',
         '- Trả JSON nén hợp lệ, bỏ qua trường rỗng/null.',
@@ -1617,17 +1614,8 @@ export class KnowledgeAnalysisService {
         '- strengths ≤3 ý, weaknesses ≤6 ý, suggestions ≤4 ý (mỗi ý 1 câu súc tích).',
         '',
         fencePromptData(`THÔNG TIN BÀI: Môn: ${subjectName} | Lớp: ${grade} | Sách: ${textbookTitle || 'Chuẩn GDPT 2018'} | Phạm vi: ${scope || selectedChapters.join(', ') || 'Theo chủ đề bài làm'}.`),
-        partNote ? `PHẠM VI GIAO CHẤM: ${partNote}` : '',
-        isScopedCluster
-          ? `KHÓA PHẠM VI: CHỈ tạo claims cho đúng các blockId [${assignedBlockIds.join(', ')}]. Phần "NGỮ CẢNH TOÀN BÀI (CHỈ ĐỌC)" chỉ để tra cứu điều kiện xuyên trang — CẤM tạo claim ngoài danh sách này, và KHÔNG bỏ sót mệnh đề/công thức nào trong phần được giao.`
-          : '',
         rubricSection,
-        readOnlyContext
-          ? `=== NGỮ CẢNH TOÀN BÀI (CHỈ ĐỌC — KHÔNG CHẤM) ===\n${fencePromptData(readOnlyContext)}\n`
-          : '',
-        isScopedCluster
-          ? `=== PHẦN ĐƯỢC GIAO CHẤM (${partNote || 'Cụm'}) — mã đầu dòng [pX_bY] là blockId ===`
-          : '=== TÀI LIỆU HỌC SINH (mã đầu dòng [pX_bY] là blockId) ===',
+        '=== TÀI LIỆU HỌC SINH (mã đầu dòng [pX_bY] là blockId) ===',
         fencePromptData(studentBodyText),
         '',
         '=== SGK THAM CHIẾU ===',
@@ -1637,7 +1625,7 @@ export class KnowledgeAnalysisService {
         .join('\n');
     };
 
-    const gradingClusters = buildAdaptiveGradingClusters(pages);
+    const gradingClusters = buildAdaptiveGradingClusters(pages, { denseBlockLimit: 8 });
     const verifyMode = process.env.AI_VERIFY_MODE?.trim().toLowerCase() || 'off';
     const effectiveAdaptivePlan = {
       ...adaptivePlan,
@@ -1686,6 +1674,15 @@ export class KnowledgeAnalysisService {
         ? '{"claims":[{"blockId":"p1_b1","sourcePage":1,"sourceText":"...","chapter":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","explanation":"...","correctKnowledge":"...","errorSpan":"...","contextBefore":"...","contextAfter":"...","shortFix":"...","matchedChunkId":"..."}],"coverageItems":[{"criterionId":"KT01","status":"COVERED|PARTIALLY_COVERED|MISSING","suggestedAddition":"..."}],"strengths":[{"title":"...","detail":"...","pageNumber":1}],"weaknesses":[{"title":"...","detail":"...","pageNumber":1}],"suggestions":[{"priority":1,"title":"...","description":"..."}]}'
         : '{"claims":[{"blockId":"p1_b1","sourcePage":1,"sourceText":"...","chapter":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","explanation":"...","correctKnowledge":"...","errorSpan":"...","contextBefore":"...","contextAfter":"...","shortFix":"...","matchedChunkId":"...","matchedPage":1}],"coverageItems":[{"criterionId":"KT01","concept":"...","chapter":"...","importanceWeight":1|2|3,"status":"COVERED|PARTIALLY_COVERED|MISSING|OUT_OF_SCOPE","suggestedAddition":"...","matchedChunkId":"..."}],"strengths":[{"title":"...","detail":"...","pageNumber":1}],"weaknesses":[{"title":"...","detail":"...","pageNumber":1}],"suggestions":[{"priority":1,"title":"...","description":"..."}]}';
 
+    const clusterSchema = [
+      '{"claims":[{"blockId":"p1_b1","sourceText":"...","concept":"...","importanceWeight":2,"evaluationStatus":"CORRECT","errorSpan":"...","shortFix":"...","explanation":"...","correctKnowledge":"...","matchedChunkId":"..."}]',
+      fixedRubric.criteria.length
+        ? ',"coverageItems":[{"criterionId":"KT01","status":"COVERED"}]'
+        : sections.length ? '' : ',"coverageItems":[{"concept":"...","chapter":"...","status":"COVERED"}]',
+      '}',
+    ].join('');
+    const estimatedTokens = (prompt: string, schema: string) =>
+      Math.ceil(Buffer.byteLength(prompt + schema, 'utf8') / 3) + 100;
     const adaptiveModeKey =
       gradingClusters.length >= 2
         ? `split_3tier_${gradingClusters.length}clusters`
@@ -1736,32 +1733,28 @@ export class KnowledgeAnalysisService {
         ? healthyConfiguredProviders
         : rawConfiguredProviders;
 
+    const blockedUntil = new Map<AiProviderId, number>();
     const runGradeSlot = async (slotParams: {
       promptText: string;
-      documentChars: number;
-      preferredPrimaryModelId: string;
-      preferredFallbackModelId: string;
+      schema: string;
+      canSplit: boolean;
       slot: AdaptiveSlotNumber;
       partKey: string;
       maxOutputTokens: number;
-      thinkingTier: 'low' | 'medium';
-      timeoutMs?: number;
-      overallTimeoutMs?: number;
     }) => {
-      const slotDeadlineMs =
-        typeof slotParams.overallTimeoutMs === 'number' && slotParams.overallTimeoutMs > 0
-          ? Date.now() + slotParams.overallTimeoutMs
-          : null;
+      const overallTimeoutMs = Math.min(34_000, remainingBudgetMs(8_000));
+      if (overallTimeoutMs < 2_500) throw new Error('AI_TIMEOUT: Hết thời gian chấm cụm.');
       return runTaskWithRouter<ProviderJsonResult<RawKnowledgeEvalResult>>({
         taskType: 'knowledge_analysis',
+        grading: { clusterId: slotParams.partKey, canSplit: slotParams.canSplit, blockedUntil },
         config: effectiveConfig,
         idToken,
         strictModelLock: effectiveStrictModelLock,
         allowCrossProviderRescue: true,
         groqRescueModelId: GROQ_GRADE_FALLBACK_MODEL,
-        preferredPrimaryModelId: slotParams.preferredPrimaryModelId || resolvedPrimaryModel,
-        preferredFallbackModelId: slotParams.preferredFallbackModelId || resolvedFallbackModel,
-        overallTimeoutMs: slotParams.overallTimeoutMs,
+        preferredPrimaryModelId: resolvedPrimaryModel,
+        preferredFallbackModelId: resolvedFallbackModel,
+        overallTimeoutMs,
         maxFallbackRetries: 0,
         primary429RetryBackoffMs: 2_500,
         extractExecutionMeta: (res) => ({
@@ -1771,6 +1764,7 @@ export class KnowledgeAnalysisService {
         cacheInput: {
           promptVersion: GRADING_PROMPT_VERSION,
           partKey: slotParams.partKey,
+          promptHash: crypto.createHash('sha256').update(slotParams.promptText).digest('hex'),
           inputHash,
           fullStudentTextHash,
           rubricHash: fixedRubric.rubricHash,
@@ -1782,21 +1776,12 @@ export class KnowledgeAnalysisService {
           hasLowConfidenceOcrBlock,
         },
         runWithModel: async (modelId) => {
-          const remainingForSlot = slotDeadlineMs !== null ? slotDeadlineMs - Date.now() : null;
-          if (remainingForSlot !== null && remainingForSlot < 2_500) {
-            throw new Error('AI_TIMEOUT: Hết ngân sách thời gian cho cụm kiểm định này.');
-          }
-          const hopTimeoutMs =
-            remainingForSlot !== null
-              ? Math.max(3_500, Math.min(slotParams.timeoutMs ?? 16_000, remainingForSlot - 250))
-              : slotParams.timeoutMs ?? 18_000;
           return generateJsonWithProviderDetailed<RawKnowledgeEvalResult>({
             modelId,
             prompt: slotParams.promptText,
-            documentChars: slotParams.documentChars,
-            thinkingTier: slotParams.thinkingTier,
+            thinkingTier: 'low',
             maxOutputTokens: slotParams.maxOutputTokens,
-            timeoutMs: hopTimeoutMs,
+            timeoutMs: isGeminiLiteModel(modelId) ? 14_500 : 20_000,
             temperature: 0,
             seed: DETERMINISTIC_GRADING_SEED,
             strictModelLock: effectiveStrictModelLock,
@@ -1805,285 +1790,155 @@ export class KnowledgeAnalysisService {
             slot: slotParams.slot,
             tokensOut,
             fallbackJson: '{"claims":[],"coverageItems":[],"strengths":[],"weaknesses":[],"suggestions":[]}',
-            groqSchemaHint: gradeSchemaHint,
+            groqSchemaHint: slotParams.schema,
           });
         },
       });
     };
 
-    // Stage 2 — 3-Tier Cross-Provider Split Grading:
-    // - 1 cluster (1 normal page): API 1 only (API 2 not called).
-    // - >= 2 clusters (2-4 pages or dense page split by blockId):
-    //   API 1 (e.g. Gemini) and API 2 (distinct provider, e.g. Groq) grade disjoint clusters in parallel waves,
-    //   each receiving targeted SGK chunks + compact read-only whole-document context, with a hard server-side
-    //   blockId scope fence and parallel targeted compensation retry within the hard wall-clock budget.
+    // Stage 2: split before dispatch and on truncation, keeping at most two requests in flight.
     const gradeStageStartMs = Date.now();
     let clusterRetrieveMs = 0;
-    let primaryRoutedResult!: RoutedAiTaskResult<ProviderJsonResult<RawKnowledgeEvalResult>>;
-    let rawEval: RawKnowledgeEvalResult;
-    let anyGradeUsedFallback = false;
-    const gradeModelsUsed: string[] = [];
-    let verificationIncomplete = false;
-    const gradeProvidersUsed: AiProviderId[] = [];
-
-    if (gradingClusters.length >= 2) {
-      const slot1Primary = resolvedPrimaryModel;
-      const slot1Fallback = resolvedFallbackModel;
-      const slot2Primary = resolvedPrimaryModel;
-      const slot2Fallback = resolvedFallbackModel;
-
-      const buildClusterPrompt = (
-        targetBlocks: GradingClusterBlock[],
-        label: string
-      ) => {
-        const assignedBlockIds = targetBlocks.map((b) => b.blockId);
-        const clusterText = targetBlocks.map((b) => b.text).join('\n');
-        const clusterRetrieveStartMs = Date.now();
-        const clusterHits =
-          referenceChunks.length > 0
-            ? retrieveRelevantChunks(clusterText, referenceChunks, {
-                referenceId: textbookReferenceId || undefined,
-                selectedChapters: selectedChapters.length > 0 ? selectedChapters : undefined,
-                topK: 5,
-              })
-            : [];
-        clusterRetrieveMs += Date.now() - clusterRetrieveStartMs;
-        const effectiveHits = clusterHits.length > 0 ? clusterHits : retrievedHits.slice(0, 5);
-        const clusterTextbookSlice =
-          effectiveHits.length > 0
-            ? effectiveHits
-                .map(
-                  (h) =>
-                    `[chunkId=${h.chunk.chunkId} | Trang ${h.chunk.pageNumber} | ${h.chunk.chapter} - ${h.chunk.lesson} | ${h.chunk.sectionTitle}]\n${h.chunk.content}`
-                )
-                .join('\n\n')
-                .slice(0, 3_200)
-            : textbookSlice.slice(0, 2_200);
-
-        const readOnlyContext = buildCompactReadOnlyContext(pages, assignedBlockIds, 1_400);
-        const formattedTarget = formatClusterBlocksForPrompt(
-          targetBlocks,
-          ocrConfirmed,
-          OCR_BLOCK_LOW_CONFIDENCE_THRESHOLD
-        );
-        const promptText = buildGradingPrompt(formattedTarget, {
-          partNote: label,
-          readOnlyContext,
-          assignedBlockIds,
-          clusterTextbookSlice,
-        });
-        return { promptText, documentChars: formattedTarget.length };
-      };
-
-      const slotModelsFor = (slot: AdaptiveSlotNumber) =>
-        slot === 1
-          ? { primary: slot1Primary, fallback: slot1Fallback }
-          : { primary: slot2Primary, fallback: slot2Fallback };
-
-      const clusterPayloadsByIndex: Array<RawKnowledgeEvalResult | null> = new Array(
-        gradingClusters.length
-      ).fill(null);
-      const clusterErrors: unknown[] = [];
-      const clusterOutputTokens = GRADING_CLUSTER_OUTPUT_TOKENS;
-
-      type WaveFollowUpJob =
-        | {
-            kind: 'compensation';
-            clusterIndex: number;
-            clusterId: string;
-            label: string;
-            targetBlocks: GradingClusterBlock[];
-            targetPages: number[];
-            alternateSlot: AdaptiveSlotNumber;
-            alternateModels: { primary: string; fallback: string };
-          }
-        | {
-            kind: 'retry';
-            clusterIndex: number;
-            clusterId: string;
-            label: string;
-            targetBlocks: GradingClusterBlock[];
-            targetPages: number[];
-            alternateSlot: AdaptiveSlotNumber;
-            alternateModels: { primary: string; fallback: string };
-          };
-
-      // Execute clusters in parallel waves of 2.
-      for (let waveStart = 0; waveStart < gradingClusters.length; waveStart += 2) {
-        const waveClusters = gradingClusters.slice(waveStart, waveStart + 2);
-        const wavePerHopTimeout = waveStart === 0 ? 95_000 : 80_000;
-        const waveOverallTimeout = Math.min(
-          waveStart === 0 ? 110_000 : 95_000,
-          Math.max(25_000, remainingBudgetMs(10_000))
-        );
-
-        const waveOutcomes = await Promise.allSettled(
-          waveClusters.map(async (cluster) => {
-            const models = slotModelsFor(cluster.slot);
-            const res = await runGradeSlot({
-              ...buildClusterPrompt(cluster.blocks, cluster.label),
-              preferredPrimaryModelId: models.primary,
-              preferredFallbackModelId: models.fallback,
-              slot: cluster.slot,
-              partKey: `split_${cluster.clusterId}_s${cluster.slot}`,
-              maxOutputTokens: clusterOutputTokens,
-              thinkingTier: 'low',
-              timeoutMs: wavePerHopTimeout,
-              overallTimeoutMs: waveOverallTimeout,
-            });
-            return { cluster, res };
-          })
-        );
-
-        const followUpJobs: WaveFollowUpJob[] = [];
-
-        for (let i = 0; i < waveClusters.length; i += 1) {
-          const cluster = waveClusters[i];
-          const outcome = waveOutcomes[i];
-          const alternateSlot: AdaptiveSlotNumber = cluster.slot === 1 ? 2 : 1;
-          const alternateModels = slotModelsFor(alternateSlot);
-
-          if (outcome.status === 'fulfilled') {
-            const { res } = outcome.value;
-            if (!primaryRoutedResult) primaryRoutedResult = res;
-            if (res.usedFallback) anyGradeUsedFallback = true;
-            gradeModelsUsed.push(res.actualModel);
-            gradeProvidersUsed.push(detectProviderIdFromModel(res.actualModel));
-
-            // Hard server-side scope fence: strictly drop any out-of-scope claims
-            const fencedClaims = filterClaimsToAssignedCluster(
-              res.data.data.claims || [],
-              cluster.blockIds,
-              cluster.pageNumbers
-            );
-            const coverage = findUncoveredGradableBlocks(
-              cluster.blocks,
-              fencedClaims,
-              isNonGradableLeadInClaim
-            );
-
-            clusterPayloadsByIndex[cluster.index] = {
-              ...res.data.data,
-              claims: fencedClaims,
-            };
-
-            if (coverage.needsCompensation && coverage.uncoveredBlocks.length > 0) {
-              const missingPages = Array.from(
-                new Set(coverage.uncoveredBlocks.map((b) => b.pageNumber))
-              ).sort((a, b) => a - b);
-              followUpJobs.push({
-                kind: 'compensation',
-                clusterIndex: cluster.index,
-                clusterId: cluster.clusterId,
-                label: `Chấm bù phần bị bỏ sót (${cluster.label})`,
-                targetBlocks: coverage.uncoveredBlocks,
-                targetPages: missingPages,
-                alternateSlot,
-                alternateModels,
-              });
-            }
-          } else {
-            clusterErrors.push(outcome.reason);
-            followUpJobs.push({
-              kind: 'retry',
-              clusterIndex: cluster.index,
-              clusterId: cluster.clusterId,
-              label: `${cluster.label} (chấm bù tự động)`,
-              targetBlocks: cluster.blocks,
-              targetPages: cluster.pageNumbers,
-              alternateSlot,
-              alternateModels,
-            });
-          }
-        }
-
-        // Run all needed compensation/retry jobs for this wave IN PARALLEL within remaining wall-clock budget
-        if (followUpJobs.length > 0 && remainingBudgetMs(8_500) >= 5_500) {
-          const followUpHopTimeout = Math.min(60_000, Math.max(15_000, remainingBudgetMs(7_500)));
-          const followUpOverallTimeout = Math.min(70_000, Math.max(15_000, remainingBudgetMs(6_500)));
-
-          await Promise.allSettled(
-            followUpJobs.map(async (job) => {
-              try {
-                const jobRes = await runGradeSlot({
-                  ...buildClusterPrompt(job.targetBlocks, job.label),
-                  preferredPrimaryModelId: job.alternateModels.primary,
-                  preferredFallbackModelId: job.alternateModels.fallback,
-                  slot: job.alternateSlot,
-                  partKey: `${job.kind === 'compensation' ? 'comp' : 'retry'}_${job.clusterId}_s${job.alternateSlot}`,
-                  maxOutputTokens: job.kind === 'compensation' ? GRADING_COMPENSATION_OUTPUT_TOKENS : clusterOutputTokens,
-                  thinkingTier: 'low',
-                  timeoutMs: followUpHopTimeout,
-                  overallTimeoutMs: followUpOverallTimeout,
-                });
-                if (!primaryRoutedResult) primaryRoutedResult = jobRes;
-                if (jobRes.usedFallback) anyGradeUsedFallback = true;
-                gradeModelsUsed.push(jobRes.actualModel);
-                gradeProvidersUsed.push(detectProviderIdFromModel(jobRes.actualModel));
-                const jobFencedClaims = filterClaimsToAssignedCluster(
-                  jobRes.data.data.claims || [],
-                  job.targetBlocks.map((b) => b.blockId),
-                  job.targetPages
-                );
-                const existingPayload = clusterPayloadsByIndex[job.clusterIndex];
-                if (existingPayload && job.kind === 'compensation') {
-                  clusterPayloadsByIndex[job.clusterIndex] = mergeClusterGradings([
-                    existingPayload,
-                    { ...jobRes.data.data, claims: jobFencedClaims },
-                  ]);
-                } else {
-                  clusterPayloadsByIndex[job.clusterIndex] = {
-                    ...jobRes.data.data,
-                    claims: jobFencedClaims,
-                  };
-                }
-              } catch (jobErr) {
-                if (job.kind === 'retry') {
-                  clusterErrors.push(jobErr);
-                } else {
-                  console.warn(`Targeted coverage compensation skipped for ${job.clusterId}:`, jobErr);
-                }
-              }
+    const incompleteClusters: string[] = [];
+    const emptySections = sections.filter((s) => !s.hasContent);
+    const isEmptyHeading = (text: string) => emptySections.some((s) => s.heading === text.trim());
+    const blockMap = new Map(pages.flatMap((p) => p.blocks.map((b) => [b.blockId, b] as const)));
+    const buildClusterPrompt = (
+      targetBlocks: GradingClusterBlock[],
+      label: string
+    ) => {
+      const assignedBlockIds = targetBlocks.map((b) => b.blockId);
+      const clusterText = targetBlocks.map((b) => b.text).join('\n');
+      const clusterRetrieveStartMs = Date.now();
+      const clusterHits =
+        referenceChunks.length > 0
+          ? retrieveRelevantChunks(clusterText, referenceChunks, {
+              referenceId: textbookReferenceId || undefined,
+              selectedChapters: selectedChapters.length > 0 ? selectedChapters : undefined,
+              topK: 5,
             })
-          );
-        }
-      }
+          : [];
+      clusterRetrieveMs += Date.now() - clusterRetrieveStartMs;
+      const effectiveHits = clusterHits.length > 0 ? clusterHits : retrievedHits.slice(0, 5);
+      const clusterTextbookSlice =
+        effectiveHits.length > 0
+          ? effectiveHits
+              .map(
+                (h) =>
+                  `[chunkId=${h.chunk.chunkId} | Trang ${h.chunk.pageNumber} | ${h.chunk.chapter} - ${h.chunk.lesson} | ${h.chunk.sectionTitle}]\n${h.chunk.content}`
+              )
+              .join('\n\n')
+              .slice(0, 1_400)
+          : textbookSlice.slice(0, 2_200);
 
-      const validClusterPayloads = clusterPayloadsByIndex.filter(
-        (p): p is RawKnowledgeEvalResult => p !== null
+      const readOnlyContext = buildCompactReadOnlyContext(pages, assignedBlockIds, 900);
+      const formattedTarget = formatClusterBlocksForPrompt(
+        targetBlocks,
+        ocrConfirmed,
+        OCR_BLOCK_LOW_CONFIDENCE_THRESHOLD
       );
-      if (validClusterPayloads.length === 0) {
-        throw clusterErrors[0] || new Error('GRADING_JSON_INVALID: Tất cả các cụm chấm đều thất bại.');
-      }
-
-      verificationIncomplete = validClusterPayloads.length < clusterPayloadsByIndex.length;
-      rawEval = mergeClusterGradings<
-        NonNullable<RawKnowledgeEvalResult['claims']>[number],
-        NonNullable<RawKnowledgeEvalResult['coverageItems']>[number],
-        NonNullable<RawKnowledgeEvalResult['strengths']>[number],
-        NonNullable<RawKnowledgeEvalResult['weaknesses']>[number],
-        NonNullable<RawKnowledgeEvalResult['suggestions']>[number]
-      >(validClusterPayloads);
-    } else {
-      const singleGradeRes = await runGradeSlot({
-        promptText: analysisPrompt,
-        documentChars: studentSlice.length,
-        preferredPrimaryModelId: resolvedPrimaryModel,
-        preferredFallbackModelId: resolvedFallbackModel,
-        slot: 1,
-        partKey: 'single_grade_primary',
-        maxOutputTokens: STRICT_GRADING_MIN_OUTPUT_TOKENS,
-        thinkingTier: 'low',
-        timeoutMs: 180_000,
-        overallTimeoutMs: Math.min(210_000, Math.max(45_000, remainingBudgetMs(8_000))),
+      return buildGradingPrompt(formattedTarget, {
+        partNote: label,
+        readOnlyContext,
+        assignedBlockIds,
+        clusterTextbookSlice,
       });
-      primaryRoutedResult = singleGradeRes;
-      if (singleGradeRes.usedFallback) anyGradeUsedFallback = true;
-      rawEval = singleGradeRes.data.data;
-      gradeModelsUsed.push(singleGradeRes.actualModel);
-      gradeProvidersUsed.push(detectProviderIdFromModel(singleGradeRes.actualModel));
-    }
+    };
+    type Job = {
+      clusterId: string;
+      index: number;
+      slot: AdaptiveSlotNumber;
+      blocks: GradingClusterBlock[];
+      compensation?: boolean;
+    };
+    const jobs: Job[] = [...gradingClusters];
+    const results: Array<{
+      job: Job;
+      res: RoutedAiTaskResult<ProviderJsonResult<RawKnowledgeEvalResult>>;
+      payload: RawKnowledgeEvalResult;
+    }> = [];
+    let firstError: unknown;
 
+    const gradeJob = async (job: Job): Promise<void> => {
+      const { blocks, clusterId, slot } = job;
+      const ids = blocks.map((b) => b.blockId);
+      const pageNumbers = [...new Set(blocks.map((b) => b.pageNumber))];
+      const full = gradingClusters.length === 1 && clusterId === gradingClusters[0].clusterId;
+      const prompt = full ? analysisPrompt : buildClusterPrompt(blocks, clusterId);
+      const schema = full ? gradeSchemaHint : clusterSchema;
+      const oversized = blocks.length > 8 || estimatedTokens(prompt, schema) > 4000;
+      const halves = splitBlocksByAtomicUnits(blocks) ?? splitStudentBlocksIntoTwoHalves(blocks);
+      const canSplit = halves[1].length > 0 && (blocks.length > 1 || blocks[0].text.length > 800);
+      const enqueueHalves = () => {
+        halves.forEach((half, i) => jobs.push({
+          ...job,
+          clusterId: `${clusterId}.${i + 1}`,
+          slot: i === 0 ? slot : slot === 1 ? 2 : 1,
+          // A split paragraph still anchors to its original OCR block.
+          blocks: blocks.length === 1 ? [{ ...blocks[0], text: half[0].text }] : half,
+        }));
+      };
+      if (oversized && canSplit) return enqueueHalves();
+      const compact = !full || oversized;
+      try {
+        const res = await runGradeSlot({
+          promptText: full && compact ? buildClusterPrompt(blocks, clusterId) : prompt,
+          schema: compact ? clusterSchema : schema,
+          canSplit,
+          slot,
+          partKey: clusterId,
+          maxOutputTokens: job.compensation ? GRADING_COMPENSATION_OUTPUT_TOKENS
+            : compact ? GRADING_CLUSTER_OUTPUT_TOKENS : STRICT_GRADING_MIN_OUTPUT_TOKENS,
+        });
+        const payload = res.data.data;
+        const claims = filterClaimsToAssignedCluster(payload.claims || [], ids, pageNumbers)
+          .filter((c) => !isEmptyHeading(c.sourceText || ''))
+          .map((c) => ({
+            ...c,
+            sourcePage: blockMap.get(c.blockId || '')?.pageNumber ?? c.sourcePage,
+            chapter: c.chapter || sections.find((s) => s.blockIds.has(c.blockId || ''))?.heading || '',
+          }));
+        const coverage = findUncoveredGradableBlocks(blocks.filter((b) => !isEmptyHeading(b.text)), claims, isNonGradableLeadInClaim);
+        if (coverage.needsCompensation) {
+          if (job.compensation) incompleteClusters.push(clusterId);
+          else jobs.push({ ...job, clusterId: `${clusterId}.comp`, slot: slot === 1 ? 2 : 1,
+            blocks: coverage.uncoveredBlocks, compensation: true });
+        }
+        results.push({ job, res, payload: { ...payload, claims } });
+      } catch (err) {
+        if (err instanceof ClusterLengthError && canSplit) return enqueueHalves();
+        throw err;
+      }
+    };
+
+    for (let start = 0; start < jobs.length;) {
+      const wave = jobs.slice(start, start + 2);
+      start += wave.length;
+      const outcomes = await Promise.allSettled(wave.map(gradeJob));
+      outcomes.forEach((outcome, i) => {
+        if (outcome.status === 'rejected') {
+          firstError ??= outcome.reason;
+          incompleteClusters.push(wave[i].clusterId);
+        }
+      });
+    }
+    if (!results.length) {
+      throw firstError || new Error('GRADING_JSON_INVALID: Tất cả các cụm chấm đều thất bại.');
+    }
+    results.sort((a, b) => a.job.index - b.job.index || a.job.clusterId.localeCompare(b.job.clusterId));
+    const primaryRoutedResult = results[0].res;
+    const gradeModelsUsed = results.map(({ res }) => res.actualModel);
+    const gradeProvidersUsed = gradeModelsUsed.map(detectProviderIdFromModel);
+    const gradingIncomplete = incompleteClusters.length > 0;
+    let verificationIncomplete = gradingIncomplete;
+    // A partial grade cannot prove an omission. Only sectionCoverage can establish empty OCR headings.
+    if (gradingIncomplete) {
+      for (const { payload } of results) {
+        payload.claims = (payload.claims ?? []).filter((c) => normalizeClaimEvaluationStatus(c.evaluationStatus) !== 'MISSING');
+      }
+    }
+    const rawEval: RawKnowledgeEvalResult = results.length === 1 ? results[0].payload
+      : mergeClusterGradings(results.map(({ payload }) => payload));
     // Filter out non-gradable standalone lead-in headers (e.g. "Công thức tính quãng đường:", "Trong đó:")
     // so bare labels can never be scored as CORRECT and inflate accuracyScore.
     const filteredRawClaims = (rawEval.claims || []).filter(
@@ -2092,17 +1947,10 @@ export class KnowledgeAnalysisService {
 
     // Guard against silent empty-claims completion when student document clearly has readable content
     const docHasReadableContent = hasMeaningfulReadableContent(pages);
-    if (docHasReadableContent && filteredRawClaims.length === 0) {
+    if (docHasReadableContent && filteredRawClaims.length === 0 && !emptySections.length) {
       throw new Error(
         'GRADING_JSON_INVALID: Bài làm có nội dung hợp lệ nhưng AI không trích xuất được mệnh đề kiểm định nào. Hệ thống không lưu báo cáo rỗng giả — vui lòng kiểm định lại.'
       );
-    }
-
-    const blockMap = new Map<string, ExtractedTextBlock>();
-    for (const p of pages) {
-      for (const b of p.blocks) {
-        blockMap.set(b.blockId, b);
-      }
     }
 
     const chunkMap = new Map<string, ReferenceChunk>();
@@ -2312,6 +2160,10 @@ export class KnowledgeAnalysisService {
       });
     }
 
+    if (gradingIncomplete) coverageItems = coverageItems.filter((item) => item.status !== 'MISSING');
+    // Keep textbook omissions for verification, but count each document section exactly once.
+    const rubricCoverage = coverageItems;
+    if (sections.length) coverageItems = sectionCoverage(sections, initialClaims);
     const uncoveredCoverageSummary = coverageItems
       .filter((item) => item.status === 'PARTIALLY_COVERED' || item.status === 'MISSING')
       .slice(0, 12)
@@ -2380,6 +2232,7 @@ export class KnowledgeAnalysisService {
         'Tầng 3 — PHẢN BIỆN & SĂN LỖI BỎ SÓT ĐỘC LẬP.',
         fencePromptData(`${subjectName} lớp ${grade}`),
         contradictionAlert,
+        notationChecks,
         'ĐỌC KỸ "BÀI LÀM NGUYÊN BẢN" và rà ngược "CLAIMS ĐÃ CHẤM" (mệnh đề CORRECT chỉ liệt kê blockId để tiết kiệm token — hãy đọc trực tiếp text ở blockId tương ứng):',
         '1) SĂN LỖI SAI BỊ LỌT (CORRECT → INCORRECT hoặc claimIndex: -1): Kiểm ngược công thức (dấu/hệ số/số mũ/sin-cos), đơn vị SI, quy đổi đơn vị/hệ đếm, định nghĩa/định luật, cú pháp/chỉ số lập trình và kết quả tính trong ví dụ. Sai bản chất → thêm vào "adjustments" với errorSpan NGUYÊN VĂN từ bài, shortFix ≤18 từ, explanation, correctKnowledge, reason, evidenceBasis.',
         '2) SĂN LỖI THIẾU ĐIỀU KIỆN & Ý BẮT BUỘC (CORRECT → PARTIALLY_CORRECT hoặc claimIndex: -1): Nếu định nghĩa/công thức/định luật/quy tắc thiếu điều kiện tồn tại/áp dụng, trường hợp biên, đơn vị hoặc phương/chiều mà TOÀN BỘ BÀI KHÔNG NÊU → đưa vào "adjustments" với evaluationStatus="PARTIALLY_CORRECT", errorSpan nguyên văn và shortFix ≤18 từ. Nếu bài bỏ sót HOÀN TOÀN ý/quy tắc nền tảng theo Rubric SGK hoặc gắn liền mục lý thuyết đang trình bày → thêm claimIndex: -1 với evaluationStatus="MISSING", blockId liên quan, concept, explanation ≤25 từ, correctKnowledge ≤30 từ.',
@@ -2407,6 +2260,7 @@ export class KnowledgeAnalysisService {
       try {
         const res = await runTaskWithRouter<ProviderJsonResult<VerifyBatchOutput>>({
           taskType: 'claim_validation',
+          grading: { clusterId: 'verify', canSplit: false, blockedUntil },
           config: effectiveConfig,
           idToken,
           strictModelLock: false,
@@ -2443,7 +2297,7 @@ export class KnowledgeAnalysisService {
               prompt: verifyPrompt,
               thinkingTier: 'low',
               maxOutputTokens: STRICT_GRADING_MIN_OUTPUT_TOKENS,
-              timeoutMs: Math.max(5_000, Math.min(verifyHopTimeoutMs, remMs - 250)),
+              timeoutMs: Math.min(isGeminiLiteModel(modelId) ? 14_500 : verifyHopTimeoutMs, remMs - 250),
               temperature: 0,
               seed: DETERMINISTIC_GRADING_SEED,
               strictModelLock: false,
@@ -2504,7 +2358,7 @@ export class KnowledgeAnalysisService {
       if (v1.executed) {
         verifyExecutedApiCount += 1;
         if (v1.modelUsed) verifyModelsUsed.push(v1.modelUsed);
-        collectedAdjustments.push(...v1.adjustments);
+        collectedAdjustments.push(...v1.adjustments.filter((a) => !gradingIncomplete || a.evaluationStatus !== 'MISSING'));
       } else {
         verificationIncomplete = true;
       }
@@ -2521,8 +2375,9 @@ export class KnowledgeAnalysisService {
 
     // Automatically synchronize unrepresented MISSING coverageItems into anchored MISSING claims
     const coverageSyncedClaims = synthesizeMissingClaimsFromCoverage({
-      claims: reconciliation.claims,
-      coverageItems,
+      claims: applyFormulaRubric(reconciliation.claims, fullText),
+      coverageItems: sections.length && fixedRubric.criteria.length
+        ? [...coverageItems, ...rubricCoverage] : coverageItems,
       pages,
       subject,
       defaultChapter: selectedChapters[0] || scope || 'Toàn bộ tài liệu',
@@ -2536,6 +2391,7 @@ export class KnowledgeAnalysisService {
     });
     const claims = anchoredResult.claims;
     const annotations = anchoredResult.annotations;
+    if (sections.length) coverageItems = sectionCoverage(sections, claims);
 
     const modelUsed =
       gradeModelsUsed.length > 1
@@ -2547,9 +2403,8 @@ export class KnowledgeAnalysisService {
 
     const baseAccuracyBreakdown = calculateAccuracyScore(claims, hasTextbook);
     const completenessBreakdown = calculateCompletenessScore(coverageItems, hasValidScope, {
-      rubricMode,
-      rubricItemCount:
-        rubricMode === 'fixed_textbook_rubric' ? fixedRubric.criteria.length : coverageItems.length,
+      rubricMode: sections.length ? 'scope_guided' : rubricMode,
+      rubricItemCount: coverageItems.length,
       extraObservationsCount: extraCoverageCount,
     });
 
@@ -2577,7 +2432,7 @@ export class KnowledgeAnalysisService {
     const gradingAudit: GradingAuditMetadata = {
       requestedModel: primaryRoutedResult.requestedModel,
       actualModel: modelUsed,
-      usedFallback: primaryRoutedResult.usedFallback,
+      usedFallback: results.some(({ res }) => res.usedFallback),
       usedOverride: primaryRoutedResult.usedOverride,
       cached: primaryRoutedResult.cached,
       strictModelLock,
@@ -2589,9 +2444,9 @@ export class KnowledgeAnalysisService {
       inputHash: inputHash.slice(0, 24),
       ocrTextHash,
       ocrConfirmed,
-      rubricMode,
+      rubricMode: sections.length ? 'scope_guided' : rubricMode,
       ...(fixedRubric.criteria.length > 0 ? { rubricHash: fixedRubric.rubricHash.slice(0, 24) } : {}),
-      rubricItemCount: fixedRubric.criteria.length,
+      rubricItemCount: coverageItems.length,
       extraCoverageCount,
       chunkIds: sortedChunkIds,
       truncationApplied,
@@ -2600,6 +2455,7 @@ export class KnowledgeAnalysisService {
       webGroundingEnabled: Boolean(enableWebGrounding),
       deterministicSeed: DETERMINISTIC_GRADING_SEED,
       ...(verificationIncomplete ? { verificationIncomplete: true } : {}),
+      ...(incompleteClusters.length ? { incompleteClusters: incompleteClusters.sort() } : {}),
       adaptiveApiPlan: adaptiveApiPlanAudit,
       processingTimingsMs: {
         prepMs,

@@ -1209,6 +1209,8 @@ var DEFAULT_TASK_MODELS = {
 // src/server/llmAttempt.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
+var ClusterLengthError = class extends Error {
+};
 var llmAttempts = new AsyncLocalStorage();
 var llmDeadline = new AsyncLocalStorage();
 var MIN_HOP_MS = 1e3;
@@ -1242,14 +1244,16 @@ var safeCodes = /* @__PURE__ */ new Set([
   "server_error",
   "authentication_error"
 ]);
-function groqBackoffMs(header) {
-  if (!header) return 1500;
+var MAX_BACKOFF_MS = 3e3;
+function retryDelayMs(header, fallback) {
+  if (!header) return Math.min(fallback, MAX_BACKOFF_MS);
   const ms = Number.isFinite(Number(header)) ? Number(header) * 1e3 : Date.parse(header) - Date.now();
-  return Number.isFinite(ms) ? Math.max(1e3, Math.ceil(ms)) : 1500;
+  return Number.isFinite(ms) ? Math.max(1e3, Math.ceil(ms)) : Math.min(fallback, MAX_BACKOFF_MS);
 }
-function createLlmFetch(provider) {
+function createLlmFetch(provider, retryMs = provider === "groq" ? 1500 : 0) {
   const attempts = llmAttempts.getStore() ?? { count: 0 };
-  const fetchOnce = async (model, url, init) => {
+  const grading = attempts.grading;
+  const fetchOnce = async (model, url, init, maxTokens) => {
     const attempt = ++attempts.count;
     const start = performance.now();
     let status = "network_error";
@@ -1277,7 +1281,7 @@ function createLlmFetch(provider) {
           }
           if (field === res.status) errorCode = String(field);
         }
-        return { res, data: void 0 };
+        return { res, data: void 0, errorCode };
       }
       const reason = data?.choices?.[0]?.finish_reason;
       if (typeof reason === "string" && /^[a-zA-Z_]{1,40}$/.test(reason)) finishReason = reason;
@@ -1300,6 +1304,8 @@ function createLlmFetch(provider) {
         status,
         durationMs,
         finishReason,
+        clusterId: grading?.clusterId ?? null,
+        maxTokens,
         ...promptTokens !== void 0 ? { promptTokens } : {},
         ...completionTokens !== void 0 ? { completionTokens } : {},
         ...errorCode ? { errorCode } : {},
@@ -1307,21 +1313,31 @@ function createLlmFetch(provider) {
       });
     }
   };
-  let doubledFor;
+  let lengthRetryFor;
+  let retriedQuota = false;
   return async (model, url, init) => {
     const signal = init.signal ?? llmDeadline.getStore()?.signal;
-    let retried429 = false;
     while (true) {
-      const body = doubledFor === model ? { ...init.body, max_tokens: Number(init.body.max_tokens) * 2 } : init.body;
-      const response = await fetchOnce(model, url, { ...init, body: JSON.stringify(body) });
-      if (response.data?.choices?.[0]?.finish_reason === "length" && doubledFor !== model && hasLlmBudget(signal)) {
-        doubledFor = model;
-        continue;
+      const maxTokens = Number(init.body.max_tokens) * (!grading && lengthRetryFor === model ? 2 : 1);
+      const body = JSON.stringify({ ...init.body, max_tokens: maxTokens });
+      const response = await fetchOnce(model, url, { ...init, body }, maxTokens);
+      if (response.data?.choices?.[0]?.finish_reason === "length") {
+        const used = response.data.usage?.completion_tokens;
+        if (Number.isInteger(used) && used >= 0 && used < maxTokens && lengthRetryFor !== model && hasLlmBudget(signal)) {
+          lengthRetryFor = model;
+          continue;
+        }
+        if (grading?.canSplit) throw new ClusterLengthError("Truncated response (finish_reason=length)");
       }
-      if (provider !== "groq" || response.res.status !== 429 || retried429) return response;
-      const delay = groqBackoffMs(response.res.headers.get("retry-after"));
-      if (delay > 2147483647 || !hasLlmBudget(signal, delay)) return response;
-      retried429 = true;
+      if (response.res.status !== 429 && response.res.status !== 413) return response;
+      const header = response.res.headers.get("retry-after");
+      const delay = retryDelayMs(header, retryMs);
+      if (delay > MAX_BACKOFF_MS) {
+        grading?.blockedUntil.set(provider, Math.max(grading.blockedUntil.get(provider) ?? 0, Date.now() + delay));
+        return { ...response, skipProvider: true };
+      }
+      if (retriedQuota || retryMs <= 0 || !hasLlmBudget(signal, delay) || response.res.status === 413 && !header && response.errorCode !== "rate_limit_exceeded") return response;
+      retriedQuota = true;
       await sleep(delay, void 0, { signal });
       if (!hasLlmBudget(signal)) return response;
     }
@@ -1507,6 +1523,97 @@ function createAdaptiveAuditMetadata(plan, overrides) {
     ...overrides?.gradeModels ? { gradeModels: overrides.gradeModels } : {},
     ...overrides?.verifyModels ? { verifyModels: overrides.verifyModels } : {}
   };
+}
+function findCleanMidpointSplit(text) {
+  const mid = Math.floor(text.length / 2);
+  const windowRadius = Math.max(40, Math.floor(text.length * 0.2));
+  const minIdx = Math.max(1, mid - windowRadius);
+  const maxIdx = Math.min(text.length - 1, mid + windowRadius);
+  let bestIdx = -1;
+  let bestDist = Infinity;
+  for (let i = minIdx; i <= maxIdx; i++) {
+    if (text[i] === "\n") {
+      const dist = Math.abs(i - mid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i + 1;
+      }
+    }
+  }
+  if (bestIdx > 0 && bestIdx < text.length) return bestIdx;
+  for (let i = minIdx; i <= maxIdx; i++) {
+    const ch = text[i];
+    if ((ch === "." || ch === "!" || ch === "?" || ch === ";") && /\s/.test(text[i + 1] || "")) {
+      const dist = Math.abs(i - mid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i + 1;
+      }
+    }
+  }
+  if (bestIdx > 0 && bestIdx < text.length) return bestIdx;
+  for (let i = minIdx; i <= maxIdx; i++) {
+    if (/\s/.test(text[i])) {
+      const dist = Math.abs(i - mid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i + 1;
+      }
+    }
+  }
+  if (bestIdx > 0 && bestIdx < text.length) return bestIdx;
+  return mid;
+}
+function splitStudentBlocksIntoTwoHalves(blocks) {
+  const clean = blocks.map((b) => ({
+    ...b,
+    text: String(b.text || "").normalize("NFC").trim()
+  })).filter((b) => b.text.length > 0);
+  if (clean.length === 0) return [[], []];
+  if (clean.length === 1) {
+    const only = clean[0];
+    if (only.text.length < 40) {
+      return [[only], []];
+    }
+    const splitAt = findCleanMidpointSplit(only.text);
+    const leftText = only.text.slice(0, splitAt).trim();
+    const rightText = only.text.slice(splitAt).trim();
+    if (!leftText || !rightText) {
+      return [[only], []];
+    }
+    return [
+      [
+        {
+          pageNumber: only.pageNumber,
+          blockId: only.blockId,
+          sourceBlockId: only.sourceBlockId || only.blockId,
+          text: leftText
+        }
+      ],
+      [
+        {
+          pageNumber: only.pageNumber,
+          blockId: `${only.blockId}_part2`,
+          sourceBlockId: only.sourceBlockId || only.blockId,
+          text: rightText
+        }
+      ]
+    ];
+  }
+  const totalChars = clean.reduce((sum, b) => sum + b.text.length, 0);
+  const target = totalChars / 2;
+  let running = 0;
+  let splitIndex = 1;
+  let bestDiff = Infinity;
+  for (let i = 0; i < clean.length - 1; i++) {
+    running += clean[i].text.length;
+    const diff = Math.abs(running - target);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      splitIndex = i + 1;
+    }
+  }
+  return [clean.slice(0, splitIndex), clean.slice(splitIndex)];
 }
 function normalizeMergeKey(val) {
   return String(val || "").normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
@@ -3215,7 +3322,7 @@ ${params.jsonSchemaHint}` : params.prompt;
     role: "user",
     content: buildUserContent(effectivePrompt, params.images)
   });
-  const fetchLlm = createLlmFetch("gemini");
+  const fetchLlm = createLlmFetch("gemini", params.retry429BackoffMs);
   const doFetch = async (body) => fetchLlm(String(body.model), GEMINI_API_ENDPOINT, {
     method: "POST",
     headers: {
@@ -3275,7 +3382,7 @@ ${params.jsonSchemaHint}` : params.prompt;
       if (res.status === 429) {
         return {
           ok: false,
-          retryable: true,
+          retryable: !("skipProvider" in response),
           status: 429,
           error: `Gemini 429 RESOURCE_EXHAUSTED (${targetRawModel}): ${detailWithRaw}`
         };
@@ -3377,36 +3484,11 @@ ${params.jsonSchemaHint}` : params.prompt;
       }
     }
   }
-  const sleepAbortable = async (ms) => {
-    if (ms <= 0) return;
-    if (params.signal?.aborted) return;
-    await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        params.signal?.removeEventListener("abort", onAbort);
-        resolve();
-      }, ms);
-      const onAbort = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      params.signal?.addEventListener("abort", onAbort, { once: true });
-    });
-  };
-  const retry429BackoffMs = typeof params.retry429BackoffMs === "number" && params.retry429BackoffMs > 0 ? params.retry429BackoffMs : 0;
   let lastFailure = null;
   let last429Failure = null;
   for (let i = 0; i < candidateModels.length; i += 1) {
     const candidate = candidateModels[i];
-    let outcome = await attemptSingleModel(candidate);
-    if (i === 0 && !outcome.ok && outcome.status === 429 && retry429BackoffMs > 0 && hasLlmBudget(params.signal, retry429BackoffMs)) {
-      console.warn(
-        `[GeminiProvider] Model ${candidate} hit 429; waiting ${retry429BackoffMs}ms before retrying once`
-      );
-      await sleepAbortable(retry429BackoffMs);
-      if (hasLlmBudget(params.signal)) {
-        outcome = await attemptSingleModel(candidate);
-      }
-    }
+    const outcome = await attemptSingleModel(candidate);
     if (outcome.ok) {
       return outcome;
     }
@@ -3414,7 +3496,7 @@ ${params.jsonSchemaHint}` : params.prompt;
     if (outcome.status === 429) {
       last429Failure = outcome;
     }
-    const canSlideToNext = i < candidateModels.length - 1 && hasLlmBudget(params.signal) && (outcome.status === 429 || outcome.status === 404);
+    const canSlideToNext = outcome.retryable && i < candidateModels.length - 1 && hasLlmBudget(params.signal) && (outcome.status === 429 || outcome.status === 404);
     if (!canSlideToNext) {
       return outcome;
     }
@@ -3660,7 +3742,7 @@ async function callWithTimeout(operation, timeoutMs = AI_REQUEST_TIMEOUT_MS) {
 }
 function isTransientProviderError(err) {
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes("v\u01B0\u1EE3t qu\xE1 th\u1EDDi gian ch\u1EDD") || msg.includes("finish_reason=length") || msg.startsWith("429 RESOURCE_EXHAUSTED (Groq)")) {
+  if (msg.includes("v\u01B0\u1EE3t qu\xE1 th\u1EDDi gian ch\u1EDD") || msg.includes("finish_reason=length") || /^(429 RESOURCE_EXHAUSTED \(Groq\)|Groq API error \(HTTP 413|Gemini (?:HTTP 413|429))/.test(msg)) {
     return false;
   }
   return msg.includes("429") || msg.includes("503") || msg.includes("502") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("UNAVAILABLE") || msg.includes("ECONNRESET");
@@ -3673,7 +3755,7 @@ async function withExponentialBackoff(fn, maxRetries = 2, deadline = Infinity) {
       return await fn();
     } catch (err) {
       attempt += 1;
-      if (attempt > maxRetries || !isTransientProviderError(err)) {
+      if (attempt > maxRetries || !isTransientProviderError(err) || /429|413|RESOURCE_EXHAUSTED/.test(String(err))) {
         throw err;
       }
       const baseDelay = attempt === 1 ? 1e3 : 2500;
@@ -3931,6 +4013,9 @@ async function executeRoutedAiTask(params) {
     const otherProvider = isGroqModelId(requestedModel) ? "gemini" : "groq";
     const reserveRescue = !strictModelLock && allowCrossProviderRescue && isProviderConfiguredForTask(otherProvider) && !isProviderCoolingDown(otherProvider);
     const runHop = (model, reserveNext = false) => {
+      if ((params.grading?.blockedUntil.get(getProviderForModel(model)) ?? 0) > Date.now()) {
+        throw new Error("429 RESOURCE_EXHAUSTED: Retry-After");
+      }
       if (!Number.isFinite(deadline)) return runWithModel(model);
       const left = remaining();
       if (isBudgetExhausted()) throw new Error("AI_TIMEOUT: timed out");
@@ -3940,6 +4025,7 @@ async function executeRoutedAiTask(params) {
     const runPrimary = () => runHop(requestedModel, canFallback || reserveRescue);
     const attemptTrace = [];
     const recordAttemptFailure = (modelId, hopStartMs, err) => {
+      if (err instanceof ClusterLengthError) throw err;
       const provider = getProviderForModel(modelId);
       const rawMsg = err instanceof Error ? err.message : String(err);
       const classified = classifyProviderFailure(err);
@@ -3972,7 +4058,7 @@ async function executeRoutedAiTask(params) {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const is429 = msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED");
-          if (is429 && isTransientProviderError(err) && primary429RetryBackoffMs > 0 && !isGeminiModelId(requestedModel) && hasLlmBudget(void 0, primary429RetryBackoffMs) && remaining() >= primary429RetryBackoffMs + MIN_HOP_MS * (canFallback || reserveRescue ? 2 : 1)) {
+          if (is429 && isTransientProviderError(err) && primary429RetryBackoffMs > 0 && primary429RetryBackoffMs <= MAX_BACKOFF_MS && !msg.includes("Retry-After") && !isGeminiModelId(requestedModel) && hasLlmBudget(void 0, primary429RetryBackoffMs) && remaining() >= primary429RetryBackoffMs + MIN_HOP_MS * (canFallback || reserveRescue ? 2 : 1)) {
             await new Promise((resolve) => setTimeout(resolve, primary429RetryBackoffMs));
             if (!isBudgetExhausted()) {
               return await runPrimary();
@@ -4022,7 +4108,8 @@ async function executeRoutedAiTask(params) {
       triedProviders.add(getProviderForModel(requestedModel));
       if (canFallback && !isBudgetExhausted()) {
         const fbProvider = getProviderForModel(fallbackModelId);
-        if (!isProviderCoolingDown(fbProvider)) {
+        const quotaBlocked = /429|413|RESOURCE_EXHAUSTED/.test(String(primaryErr));
+        if (!isProviderCoolingDown(fbProvider) && !(quotaBlocked && triedProviders.has(fbProvider))) {
           triedProviders.add(fbProvider);
           const fbStart = Date.now();
           try {
@@ -4095,7 +4182,7 @@ async function executeRoutedAiTask(params) {
       throw finalErr;
     }
   };
-  const task = llmAttempts.run({ count: 0 }, executeTask);
+  const task = llmAttempts.run({ count: 0, grading: params.grading }, executeTask);
   if (!cacheKey) return task;
   const taskPromise = task.finally(() => {
     inFlightTasks.delete(cacheKey);
@@ -6048,6 +6135,92 @@ async function runQuizGenerationWithTopUp(params) {
 init_retrieval();
 
 // src/core/rubric.ts
+var factualChecks = "Ki\u1EC3m tra m\u1ED1c th\u1EDDi gian, \u0111\u1ECBa danh, t\xEAn ri\xEAng v\xE0 s\u1ED1 li\u1EC7u k\xE8m \u0111\u01A1n v\u1ECB.";
+var subjectChecks = {
+  vat_ly: "M\u1ED7i \u0111\u1EA1i l\u01B0\u1EE3ng trong c\xF4ng th\u1EE9c ph\u1EA3i c\xF3 t\xEAn g\u1ECDi v\xE0 \u0111\u01A1n v\u1ECB SI. V\u1EDBi s=v.t, c\xF3 s(m), v(m/s) v\u1EABn ph\u1EA3i ki\u1EC3m tra t (th\u1EDDi gian, s). V\u1EDBi x=x0+v.t ki\u1EC3m tra c\u1EA3 x (m), x0 (m), v (m/s), t (s).",
+  hoa_hoc: "Ki\u1EC3m tra k\xFD hi\u1EC7u nguy\xEAn t\u1ED1/ch\u1EA5t, tr\u1EA1ng th\xE1i, mol, g/mol, n\u1ED3ng \u0111\u1ED9 mol (mol/L), \u0111i\u1EC1u ki\u1EC7n ph\u1EA3n \u1EE9ng v\xE0 c\xE2n b\u1EB1ng ph\u01B0\u01A1ng tr\xECnh.",
+  toan: "Ki\u1EC3m tra k\xFD hi\u1EC7u bi\u1EBFn, mi\u1EC1n x\xE1c \u0111\u1ECBnh, \u0111i\u1EC1u ki\u1EC7n v\xE0 \u0111\u01A1n v\u1ECB \u0111o trong b\xE0i to\xE1n th\u1EF1c t\u1EBF.",
+  sinh_hoc: "Ki\u1EC3m tra t\xEAn c\u1EA5u tr\xFAc/qu\xE1 tr\xECnh, \u0111\u01A1n v\u1ECB \u0111o v\xE0 \u0111i\u1EC1u ki\u1EC7n th\xED nghi\u1EC7m.",
+  ngu_van: factualChecks,
+  lich_su: factualChecks,
+  dia_ly: factualChecks
+};
+function notationRubric(subject) {
+  return [
+    "Rubric k\xFD hi\u1EC7u v\xE0 \u0111\u01A1n v\u1ECB:",
+    subjectChecks[subject] || "Ki\u1EC3m tra t\xEAn, k\xFD hi\u1EC7u v\xE0 \u0111\u01A1n v\u1ECB theo m\xF4n.",
+    "\u0110\u1ED1i chi\u1EBFu t\u1EEBng bi\u1EBFn tr\xEAn to\xE0n b\xE0i, k\u1EC3 c\u1EA3 \u0111o\u1EA1n tr\u01B0\u1EDBc v\xE0 trang kh\xE1c. Kh\xF4ng b\xE1o thi\u1EBFu ph\u1EA7n \u0111\xE3 ghi cho c\xF9ng \u0111\u1EA1i l\u01B0\u1EE3ng.",
+    "Sai \u0111\u01A1n v\u1ECB: INCORRECT. Thi\u1EBFu t\xEAn, \u0111\u01A1n v\u1ECB ho\u1EB7c \u0111i\u1EC1u ki\u1EC7n: g\u1ED9p \u0111\xFAng m\u1ED9t PARTIALLY_CORRECT cho m\u1ED7i c\xF4ng th\u1EE9c/\u0111o\u1EA1n, li\u1EC7t k\xEA \u0111\u1EE7 bi\u1EBFn v\xE0 ph\u1EA7n thi\u1EBFu; kh\xF4ng t\xE1ch t\u1EEBng bi\u1EBFn, kh\xF4ng t\u1EA1o MISSING. Ti\xEAu ch\xED li\xEAn quan: PARTIALLY_COVERED."
+  ].join(" ");
+}
+var motionQuantities = {
+  s: ["qu\xE3ng \u0111\u01B0\u1EDDng", "m"],
+  x: ["t\u1ECDa \u0111\u1ED9", "m"],
+  x0: ["t\u1ECDa \u0111\u1ED9 ban \u0111\u1EA7u", "m"],
+  v: ["v\u1EADn t\u1ED1c", "m/s"],
+  t: ["th\u1EDDi gian", "s"]
+};
+var motionFormula = /(?<![\p{L}\p{N}_])(?:s\s*=\s*v\s*[+·.×*]?\s*t|x\s*=\s*x(?:_?0|₀)\s*\+\s*v\s*[.·×*]?\s*t|v\s*=\s*s\s*\/\s*t)(?![\p{L}\p{N}_])/gu;
+var concentrationFormula = /\bC(?:_?M)?\s*=\s*n\s*\/\s*V\b/g;
+var unitToken = String.raw`(?:m/s2|m/s|km/h|kg|km|cm|m|s|ms|min|h|mol/L|mol/dm3|mol[.· ]+L[−-]1|g/mol|g/L|mol|L|g)(?![\p{L}\p{N}/])`;
+function readQuantity(text, symbol, name) {
+  const key = String.raw`(?<![\p{L}\p{N}_/(\[])${symbol}(?![\p{L}\p{N}_])`;
+  const words = String.raw`(?: (?!và )\p{L}{2,}){0,5}`;
+  const label = ` *[:\u2013-]?${words} *${name}`;
+  const bracketed = String.raw` *[(\[] *${unitToken} *[)\]]`;
+  const hasName = new RegExp(`${key}(?:${bracketed})?${label}|${name}${words} *:? *${key}`, "iu").test(text);
+  const owner = `(?:${key}(?:${label}${words})?|${name})`;
+  const unitLabel = String.raw`(?:đơn vị|tính bằng|tính theo) *(?:là|:)?`;
+  const marker = String.raw`(?:[(\[] *(?:${unitLabel})?|(?:,? *${unitLabel}|= *\d+(?:[.,]\d+)?) *[(\[]?)`;
+  const declared = new RegExp(`${owner} *${marker} *(${unitToken})`, "iu").exec(text)?.[1];
+  return { hasName, declared };
+}
+function applyFormulaRubric(claims, fullText) {
+  const text = fullText.normalize("NFKC").replace(/x_0/g, "x0").replace(/tốc độ/gi, "v\u1EADn t\u1ED1c").replace(/toạ độ/gi, "t\u1ECDa \u0111\u1ED9").replace(/ *\/ */g, "/").replace(/[$]/g, "").replace(/[ \t]+/g, " ").replace(motionFormula, (formula) => formula[0]).replace(concentrationFormula, "C_M");
+  return claims.map((claim) => {
+    const { subject, sourceText, evaluationStatus } = claim;
+    if (!sourceText || !["CORRECT", "PARTIALLY_CORRECT", "INCORRECT"].includes(evaluationStatus)) return claim;
+    const formula = subject === "vat_ly" ? sourceText.match(motionFormula)?.[0] : subject === "hoa_hoc" ? sourceText.match(concentrationFormula)?.[0] ?? sourceText.match(/\bC_?M\s*=\s*\d+(?:[.,]\d+)?/)?.[0] : void 0;
+    if (!formula) return claim;
+    const missing = [];
+    const wrong = [];
+    const addition = evaluationStatus !== "INCORRECT" && formula.startsWith("s") && formula.includes("+");
+    if (subject === "hoa_hoc") {
+      const { declared } = readQuantity(text, "C(?:_?M)?", "n\u1ED3ng \u0111\u1ED9 mol");
+      if (!declared) missing.push("n\u1ED3ng \u0111\u1ED9 mol (mol/L)");
+      else if (!/^mol(?:\/(?:L|dm3)|[.· ]+L[−-]1)$/i.test(declared) && declared !== "M") wrong.push(`C_M: ${declared} \u2192 mol/L`);
+    } else {
+      const symbols = formula.startsWith("x") ? ["x", "x0", "v", "t"] : ["s", "v", "t"];
+      for (const symbol of symbols) {
+        const [name, unit] = motionQuantities[symbol];
+        const { hasName, declared } = readQuantity(text, symbol, name);
+        if (declared && declared !== unit) wrong.push(`${symbol}: ${declared} \u2192 ${unit}`);
+        if (!hasName || !declared) missing.push(`${symbol}: ${[!hasName && name, !declared && `(${unit})`].filter(Boolean).join(" ")}`);
+      }
+    }
+    if (!addition && !wrong.length && !missing.length) return claim;
+    const fix = [
+      addition && "Sai ph\xE9p to\xE1n: s=v+t \u2192 s=v.t",
+      wrong.length && `Sai \u0111\u01A1n v\u1ECB: ${wrong.join(", ")}`,
+      missing.length && `C\u1EA7n b\u1ED5 sung: ${missing.join(", ")}`
+    ].filter(Boolean).join(". ");
+    const merge = (previous) => {
+      if (!previous) return fix;
+      return previous.includes(fix) ? previous : `${previous} ${fix}`;
+    };
+    const explanation = evaluationStatus === "CORRECT" && !claim.shortFix ? fix : merge(claim.explanation);
+    if (evaluationStatus === "INCORRECT") return { ...claim, explanation };
+    return {
+      ...claim,
+      evaluationStatus: addition || wrong.length ? "INCORRECT" : "PARTIALLY_CORRECT",
+      errorSpan: claim.errorSpan || formula,
+      explanation,
+      shortFix: merge(claim.shortFix),
+      suggestedFix: merge(claim.suggestedFix),
+      correctKnowledge: merge(claim.correctKnowledge)
+    };
+  });
+}
 function normalizeConceptKey(text) {
   return (text || "").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 }
@@ -7242,7 +7415,8 @@ function synthesizeMissingClaimsFromCoverage(params) {
     if (!cov || cov.status !== "MISSING") continue;
     const concept = (cov.concept || "").trim();
     if (!concept) continue;
-    if (outClaims.some((existing) => isCoverageItemRepresentedByClaim(cov, existing))) {
+    const anchor = orderedBlocks.find((b) => b.blockId === cov.anchorBlockId);
+    if (outClaims.some((existing) => anchor ? existing.evaluationStatus === "MISSING" && existing.blockId === anchor.blockId && existing.concept === concept : isCoverageItemRepresentedByClaim(cov, existing))) {
       continue;
     }
     const conceptTokens = Array.from(new Set(extractAcademicContextTokens(concept)));
@@ -7250,9 +7424,10 @@ function synthesizeMissingClaimsFromCoverage(params) {
     const additionTokens = Array.from(
       new Set(extractAcademicContextTokens(cov.suggestedAddition || ""))
     );
-    let bestBlock;
+    let bestBlock = anchor;
     let bestScore = 0;
     for (const b of orderedBlocks) {
+      if (anchor) break;
       let score = 0;
       for (const tok of conceptTokens) {
         if (b.tokens.has(tok)) score += 3;
@@ -7511,6 +7686,59 @@ function anchorClaimsAndBuildAnnotations(params) {
   };
 }
 
+// src/core/documentSections.ts
+var HEADING = /^(?:(?:phần|bài|mục|chương|chủ đề)\s+(?:\d+|[ivxlcdm]+)(?=\s|[:.)–—-]|$)\s*[:.)–—-]?|(?:\d+|[ivxlcdm]+)[.:)](?=\s|$))\s*/i;
+function documentHeadings(text) {
+  return text.normalize("NFC").split(/\r\n?|\n/).map((line) => line.trim()).filter((line) => HEADING.test(line));
+}
+function scopeSample(text, headings = documentHeadings(text)) {
+  if (text.length <= 1800) return text;
+  return [text.slice(0, 900), ...headings, text.slice(-900)].join("\n");
+}
+function documentSections(pages) {
+  const sections = [];
+  let current;
+  for (const page of pages) {
+    for (const block of page.blocks) {
+      for (const raw of block.extractedText.normalize("NFC").split(/\r\n?|\n/)) {
+        const line = raw.trim();
+        const prefix = line.match(HEADING);
+        if (prefix) {
+          const title = line.slice(prefix[0].length);
+          current = {
+            heading: line,
+            anchor: block,
+            blockIds: /* @__PURE__ */ new Set([block.blockId]),
+            // An equation or a complete sentence may follow the number on the same line.
+            hasContent: /[=≈≠≤≥]|[^.\s]\.$|\[KHÔNG NHÌN RÕ\]/i.test(title)
+          };
+          sections.push(current);
+        } else if (current) {
+          current.blockIds.add(block.blockId);
+          if (/[^\s.…·_]/u.test(line)) current.hasContent = true;
+        }
+      }
+    }
+  }
+  return sections;
+}
+function sectionCoverage(sections, claims) {
+  return sections.map(({ heading, blockIds, hasContent, anchor }, index) => {
+    const related = claims.filter((c) => c.blockId && blockIds.has(c.blockId) || c.blockIds?.some((id) => blockIds.has(id)));
+    const complete = related.length > 0 && related.every((c) => c.evaluationStatus === "CORRECT");
+    return {
+      itemId: `section_${index + 1}`,
+      concept: heading,
+      chapter: heading,
+      importanceWeight: 2,
+      status: !hasContent ? "MISSING" : complete ? "COVERED" : "PARTIALLY_COVERED",
+      suggestedAddition: hasContent ? "" : "B\u1ED5 sung n\u1ED9i dung cho m\u1EE5c \u0111ang \u0111\u1EC3 tr\u1ED1ng.",
+      referenceExcerpt: "",
+      ...!hasContent ? { anchorBlockId: anchor.blockId } : {}
+    };
+  });
+}
+
 // src/core/uploadBatching.ts
 var MAX_IMAGE_UPLOAD_MB = 5;
 var MAX_DOCUMENT_UPLOAD_MB = 4;
@@ -7678,8 +7906,9 @@ function inferGradeAndSubjectFromFileNames(fileNames) {
 }
 function inferScopeFromContentHeuristic(sampleText, fallbackTitle = "T\xE0i li\u1EC7u \xF4n t\u1EADp") {
   const cleanTitle = (fallbackTitle || "T\xE0i li\u1EC7u \xF4n t\u1EADp").replace(/\.[^.]+$/, "").trim() || "T\xE0i li\u1EC7u \xF4n t\u1EADp";
+  const chapterHints = documentHeadings(sampleText || "");
   const snippet = `${cleanTitle}
-${(sampleText || "").slice(0, 2600)}`;
+${scopeSample(sampleText || "", chapterHints)}`;
   const normalized = normalizeVietnameseTokenText(snippet);
   let detectedGrade = "10";
   const gradeMatch = normalized.match(/\b(?:lop|khoi|chuong trinh|sgk|on tap|de kiem tra|de thi)\s*(10|11|12)\b/) || normalized.match(/\b(?:toan|vat ly|vat li|hoa hoc|sinh hoc|ngu van|tieng anh|lich su|dia ly|tin hoc|gdkt pl|gdcd)\s*(10|11|12)\b/);
@@ -7702,7 +7931,6 @@ ${(sampleText || "").slice(0, 2600)}`;
       bestSubject = rule.subject;
     }
   }
-  const chapterHints = (sampleText || "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length >= 6 && line.length <= 90).filter((line) => /^(chương|bài|chủ đề|phần)\s+[\dIVX]+/i.test(line)).slice(0, 3);
   return {
     suggestedGrade: detectedGrade,
     suggestedSubject: bestSubject,
@@ -7818,7 +8046,7 @@ function normalizeJsonEscapeAndControlChars(jsonCandidate) {
   return out.replace(/,\s*([}\]])/g, "$1");
 }
 var DETERMINISTIC_GRADING_SEED = 20261123;
-var GRADING_PROMPT_VERSION = "v4.9.2_official_stack";
+var GRADING_PROMPT_VERSION = "v4.9.5_formula_units";
 var MAX_STUDENT_GRADING_CHARS = 48e3;
 var MAX_TEXTBOOK_GRADING_CHARS = 24e3;
 function parseAndValidateKnowledgeEvalJson(rawText) {
@@ -8164,6 +8392,7 @@ async function generatePlainTextWithProvider(params) {
 async function runTaskWithRouter(params) {
   const cfg = params.config || getAuthoritativeAiConfigSnapshot();
   return executeRoutedAiTask({
+    grading: params.grading,
     taskType: params.taskType,
     config: cfg,
     consumeOneTimeOverride: (task) => consumeOneTimeModelOverride(task, params.idToken),
@@ -8186,30 +8415,12 @@ var OCR_FAST_TIMEOUT_MS = 22e3;
 function buildExtractedBlocksFromRawText(rawText, pageNumber, confidence) {
   return groupRawTextIntoSemanticBlocks(rawText, pageNumber, confidence);
 }
-var MAX_INLINE_SCOPE_PREFIX_ENTRIES = 50;
 var recentInlineScopeByTextHash = /* @__PURE__ */ new Map();
-var recentInlineScopeByPrefix = /* @__PURE__ */ new Map();
-function normalizeInlineScopePrefixKey(text) {
-  return (text || "").trim().replace(/\s+/g, " ").slice(0, 160);
-}
 function getInlineScopeSuggestionForText(text) {
   const trimmed = (text || "").trim();
   if (!trimmed) return null;
-  const hash = crypto7.createHash("sha256").update(trimmed.slice(0, 1200)).digest("hex");
-  const direct = recentInlineScopeByTextHash.get(hash);
-  if (direct) return direct;
-  const normalizedPrefix = normalizeInlineScopePrefixKey(trimmed);
-  if (normalizedPrefix) {
-    const byPrefix = recentInlineScopeByPrefix.get(normalizedPrefix);
-    if (byPrefix) return byPrefix;
-  }
-  const normalizedFull = trimmed.replace(/\s+/g, " ");
-  for (const [prefixKey, suggestion] of recentInlineScopeByPrefix.entries()) {
-    if (prefixKey.length >= 24 && normalizedFull.includes(prefixKey)) {
-      return suggestion;
-    }
-  }
-  return null;
+  const hash = crypto7.createHash("sha256").update(trimmed).digest("hex");
+  return recentInlineScopeByTextHash.get(hash) ?? null;
 }
 var DocumentExtractionService = class {
   static async extractFromImageBuffers(files, tokensOut, opts) {
@@ -8373,26 +8584,17 @@ var DocumentExtractionService = class {
         const heuristic = item.parsed.suggestedSubject ? null : inferScopeFromContentHeuristic(item.rawText);
         const grade = item.parsed.suggestedGrade === "11" || item.parsed.suggestedGrade === "12" ? item.parsed.suggestedGrade : item.parsed.suggestedGrade === "10" ? "10" : heuristic?.suggestedGrade || "10";
         const subject = item.parsed.suggestedSubject && item.parsed.suggestedSubject in SUBJECT_LABELS ? item.parsed.suggestedSubject : heuristic?.suggestedSubject || "khac";
-        const textHash = crypto7.createHash("sha256").update(item.rawText.slice(0, 1200)).digest("hex");
+        const textHash = crypto7.createHash("sha256").update(item.rawText.trim()).digest("hex");
         const suggestionObj = {
           suggestedGrade: grade,
           suggestedSubject: subject,
-          suggestedChapters: Array.isArray(item.parsed.suggestedChapters) && item.parsed.suggestedChapters.length > 0 ? item.parsed.suggestedChapters.slice(0, 4) : heuristic?.suggestedChapters || [],
+          suggestedChapters: Array.isArray(item.parsed.suggestedChapters) && item.parsed.suggestedChapters.length > 0 ? item.parsed.suggestedChapters : heuristic?.suggestedChapters || [],
           suggestedTitle: resolveDisplayTitleFromOcr(
             item.file.originalName,
             item.parsed.suggestedTitle
           )
         };
         recentInlineScopeByTextHash.set(textHash, suggestionObj);
-        const prefixKey = normalizeInlineScopePrefixKey(item.rawText);
-        if (prefixKey) {
-          recentInlineScopeByPrefix.delete(prefixKey);
-          recentInlineScopeByPrefix.set(prefixKey, suggestionObj);
-          if (recentInlineScopeByPrefix.size > MAX_INLINE_SCOPE_PREFIX_ENTRIES) {
-            const oldestPrefixKey = recentInlineScopeByPrefix.keys().next().value;
-            if (oldestPrefixKey) recentInlineScopeByPrefix.delete(oldestPrefixKey);
-          }
-        }
         if (recentInlineScopeByTextHash.size > 100) {
           const oldestKey = recentInlineScopeByTextHash.keys().next().value;
           if (oldestKey) recentInlineScopeByTextHash.delete(oldestKey);
@@ -8475,17 +8677,19 @@ var DocumentExtractionService = class {
 };
 var SubjectDetectionService = class {
   static async detectScope(sampleText, tokensOut, opts) {
+    const heuristicFallback = inferScopeFromContentHeuristic(sampleText);
+    const headings = heuristicFallback.suggestedChapters;
     const inlineCached = getInlineScopeSuggestionForText(sampleText);
     if (inlineCached) {
-      return inlineCached;
+      return headings.length ? { ...inlineCached, suggestedChapters: headings } : inlineCached;
     }
+    const sample = scopeSample(sampleText, headings);
     const scopePrompt = [
-      "Ph\xE2n t\xEDch \u0111o\u1EA1n ghi ch\xE9p h\u1ECDc t\u1EADp sau \u0111\u1EC3 x\xE1c \u0111\u1ECBnh \u0110\xDANG l\u1EDBp (10, 11 ho\u1EB7c 12), m\xF4n h\u1ECDc THPT, ti\xEAu \u0111\u1EC1 ng\u1EAFn v\xE0 t\u1ED1i \u0111a 3 ch\u01B0\u01A1ng/ch\u1EE7 \u0111\u1EC1 ph\xF9 h\u1EE3p.",
+      "X\xE1c \u0111\u1ECBnh \u0110\xDANG l\u1EDBp (10, 11 ho\u1EB7c 12), m\xF4n h\u1ECDc THPT, ti\xEAu \u0111\u1EC1 ng\u1EAFn v\xE0 c\xE1c ch\u01B0\u01A1ng/ch\u1EE7 \u0111\u1EC1 c\u1EE7a to\xE0n b\xE0i, k\u1EC3 c\u1EA3 m\u1EE5c b\u1ECF tr\u1ED1ng.",
       'L\u01AFU \xDD QUAN TR\u1ECCNG: X\xE1c \u0111\u1ECBnh ch\u1EE7 \u0111\u1EC1 d\u1EF1a tr\xEAn KH\xC1I NI\u1EC6M/\u0110\u1ED0I T\u01AF\u1EE2NG CH\xCDNH m\xE0 t\xE0i li\u1EC7u \u0111ang tr\xECnh b\xE0y ho\u1EB7c \u0111\u1ECBnh ngh\u0129a (v\xED d\u1EE5: n\u1EBFu \u0111o\u1EA1n v\u0103n vi\u1EBFt "Chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng \u0111\u1EC1u l\xE0..." nh\u01B0ng h\u1ECDc sinh vi\u1EBFt nh\u1EA7m chi ti\u1EBFt b\xEAn trong th\xE0nh "t\u1ED1c \u0111\u1ED9 thay \u0111\u1ED5i", ch\u1EE7 \u0111\u1EC1 V\u1EAAN L\xC0 "Chuy\u1EC3n \u0111\u1ED9ng th\u1EB3ng \u0111\u1EC1u", TUY\u1EC6T \u0110\u1ED0I KH\xD4NG b\u1ECB l\u1ED7i sai c\u1EE7a h\u1ECDc sinh \u0111\xE1nh l\u1EEBa sang ch\u01B0\u01A1ng kh\xE1c nh\u01B0 "Chuy\u1EC3n \u0111\u1ED9ng bi\u1EBFn \u0111\u1ED5i").',
       "",
-      fencePromptData(sampleText.slice(0, 1800))
+      fencePromptData(sample)
     ].join("\n");
-    const heuristicFallback = inferScopeFromContentHeuristic(sampleText);
     try {
       const { data: parsed } = await callWithTimeout(
         () => runTaskWithRouter({
@@ -8495,7 +8699,7 @@ var SubjectDetectionService = class {
           allowGroqRescue: false,
           overallTimeoutMs: 4e3,
           maxFallbackRetries: 0,
-          cacheInput: { sample: sampleText.slice(0, 1500), rev: "v4_3provider_topic_strict" },
+          cacheInput: { textHash: crypto7.createHash("sha256").update(sampleText).digest("hex"), rev: "v5_document_sections" },
           runWithModel: async (modelId) => generateJsonWithProvider({
             modelId,
             prompt: scopePrompt,
@@ -8514,7 +8718,7 @@ var SubjectDetectionService = class {
       return {
         suggestedGrade: grade,
         suggestedSubject: subject,
-        suggestedChapters: Array.isArray(parsed.suggestedChapters) && parsed.suggestedChapters.length > 0 ? parsed.suggestedChapters.slice(0, 5) : heuristicFallback.suggestedChapters,
+        suggestedChapters: headings.length || !Array.isArray(parsed.suggestedChapters) ? headings : parsed.suggestedChapters,
         suggestedTitle: parsed.suggestedTitle?.trim() || heuristicFallback.suggestedTitle
       };
     } catch {
@@ -8582,6 +8786,7 @@ var KnowledgeAnalysisService = class {
     const ANALYSIS_HARD_BUDGET_MS = 24e4;
     const remainingBudgetMs = (reserveMs = 0) => Math.max(0, ANALYSIS_HARD_BUDGET_MS - (Date.now() - analysisStartMs) - reserveMs);
     const pages = normalizePagesForCanonicalGrading(rawPages);
+    const sections = documentSections(pages);
     const textbookReferenceId = (rawTextbookReferenceId || "").trim();
     const textbookTitle = (rawTextbookTitle || "").trim().normalize("NFC");
     const selectedChapters = Array.from(
@@ -8633,7 +8838,7 @@ ${blocksStr}`;
       maxCriteria: 24
     });
     const hasIndexedTextbookChunks = retrievedHits.length > 0;
-    const rubricMode = fixedRubric.criteria.length > 0 ? "fixed_textbook_rubric" : selectedChapters.length > 0 || scope.trim().length > 0 ? "scope_guided" : "unscoped";
+    const rubricMode = fixedRubric.criteria.length > 0 ? "fixed_textbook_rubric" : sections.length > 0 || selectedChapters.length > 0 || scope.trim().length > 0 ? "scope_guided" : "unscoped";
     const textbookContext = retrievedHits.length > 0 ? retrievedHits.map(
       (h) => `[chunkId=${h.chunk.chunkId} | Trang ${h.chunk.pageNumber} | ${h.chunk.chapter} - ${h.chunk.lesson} | ${h.chunk.sectionTitle}]
 ${h.chunk.content}`
@@ -8646,6 +8851,7 @@ ${h.chunk.content}`
     const truncationApplied = studentTruncated || textbookTruncated;
     const studentSlice = formattedStudentBlocks.slice(0, MAX_STUDENT_GRADING_CHARS);
     const textbookSlice = textbookContext.slice(0, MAX_TEXTBOOK_GRADING_CHARS);
+    const notationChecks = notationRubric(subject);
     const rubricSection = rubricMode === "fixed_textbook_rubric" ? [
       "=== RUBRIC KI\u1EC2M \u0110\u1ECANH \u0110\u1ED8 \u0110\u1EA6Y \u0110\u1EE6 C\u1ED0 \u0110\u1ECANH (\u0110\xC3 KH\xD3A TR\u01AF\u1EDAC KHI CH\u1EA4M) ===",
       fencePromptData(formatFixedRubricForPrompt(fixedRubric)),
@@ -8657,7 +8863,24 @@ ${h.chunk.content}`
       const readOnlyContext = (promptOpts?.readOnlyContext || "").trim();
       const assignedBlockIds = promptOpts?.assignedBlockIds || [];
       const effectiveTextbook = promptOpts?.clusterTextbookSlice ?? textbookSlice;
-      const isScopedCluster = assignedBlockIds.length > 0;
+      if (assignedBlockIds.length) {
+        const criteria = fixedRubric.criteria.map((c) => `${c.criterionId}: ${c.concept}`).join("\n");
+        return [
+          `Ki\u1EC3m \u0111\u1ECBnh nghi\xEAm kh\u1EAFc ${subjectName} l\u1EDBp ${grade}, ${partNote}. Ch\u1EA5m m\u1ECDi m\u1EC7nh \u0111\u1EC1 ch\u1EC9 trong ph\u1EA7n giao. B\u1ECF nh\xE3n v\xE0 ti\xEAu \u0111\u1EC1 tr\u1ED1ng (m\xE1y ch\u1EE7 t\u1EF1 x\u1EED l\xFD).`,
+          "T\u1EF1 t\xEDnh l\u1EA1i t\u1EEBng v\xED d\u1EE5, ki\u1EC3m tra d\u1EA5u, h\u1EC7 s\u1ED1, \u0111\u01A1n v\u1ECB, \u0111\u1ECBnh ngh\u0129a, c\xFA ph\xE1p v\xE0 \u0111i\u1EC1u ki\u1EC7n bi\xEAn. Sai b\u1EA3n ch\u1EA5t: INCORRECT. Thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n kh\xF4ng n\xEAu \u1EDF n\u01A1i kh\xE1c: PARTIALLY_CORRECT. C\u1EA3 hai c\u1EA7n errorSpan nguy\xEAn v\u0103n v\xE0 shortFix \u226412 t\u1EEB.",
+          notationChecks,
+          "Thi\u1EBFu ho\xE0n to\xE0n \xFD b\u1EAFt bu\u1ED9c: MISSING, kh\xF4ng b\u1ECBa errorSpan. Kh\xF4ng \u0111\u1ECDc r\xF5 ho\u1EB7c ocrConf <0.65: OCR_UNCERTAIN. L\u1EA1c \u0111\u1EC1: OUT_OF_SCOPE. Ch\u1EC9 CORRECT khi \u0111\xFAng v\xE0 \u0111\u1EE7.",
+          "JSON n\xE9n. M\u1ED7i claim: blockId, sourceText nguy\xEAn v\u0103n \u2264100 k\xFD t\u1EF1, concept, importanceWeight (1 ph\u1EE5, 2 th\u01B0\u1EDDng, 3 c\u1ED1t l\xF5i). Ch\u1EC9 th\xEAm matchedChunkId n\u1EBFu \u0111\xFAng SGK. V\u1EDBi CORRECT b\u1ECF tr\u01B0\u1EDDng gi\u1EA3i th\xEDch v\xE0 s\u1EEDa l\u1ED7i. V\u1EDBi l\u1ED7i: explanation \u226415 t\u1EEB, correctKnowledge \u226418 t\u1EEB. Kh\xF4ng l\u1EB7p trang, ch\u01B0\u01A1ng, tr\u01B0\u1EDDng r\u1ED7ng.",
+          criteria || !sections.length ? "coverageItems: \u0111\xE1nh gi\xE1 t\u1EEBng ti\xEAu ch\xED (ho\u1EB7c \xFD ch\xEDnh) COVERED, PARTIALLY_COVERED ho\u1EB7c MISSING." : "",
+          criteria ? fencePromptData(criteria) : "",
+          readOnlyContext ? `Ng\u1EEF c\u1EA3nh ch\u1EC9 \u0111\u1ECDc, kh\xF4ng ch\u1EA5m:
+${fencePromptData(readOnlyContext)}` : "",
+          `Ph\u1EA7n giao [${assignedBlockIds.join(", ")}]:
+${fencePromptData(studentBodyText)}`,
+          hasIndexedTextbookChunks ? `SGK:
+${fencePromptData(effectiveTextbook)}` : "Theo chu\u1EA9n GDPT 2018, kh\xF4ng b\u1ECBa d\u1EABn ch\u1EE9ng."
+        ].filter(Boolean).join("\n");
+      }
       return [
         "VAI TR\xD2: Chuy\xEAn gia ph\u1EA3n bi\u1EC7n & ki\u1EC3m \u0111\u1ECBnh ki\u1EBFn th\u1EE9c THPT Vi\u1EC7t Nam (StudyCheck AI).",
         "NGUY\xCAN T\u1EAEC T\u1ED0I TH\u01AF\u1EE2NG \u2014 CH\u1ED0NG C\u1EA2 N\u1EC2: B\xE0i vi\u1EBFt c\xF3 th\u1EC3 tr\xECnh b\xE0y r\u1EA5t m\u01B0\u1EE3t m\xE0 nh\u01B0ng v\u1EABn ch\u1EE9a l\u1ED7i sai ng\u1EA7m ho\u1EB7c b\u1ECF s\xF3t \u0111i\u1EC1u ki\u1EC7n quan tr\u1ECDng. TUY\u1EC6T \u0110\u1ED0I KH\xD4NG \u0111\u1ECDc l\u01B0\u1EDBt r\u1ED3i g\u1EAFn CORRECT h\xE0ng lo\u1EA1t. Tr\u01B0\u1EDBc khi ch\u1EA5m CORRECT cho B\u1EA4T K\u1EF2 m\u1EC7nh \u0111\u1EC1 n\xE0o, B\u1EAET BU\u1ED8C t\u1EF1 ki\u1EC3m ng\u01B0\u1EE3c \u0111\u1ED9c l\u1EADp 5 tr\u1EE5c:",
@@ -8679,6 +8902,7 @@ ${h.chunk.content}`
         "- importanceWeight: 3 (\u0111\u1ECBnh ngh\u0129a/\u0111\u1ECBnh lu\u1EADt/c\xF4ng th\u1EE9c/quy t\u1EAFc c\u1ED1t l\xF5i), 2 (\u0111i\u1EC1u ki\u1EC7n/\u0111\u01A1n v\u1ECB/tr\u01B0\u1EDDng h\u1EE3p), 1 (v\xED d\u1EE5/\xFD ph\u1EE5).",
         hasIndexedTextbookChunks ? "- Ch\u1EC9 g\u1EAFn matchedChunkId/matchedPage khi c\xF3 th\u1EADt trong \u0111o\u1EA1n tr\xEDch SGK b\xEAn d\u01B0\u1EDBi; ki\u1EBFn th\u1EE9c GDPT 2018 ngo\xE0i \u0111o\u1EA1n tr\xEDch v\u1EABn ch\u1EA5m d\u1EE9t kho\xE1t nh\u01B0ng kh\xF4ng b\u1ECBa s\u1ED1 trang." : "- Ch\u01B0a c\xF3 \u0111o\u1EA1n tr\xEDch SGK: d\xF9ng chu\u1EA9n GDPT 2018 & khoa h\u1ECDc ph\u1ED5 th\xF4ng \u0111\u1EC3 ch\u1EA5m d\u1EE9t kho\xE1t, kh\xF4ng b\u1ECBa matchedChunkId/matchedPage.",
         coverageInstruction,
+        notationChecks,
         "",
         "T\u1ED0I \u01AFU TOKEN \u0110\u1EA6U RA (B\u1EAET BU\u1ED8C):",
         "- Tr\u1EA3 JSON n\xE9n h\u1EE3p l\u1EC7, b\u1ECF qua tr\u01B0\u1EDDng r\u1ED7ng/null.",
@@ -8687,20 +8911,15 @@ ${h.chunk.content}`
         "- strengths \u22643 \xFD, weaknesses \u22646 \xFD, suggestions \u22644 \xFD (m\u1ED7i \xFD 1 c\xE2u s\xFAc t\xEDch).",
         "",
         fencePromptData(`TH\xD4NG TIN B\xC0I: M\xF4n: ${subjectName} | L\u1EDBp: ${grade} | S\xE1ch: ${textbookTitle || "Chu\u1EA9n GDPT 2018"} | Ph\u1EA1m vi: ${scope || selectedChapters.join(", ") || "Theo ch\u1EE7 \u0111\u1EC1 b\xE0i l\xE0m"}.`),
-        partNote ? `PH\u1EA0M VI GIAO CH\u1EA4M: ${partNote}` : "",
-        isScopedCluster ? `KH\xD3A PH\u1EA0M VI: CH\u1EC8 t\u1EA1o claims cho \u0111\xFAng c\xE1c blockId [${assignedBlockIds.join(", ")}]. Ph\u1EA7n "NG\u1EEE C\u1EA2NH TO\xC0N B\xC0I (CH\u1EC8 \u0110\u1ECCC)" ch\u1EC9 \u0111\u1EC3 tra c\u1EE9u \u0111i\u1EC1u ki\u1EC7n xuy\xEAn trang \u2014 C\u1EA4M t\u1EA1o claim ngo\xE0i danh s\xE1ch n\xE0y, v\xE0 KH\xD4NG b\u1ECF s\xF3t m\u1EC7nh \u0111\u1EC1/c\xF4ng th\u1EE9c n\xE0o trong ph\u1EA7n \u0111\u01B0\u1EE3c giao.` : "",
         rubricSection,
-        readOnlyContext ? `=== NG\u1EEE C\u1EA2NH TO\xC0N B\xC0I (CH\u1EC8 \u0110\u1ECCC \u2014 KH\xD4NG CH\u1EA4M) ===
-${fencePromptData(readOnlyContext)}
-` : "",
-        isScopedCluster ? `=== PH\u1EA6N \u0110\u01AF\u1EE2C GIAO CH\u1EA4M (${partNote || "C\u1EE5m"}) \u2014 m\xE3 \u0111\u1EA7u d\xF2ng [pX_bY] l\xE0 blockId ===` : "=== T\xC0I LI\u1EC6U H\u1ECCC SINH (m\xE3 \u0111\u1EA7u d\xF2ng [pX_bY] l\xE0 blockId) ===",
+        "=== T\xC0I LI\u1EC6U H\u1ECCC SINH (m\xE3 \u0111\u1EA7u d\xF2ng [pX_bY] l\xE0 blockId) ===",
         fencePromptData(studentBodyText),
         "",
         "=== SGK THAM CHI\u1EBEU ===",
         fencePromptData(effectiveTextbook)
       ].filter((line) => line !== void 0 && line !== "").join("\n");
     };
-    const gradingClusters = buildAdaptiveGradingClusters(pages);
+    const gradingClusters = buildAdaptiveGradingClusters(pages, { denseBlockLimit: 8 });
     const verifyMode = process.env.AI_VERIFY_MODE?.trim().toLowerCase() || "off";
     const effectiveAdaptivePlan = {
       ...adaptivePlan,
@@ -8734,6 +8953,12 @@ ${fencePromptData(readOnlyContext)}
       clusterTextbookSlice: textbookSlice
     });
     const gradeSchemaHint = rubricMode === "fixed_textbook_rubric" ? '{"claims":[{"blockId":"p1_b1","sourcePage":1,"sourceText":"...","chapter":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","explanation":"...","correctKnowledge":"...","errorSpan":"...","contextBefore":"...","contextAfter":"...","shortFix":"...","matchedChunkId":"..."}],"coverageItems":[{"criterionId":"KT01","status":"COVERED|PARTIALLY_COVERED|MISSING","suggestedAddition":"..."}],"strengths":[{"title":"...","detail":"...","pageNumber":1}],"weaknesses":[{"title":"...","detail":"...","pageNumber":1}],"suggestions":[{"priority":1,"title":"...","description":"..."}]}' : '{"claims":[{"blockId":"p1_b1","sourcePage":1,"sourceText":"...","chapter":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","explanation":"...","correctKnowledge":"...","errorSpan":"...","contextBefore":"...","contextAfter":"...","shortFix":"...","matchedChunkId":"...","matchedPage":1}],"coverageItems":[{"criterionId":"KT01","concept":"...","chapter":"...","importanceWeight":1|2|3,"status":"COVERED|PARTIALLY_COVERED|MISSING|OUT_OF_SCOPE","suggestedAddition":"...","matchedChunkId":"..."}],"strengths":[{"title":"...","detail":"...","pageNumber":1}],"weaknesses":[{"title":"...","detail":"...","pageNumber":1}],"suggestions":[{"priority":1,"title":"...","description":"..."}]}';
+    const clusterSchema = [
+      '{"claims":[{"blockId":"p1_b1","sourceText":"...","concept":"...","importanceWeight":2,"evaluationStatus":"CORRECT","errorSpan":"...","shortFix":"...","explanation":"...","correctKnowledge":"...","matchedChunkId":"..."}]',
+      fixedRubric.criteria.length ? ',"coverageItems":[{"criterionId":"KT01","status":"COVERED"}]' : sections.length ? "" : ',"coverageItems":[{"concept":"...","chapter":"...","status":"COVERED"}]',
+      "}"
+    ].join("");
+    const estimatedTokens = (prompt, schema) => Math.ceil(Buffer.byteLength(prompt + schema, "utf8") / 3) + 100;
     const adaptiveModeKey = gradingClusters.length >= 2 ? `split_3tier_${gradingClusters.length}clusters` : "single_3tier_1cluster";
     const fullStudentTextHash = crypto7.createHash("sha256").update(formattedStudentBlocks, "utf8").digest("hex");
     const fullPromptHash = crypto7.createHash("sha256").update(analysisPrompt, "utf8").digest("hex");
@@ -8764,18 +8989,21 @@ ${fencePromptData(readOnlyContext)}
       groq: rawConfiguredProviders.groq && !isProviderCoolingDown("groq")
     };
     const configuredProviders = healthyConfiguredProviders.gemini || healthyConfiguredProviders.groq ? healthyConfiguredProviders : rawConfiguredProviders;
+    const blockedUntil = /* @__PURE__ */ new Map();
     const runGradeSlot = async (slotParams) => {
-      const slotDeadlineMs = typeof slotParams.overallTimeoutMs === "number" && slotParams.overallTimeoutMs > 0 ? Date.now() + slotParams.overallTimeoutMs : null;
+      const overallTimeoutMs = Math.min(34e3, remainingBudgetMs(8e3));
+      if (overallTimeoutMs < 2500) throw new Error("AI_TIMEOUT: H\u1EBFt th\u1EDDi gian ch\u1EA5m c\u1EE5m.");
       return runTaskWithRouter({
         taskType: "knowledge_analysis",
+        grading: { clusterId: slotParams.partKey, canSplit: slotParams.canSplit, blockedUntil },
         config: effectiveConfig,
         idToken,
         strictModelLock: effectiveStrictModelLock,
         allowCrossProviderRescue: true,
         groqRescueModelId: GROQ_GRADE_FALLBACK_MODEL,
-        preferredPrimaryModelId: slotParams.preferredPrimaryModelId || resolvedPrimaryModel,
-        preferredFallbackModelId: slotParams.preferredFallbackModelId || resolvedFallbackModel,
-        overallTimeoutMs: slotParams.overallTimeoutMs,
+        preferredPrimaryModelId: resolvedPrimaryModel,
+        preferredFallbackModelId: resolvedFallbackModel,
+        overallTimeoutMs,
         maxFallbackRetries: 0,
         primary429RetryBackoffMs: 2500,
         extractExecutionMeta: (res) => ({
@@ -8785,6 +9013,7 @@ ${fencePromptData(readOnlyContext)}
         cacheInput: {
           promptVersion: GRADING_PROMPT_VERSION,
           partKey: slotParams.partKey,
+          promptHash: crypto7.createHash("sha256").update(slotParams.promptText).digest("hex"),
           inputHash,
           fullStudentTextHash,
           rubricHash: fixedRubric.rubricHash,
@@ -8796,18 +9025,12 @@ ${fencePromptData(readOnlyContext)}
           hasLowConfidenceOcrBlock
         },
         runWithModel: async (modelId) => {
-          const remainingForSlot = slotDeadlineMs !== null ? slotDeadlineMs - Date.now() : null;
-          if (remainingForSlot !== null && remainingForSlot < 2500) {
-            throw new Error("AI_TIMEOUT: H\u1EBFt ng\xE2n s\xE1ch th\u1EDDi gian cho c\u1EE5m ki\u1EC3m \u0111\u1ECBnh n\xE0y.");
-          }
-          const hopTimeoutMs = remainingForSlot !== null ? Math.max(3500, Math.min(slotParams.timeoutMs ?? 16e3, remainingForSlot - 250)) : slotParams.timeoutMs ?? 18e3;
           return generateJsonWithProviderDetailed({
             modelId,
             prompt: slotParams.promptText,
-            documentChars: slotParams.documentChars,
-            thinkingTier: slotParams.thinkingTier,
+            thinkingTier: "low",
             maxOutputTokens: slotParams.maxOutputTokens,
-            timeoutMs: hopTimeoutMs,
+            timeoutMs: isGeminiLiteModel(modelId) ? 14500 : 2e4,
             temperature: 0,
             seed: DETERMINISTIC_GRADING_SEED,
             strictModelLock: effectiveStrictModelLock,
@@ -8816,228 +9039,135 @@ ${fencePromptData(readOnlyContext)}
             slot: slotParams.slot,
             tokensOut,
             fallbackJson: '{"claims":[],"coverageItems":[],"strengths":[],"weaknesses":[],"suggestions":[]}',
-            groqSchemaHint: gradeSchemaHint
+            groqSchemaHint: slotParams.schema
           });
         }
       });
     };
     const gradeStageStartMs = Date.now();
     let clusterRetrieveMs = 0;
-    let primaryRoutedResult;
-    let rawEval;
-    let anyGradeUsedFallback = false;
-    const gradeModelsUsed = [];
-    let verificationIncomplete = false;
-    const gradeProvidersUsed = [];
-    if (gradingClusters.length >= 2) {
-      const slot1Primary = resolvedPrimaryModel;
-      const slot1Fallback = resolvedFallbackModel;
-      const slot2Primary = resolvedPrimaryModel;
-      const slot2Fallback = resolvedFallbackModel;
-      const buildClusterPrompt = (targetBlocks, label) => {
-        const assignedBlockIds = targetBlocks.map((b) => b.blockId);
-        const clusterText = targetBlocks.map((b) => b.text).join("\n");
-        const clusterRetrieveStartMs = Date.now();
-        const clusterHits = referenceChunks.length > 0 ? retrieveRelevantChunks(clusterText, referenceChunks, {
-          referenceId: textbookReferenceId || void 0,
-          selectedChapters: selectedChapters.length > 0 ? selectedChapters : void 0,
-          topK: 5
-        }) : [];
-        clusterRetrieveMs += Date.now() - clusterRetrieveStartMs;
-        const effectiveHits = clusterHits.length > 0 ? clusterHits : retrievedHits.slice(0, 5);
-        const clusterTextbookSlice = effectiveHits.length > 0 ? effectiveHits.map(
-          (h) => `[chunkId=${h.chunk.chunkId} | Trang ${h.chunk.pageNumber} | ${h.chunk.chapter} - ${h.chunk.lesson} | ${h.chunk.sectionTitle}]
+    const incompleteClusters = [];
+    const emptySections = sections.filter((s) => !s.hasContent);
+    const isEmptyHeading = (text) => emptySections.some((s) => s.heading === text.trim());
+    const blockMap = new Map(pages.flatMap((p) => p.blocks.map((b) => [b.blockId, b])));
+    const buildClusterPrompt = (targetBlocks, label) => {
+      const assignedBlockIds = targetBlocks.map((b) => b.blockId);
+      const clusterText = targetBlocks.map((b) => b.text).join("\n");
+      const clusterRetrieveStartMs = Date.now();
+      const clusterHits = referenceChunks.length > 0 ? retrieveRelevantChunks(clusterText, referenceChunks, {
+        referenceId: textbookReferenceId || void 0,
+        selectedChapters: selectedChapters.length > 0 ? selectedChapters : void 0,
+        topK: 5
+      }) : [];
+      clusterRetrieveMs += Date.now() - clusterRetrieveStartMs;
+      const effectiveHits = clusterHits.length > 0 ? clusterHits : retrievedHits.slice(0, 5);
+      const clusterTextbookSlice = effectiveHits.length > 0 ? effectiveHits.map(
+        (h) => `[chunkId=${h.chunk.chunkId} | Trang ${h.chunk.pageNumber} | ${h.chunk.chapter} - ${h.chunk.lesson} | ${h.chunk.sectionTitle}]
 ${h.chunk.content}`
-        ).join("\n\n").slice(0, 3200) : textbookSlice.slice(0, 2200);
-        const readOnlyContext = buildCompactReadOnlyContext(pages, assignedBlockIds, 1400);
-        const formattedTarget = formatClusterBlocksForPrompt(
-          targetBlocks,
-          ocrConfirmed,
-          OCR_BLOCK_LOW_CONFIDENCE_THRESHOLD
-        );
-        const promptText = buildGradingPrompt(formattedTarget, {
-          partNote: label,
-          readOnlyContext,
-          assignedBlockIds,
-          clusterTextbookSlice
-        });
-        return { promptText, documentChars: formattedTarget.length };
-      };
-      const slotModelsFor = (slot) => slot === 1 ? { primary: slot1Primary, fallback: slot1Fallback } : { primary: slot2Primary, fallback: slot2Fallback };
-      const clusterPayloadsByIndex = new Array(
-        gradingClusters.length
-      ).fill(null);
-      const clusterErrors = [];
-      const clusterOutputTokens = GRADING_CLUSTER_OUTPUT_TOKENS;
-      for (let waveStart = 0; waveStart < gradingClusters.length; waveStart += 2) {
-        const waveClusters = gradingClusters.slice(waveStart, waveStart + 2);
-        const wavePerHopTimeout = waveStart === 0 ? 95e3 : 8e4;
-        const waveOverallTimeout = Math.min(
-          waveStart === 0 ? 11e4 : 95e3,
-          Math.max(25e3, remainingBudgetMs(1e4))
-        );
-        const waveOutcomes = await Promise.allSettled(
-          waveClusters.map(async (cluster) => {
-            const models = slotModelsFor(cluster.slot);
-            const res = await runGradeSlot({
-              ...buildClusterPrompt(cluster.blocks, cluster.label),
-              preferredPrimaryModelId: models.primary,
-              preferredFallbackModelId: models.fallback,
-              slot: cluster.slot,
-              partKey: `split_${cluster.clusterId}_s${cluster.slot}`,
-              maxOutputTokens: clusterOutputTokens,
-              thinkingTier: "low",
-              timeoutMs: wavePerHopTimeout,
-              overallTimeoutMs: waveOverallTimeout
-            });
-            return { cluster, res };
-          })
-        );
-        const followUpJobs = [];
-        for (let i = 0; i < waveClusters.length; i += 1) {
-          const cluster = waveClusters[i];
-          const outcome = waveOutcomes[i];
-          const alternateSlot = cluster.slot === 1 ? 2 : 1;
-          const alternateModels = slotModelsFor(alternateSlot);
-          if (outcome.status === "fulfilled") {
-            const { res } = outcome.value;
-            if (!primaryRoutedResult) primaryRoutedResult = res;
-            if (res.usedFallback) anyGradeUsedFallback = true;
-            gradeModelsUsed.push(res.actualModel);
-            gradeProvidersUsed.push(detectProviderIdFromModel(res.actualModel));
-            const fencedClaims = filterClaimsToAssignedCluster(
-              res.data.data.claims || [],
-              cluster.blockIds,
-              cluster.pageNumbers
-            );
-            const coverage = findUncoveredGradableBlocks(
-              cluster.blocks,
-              fencedClaims,
-              isNonGradableLeadInClaim
-            );
-            clusterPayloadsByIndex[cluster.index] = {
-              ...res.data.data,
-              claims: fencedClaims
-            };
-            if (coverage.needsCompensation && coverage.uncoveredBlocks.length > 0) {
-              const missingPages = Array.from(
-                new Set(coverage.uncoveredBlocks.map((b) => b.pageNumber))
-              ).sort((a, b) => a - b);
-              followUpJobs.push({
-                kind: "compensation",
-                clusterIndex: cluster.index,
-                clusterId: cluster.clusterId,
-                label: `Ch\u1EA5m b\xF9 ph\u1EA7n b\u1ECB b\u1ECF s\xF3t (${cluster.label})`,
-                targetBlocks: coverage.uncoveredBlocks,
-                targetPages: missingPages,
-                alternateSlot,
-                alternateModels
-              });
-            }
-          } else {
-            clusterErrors.push(outcome.reason);
-            followUpJobs.push({
-              kind: "retry",
-              clusterIndex: cluster.index,
-              clusterId: cluster.clusterId,
-              label: `${cluster.label} (ch\u1EA5m b\xF9 t\u1EF1 \u0111\u1ED9ng)`,
-              targetBlocks: cluster.blocks,
-              targetPages: cluster.pageNumbers,
-              alternateSlot,
-              alternateModels
-            });
-          }
-        }
-        if (followUpJobs.length > 0 && remainingBudgetMs(8500) >= 5500) {
-          const followUpHopTimeout = Math.min(6e4, Math.max(15e3, remainingBudgetMs(7500)));
-          const followUpOverallTimeout = Math.min(7e4, Math.max(15e3, remainingBudgetMs(6500)));
-          await Promise.allSettled(
-            followUpJobs.map(async (job) => {
-              try {
-                const jobRes = await runGradeSlot({
-                  ...buildClusterPrompt(job.targetBlocks, job.label),
-                  preferredPrimaryModelId: job.alternateModels.primary,
-                  preferredFallbackModelId: job.alternateModels.fallback,
-                  slot: job.alternateSlot,
-                  partKey: `${job.kind === "compensation" ? "comp" : "retry"}_${job.clusterId}_s${job.alternateSlot}`,
-                  maxOutputTokens: job.kind === "compensation" ? GRADING_COMPENSATION_OUTPUT_TOKENS : clusterOutputTokens,
-                  thinkingTier: "low",
-                  timeoutMs: followUpHopTimeout,
-                  overallTimeoutMs: followUpOverallTimeout
-                });
-                if (!primaryRoutedResult) primaryRoutedResult = jobRes;
-                if (jobRes.usedFallback) anyGradeUsedFallback = true;
-                gradeModelsUsed.push(jobRes.actualModel);
-                gradeProvidersUsed.push(detectProviderIdFromModel(jobRes.actualModel));
-                const jobFencedClaims = filterClaimsToAssignedCluster(
-                  jobRes.data.data.claims || [],
-                  job.targetBlocks.map((b) => b.blockId),
-                  job.targetPages
-                );
-                const existingPayload = clusterPayloadsByIndex[job.clusterIndex];
-                if (existingPayload && job.kind === "compensation") {
-                  clusterPayloadsByIndex[job.clusterIndex] = mergeClusterGradings([
-                    existingPayload,
-                    { ...jobRes.data.data, claims: jobFencedClaims }
-                  ]);
-                } else {
-                  clusterPayloadsByIndex[job.clusterIndex] = {
-                    ...jobRes.data.data,
-                    claims: jobFencedClaims
-                  };
-                }
-              } catch (jobErr) {
-                if (job.kind === "retry") {
-                  clusterErrors.push(jobErr);
-                } else {
-                  console.warn(`Targeted coverage compensation skipped for ${job.clusterId}:`, jobErr);
-                }
-              }
-            })
-          );
-        }
-      }
-      const validClusterPayloads = clusterPayloadsByIndex.filter(
-        (p) => p !== null
+      ).join("\n\n").slice(0, 1400) : textbookSlice.slice(0, 2200);
+      const readOnlyContext = buildCompactReadOnlyContext(pages, assignedBlockIds, 900);
+      const formattedTarget = formatClusterBlocksForPrompt(
+        targetBlocks,
+        ocrConfirmed,
+        OCR_BLOCK_LOW_CONFIDENCE_THRESHOLD
       );
-      if (validClusterPayloads.length === 0) {
-        throw clusterErrors[0] || new Error("GRADING_JSON_INVALID: T\u1EA5t c\u1EA3 c\xE1c c\u1EE5m ch\u1EA5m \u0111\u1EC1u th\u1EA5t b\u1EA1i.");
-      }
-      verificationIncomplete = validClusterPayloads.length < clusterPayloadsByIndex.length;
-      rawEval = mergeClusterGradings(validClusterPayloads);
-    } else {
-      const singleGradeRes = await runGradeSlot({
-        promptText: analysisPrompt,
-        documentChars: studentSlice.length,
-        preferredPrimaryModelId: resolvedPrimaryModel,
-        preferredFallbackModelId: resolvedFallbackModel,
-        slot: 1,
-        partKey: "single_grade_primary",
-        maxOutputTokens: STRICT_GRADING_MIN_OUTPUT_TOKENS,
-        thinkingTier: "low",
-        timeoutMs: 18e4,
-        overallTimeoutMs: Math.min(21e4, Math.max(45e3, remainingBudgetMs(8e3)))
+      return buildGradingPrompt(formattedTarget, {
+        partNote: label,
+        readOnlyContext,
+        assignedBlockIds,
+        clusterTextbookSlice
       });
-      primaryRoutedResult = singleGradeRes;
-      if (singleGradeRes.usedFallback) anyGradeUsedFallback = true;
-      rawEval = singleGradeRes.data.data;
-      gradeModelsUsed.push(singleGradeRes.actualModel);
-      gradeProvidersUsed.push(detectProviderIdFromModel(singleGradeRes.actualModel));
+    };
+    const jobs = [...gradingClusters];
+    const results = [];
+    let firstError;
+    const gradeJob = async (job) => {
+      const { blocks, clusterId, slot } = job;
+      const ids = blocks.map((b) => b.blockId);
+      const pageNumbers = [...new Set(blocks.map((b) => b.pageNumber))];
+      const full = gradingClusters.length === 1 && clusterId === gradingClusters[0].clusterId;
+      const prompt = full ? analysisPrompt : buildClusterPrompt(blocks, clusterId);
+      const schema = full ? gradeSchemaHint : clusterSchema;
+      const oversized = blocks.length > 8 || estimatedTokens(prompt, schema) > 4e3;
+      const halves = splitBlocksByAtomicUnits(blocks) ?? splitStudentBlocksIntoTwoHalves(blocks);
+      const canSplit = halves[1].length > 0 && (blocks.length > 1 || blocks[0].text.length > 800);
+      const enqueueHalves = () => {
+        halves.forEach((half, i) => jobs.push({
+          ...job,
+          clusterId: `${clusterId}.${i + 1}`,
+          slot: i === 0 ? slot : slot === 1 ? 2 : 1,
+          // A split paragraph still anchors to its original OCR block.
+          blocks: blocks.length === 1 ? [{ ...blocks[0], text: half[0].text }] : half
+        }));
+      };
+      if (oversized && canSplit) return enqueueHalves();
+      const compact = !full || oversized;
+      try {
+        const res = await runGradeSlot({
+          promptText: full && compact ? buildClusterPrompt(blocks, clusterId) : prompt,
+          schema: compact ? clusterSchema : schema,
+          canSplit,
+          slot,
+          partKey: clusterId,
+          maxOutputTokens: job.compensation ? GRADING_COMPENSATION_OUTPUT_TOKENS : compact ? GRADING_CLUSTER_OUTPUT_TOKENS : STRICT_GRADING_MIN_OUTPUT_TOKENS
+        });
+        const payload = res.data.data;
+        const claims2 = filterClaimsToAssignedCluster(payload.claims || [], ids, pageNumbers).filter((c) => !isEmptyHeading(c.sourceText || "")).map((c) => ({
+          ...c,
+          sourcePage: blockMap.get(c.blockId || "")?.pageNumber ?? c.sourcePage,
+          chapter: c.chapter || sections.find((s) => s.blockIds.has(c.blockId || ""))?.heading || ""
+        }));
+        const coverage = findUncoveredGradableBlocks(blocks.filter((b) => !isEmptyHeading(b.text)), claims2, isNonGradableLeadInClaim);
+        if (coverage.needsCompensation) {
+          if (job.compensation) incompleteClusters.push(clusterId);
+          else jobs.push({
+            ...job,
+            clusterId: `${clusterId}.comp`,
+            slot: slot === 1 ? 2 : 1,
+            blocks: coverage.uncoveredBlocks,
+            compensation: true
+          });
+        }
+        results.push({ job, res, payload: { ...payload, claims: claims2 } });
+      } catch (err) {
+        if (err instanceof ClusterLengthError && canSplit) return enqueueHalves();
+        throw err;
+      }
+    };
+    for (let start = 0; start < jobs.length; ) {
+      const wave = jobs.slice(start, start + 2);
+      start += wave.length;
+      const outcomes = await Promise.allSettled(wave.map(gradeJob));
+      outcomes.forEach((outcome, i) => {
+        if (outcome.status === "rejected") {
+          firstError ??= outcome.reason;
+          incompleteClusters.push(wave[i].clusterId);
+        }
+      });
     }
+    if (!results.length) {
+      throw firstError || new Error("GRADING_JSON_INVALID: T\u1EA5t c\u1EA3 c\xE1c c\u1EE5m ch\u1EA5m \u0111\u1EC1u th\u1EA5t b\u1EA1i.");
+    }
+    results.sort((a, b) => a.job.index - b.job.index || a.job.clusterId.localeCompare(b.job.clusterId));
+    const primaryRoutedResult = results[0].res;
+    const gradeModelsUsed = results.map(({ res }) => res.actualModel);
+    const gradeProvidersUsed = gradeModelsUsed.map(detectProviderIdFromModel);
+    const gradingIncomplete = incompleteClusters.length > 0;
+    let verificationIncomplete = gradingIncomplete;
+    if (gradingIncomplete) {
+      for (const { payload } of results) {
+        payload.claims = (payload.claims ?? []).filter((c) => normalizeClaimEvaluationStatus(c.evaluationStatus) !== "MISSING");
+      }
+    }
+    const rawEval = results.length === 1 ? results[0].payload : mergeClusterGradings(results.map(({ payload }) => payload));
     const filteredRawClaims = (rawEval.claims || []).filter(
       (c) => !isNonGradableLeadInClaim(c.sourceText || "")
     );
     const docHasReadableContent = hasMeaningfulReadableContent(pages);
-    if (docHasReadableContent && filteredRawClaims.length === 0) {
+    if (docHasReadableContent && filteredRawClaims.length === 0 && !emptySections.length) {
       throw new Error(
         "GRADING_JSON_INVALID: B\xE0i l\xE0m c\xF3 n\u1ED9i dung h\u1EE3p l\u1EC7 nh\u01B0ng AI kh\xF4ng tr\xEDch xu\u1EA5t \u0111\u01B0\u1EE3c m\u1EC7nh \u0111\u1EC1 ki\u1EC3m \u0111\u1ECBnh n\xE0o. H\u1EC7 th\u1ED1ng kh\xF4ng l\u01B0u b\xE1o c\xE1o r\u1ED7ng gi\u1EA3 \u2014 vui l\xF2ng ki\u1EC3m \u0111\u1ECBnh l\u1EA1i."
       );
-    }
-    const blockMap = /* @__PURE__ */ new Map();
-    for (const p of pages) {
-      for (const b of p.blocks) {
-        blockMap.set(b.blockId, b);
-      }
     }
     const chunkMap = /* @__PURE__ */ new Map();
     for (const c of referenceChunks) {
@@ -9171,6 +9301,9 @@ ${h.chunk.content}`
         };
       });
     }
+    if (gradingIncomplete) coverageItems = coverageItems.filter((item) => item.status !== "MISSING");
+    const rubricCoverage = coverageItems;
+    if (sections.length) coverageItems = sectionCoverage(sections, initialClaims);
     const uncoveredCoverageSummary = coverageItems.filter((item) => item.status === "PARTIALLY_COVERED" || item.status === "MISSING").slice(0, 12).map(
       (item) => `- [${item.status}] ${item.concept} (${item.chapter})${item.suggestedAddition ? `: ${item.suggestedAddition.slice(0, 120)}` : ""}`
     ).join("\n");
@@ -9219,6 +9352,7 @@ ${h.chunk.content}`
         "T\u1EA7ng 3 \u2014 PH\u1EA2N BI\u1EC6N & S\u0102N L\u1ED6I B\u1ECE S\xD3T \u0110\u1ED8C L\u1EACP.",
         fencePromptData(`${subjectName} l\u1EDBp ${grade}`),
         contradictionAlert,
+        notationChecks,
         '\u0110\u1ECCC K\u1EF8 "B\xC0I L\xC0M NGUY\xCAN B\u1EA2N" v\xE0 r\xE0 ng\u01B0\u1EE3c "CLAIMS \u0110\xC3 CH\u1EA4M" (m\u1EC7nh \u0111\u1EC1 CORRECT ch\u1EC9 li\u1EC7t k\xEA blockId \u0111\u1EC3 ti\u1EBFt ki\u1EC7m token \u2014 h\xE3y \u0111\u1ECDc tr\u1EF1c ti\u1EBFp text \u1EDF blockId t\u01B0\u01A1ng \u1EE9ng):',
         '1) S\u0102N L\u1ED6I SAI B\u1ECA L\u1ECCT (CORRECT \u2192 INCORRECT ho\u1EB7c claimIndex: -1): Ki\u1EC3m ng\u01B0\u1EE3c c\xF4ng th\u1EE9c (d\u1EA5u/h\u1EC7 s\u1ED1/s\u1ED1 m\u0169/sin-cos), \u0111\u01A1n v\u1ECB SI, quy \u0111\u1ED5i \u0111\u01A1n v\u1ECB/h\u1EC7 \u0111\u1EBFm, \u0111\u1ECBnh ngh\u0129a/\u0111\u1ECBnh lu\u1EADt, c\xFA ph\xE1p/ch\u1EC9 s\u1ED1 l\u1EADp tr\xECnh v\xE0 k\u1EBFt qu\u1EA3 t\xEDnh trong v\xED d\u1EE5. Sai b\u1EA3n ch\u1EA5t \u2192 th\xEAm v\xE0o "adjustments" v\u1EDBi errorSpan NGUY\xCAN V\u0102N t\u1EEB b\xE0i, shortFix \u226418 t\u1EEB, explanation, correctKnowledge, reason, evidenceBasis.',
         '2) S\u0102N L\u1ED6I THI\u1EBEU \u0110I\u1EC0U KI\u1EC6N & \xDD B\u1EAET BU\u1ED8C (CORRECT \u2192 PARTIALLY_CORRECT ho\u1EB7c claimIndex: -1): N\u1EBFu \u0111\u1ECBnh ngh\u0129a/c\xF4ng th\u1EE9c/\u0111\u1ECBnh lu\u1EADt/quy t\u1EAFc thi\u1EBFu \u0111i\u1EC1u ki\u1EC7n t\u1ED3n t\u1EA1i/\xE1p d\u1EE5ng, tr\u01B0\u1EDDng h\u1EE3p bi\xEAn, \u0111\u01A1n v\u1ECB ho\u1EB7c ph\u01B0\u01A1ng/chi\u1EC1u m\xE0 TO\xC0N B\u1ED8 B\xC0I KH\xD4NG N\xCAU \u2192 \u0111\u01B0a v\xE0o "adjustments" v\u1EDBi evaluationStatus="PARTIALLY_CORRECT", errorSpan nguy\xEAn v\u0103n v\xE0 shortFix \u226418 t\u1EEB. N\u1EBFu b\xE0i b\u1ECF s\xF3t HO\xC0N TO\xC0N \xFD/quy t\u1EAFc n\u1EC1n t\u1EA3ng theo Rubric SGK ho\u1EB7c g\u1EAFn li\u1EC1n m\u1EE5c l\xFD thuy\u1EBFt \u0111ang tr\xECnh b\xE0y \u2192 th\xEAm claimIndex: -1 v\u1EDBi evaluationStatus="MISSING", blockId li\xEAn quan, concept, explanation \u226425 t\u1EEB, correctKnowledge \u226430 t\u1EEB.',
@@ -9246,6 +9380,7 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
       try {
         const res = await runTaskWithRouter({
           taskType: "claim_validation",
+          grading: { clusterId: "verify", canSplit: false, blockedUntil },
           config: effectiveConfig,
           idToken,
           strictModelLock: false,
@@ -9278,7 +9413,7 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
               prompt: verifyPrompt,
               thinkingTier: "low",
               maxOutputTokens: STRICT_GRADING_MIN_OUTPUT_TOKENS,
-              timeoutMs: Math.max(5e3, Math.min(verifyHopTimeoutMs, remMs - 250)),
+              timeoutMs: Math.min(isGeminiLiteModel(modelId) ? 14500 : verifyHopTimeoutMs, remMs - 250),
               temperature: 0,
               seed: DETERMINISTIC_GRADING_SEED,
               strictModelLock: false,
@@ -9334,7 +9469,7 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
       if (v1.executed) {
         verifyExecutedApiCount += 1;
         if (v1.modelUsed) verifyModelsUsed.push(v1.modelUsed);
-        collectedAdjustments.push(...v1.adjustments);
+        collectedAdjustments.push(...v1.adjustments.filter((a) => !gradingIncomplete || a.evaluationStatus !== "MISSING"));
       } else {
         verificationIncomplete = true;
       }
@@ -9347,8 +9482,8 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
     verifyAdjustmentsCount = reconciliation.appliedCount;
     const verifyDurationMs = Math.max(0, Date.now() - verifyStageStartMs);
     const coverageSyncedClaims = synthesizeMissingClaimsFromCoverage({
-      claims: reconciliation.claims,
-      coverageItems,
+      claims: applyFormulaRubric(reconciliation.claims, fullText),
+      coverageItems: sections.length && fixedRubric.criteria.length ? [...coverageItems, ...rubricCoverage] : coverageItems,
       pages,
       subject,
       defaultChapter: selectedChapters[0] || scope || "To\xE0n b\u1ED9 t\xE0i li\u1EC7u"
@@ -9360,13 +9495,14 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
     });
     const claims = anchoredResult.claims;
     const annotations = anchoredResult.annotations;
+    if (sections.length) coverageItems = sectionCoverage(sections, claims);
     const modelUsed = gradeModelsUsed.length > 1 ? Array.from(new Set(gradeModelsUsed)).join(" + ") : primaryRoutedResult.actualModel;
     const hasTextbook = Boolean(textbookReferenceId && retrievedHits.length > 0);
     const hasValidScope = rubricMode !== "unscoped";
     const baseAccuracyBreakdown = calculateAccuracyScore(claims, hasTextbook);
     const completenessBreakdown = calculateCompletenessScore(coverageItems, hasValidScope, {
-      rubricMode,
-      rubricItemCount: rubricMode === "fixed_textbook_rubric" ? fixedRubric.criteria.length : coverageItems.length,
+      rubricMode: sections.length ? "scope_guided" : rubricMode,
+      rubricItemCount: coverageItems.length,
       extraObservationsCount: extraCoverageCount
     });
     const uniqueGradeModelsUsed = Array.from(new Set(gradeModelsUsed));
@@ -9392,7 +9528,7 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
     const gradingAudit = {
       requestedModel: primaryRoutedResult.requestedModel,
       actualModel: modelUsed,
-      usedFallback: primaryRoutedResult.usedFallback,
+      usedFallback: results.some(({ res }) => res.usedFallback),
       usedOverride: primaryRoutedResult.usedOverride,
       cached: primaryRoutedResult.cached,
       strictModelLock,
@@ -9402,9 +9538,9 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
       inputHash: inputHash.slice(0, 24),
       ocrTextHash,
       ocrConfirmed,
-      rubricMode,
+      rubricMode: sections.length ? "scope_guided" : rubricMode,
       ...fixedRubric.criteria.length > 0 ? { rubricHash: fixedRubric.rubricHash.slice(0, 24) } : {},
-      rubricItemCount: fixedRubric.criteria.length,
+      rubricItemCount: coverageItems.length,
       extraCoverageCount,
       chunkIds: sortedChunkIds,
       truncationApplied,
@@ -9413,6 +9549,7 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
       webGroundingEnabled: Boolean(enableWebGrounding),
       deterministicSeed: DETERMINISTIC_GRADING_SEED,
       ...verificationIncomplete ? { verificationIncomplete: true } : {},
+      ...incompleteClusters.length ? { incompleteClusters: incompleteClusters.sort() } : {},
       adaptiveApiPlan: adaptiveApiPlanAudit,
       processingTimingsMs: {
         prepMs,
@@ -11456,7 +11593,8 @@ function createApiApp(examDatabase = getAdminFirestore) {
       }
       const canonicalDocSignature = crypto8.createHash("sha256").update(
         JSON.stringify({
-          rev: "v6.4_gpt_6_sol_low_parallel_presets_and_math10",
+          rev: GRADING_PROMPT_VERSION,
+          ocrConfirmed: ocrConfirmed === true,
           configVersion: preCfg.configVersion || 1,
           activeModel: preCfg.activeModel || "",
           adaptiveThreshold: preCfg.adaptiveLongTextThresholdChars || 1500,

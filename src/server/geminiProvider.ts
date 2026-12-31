@@ -165,7 +165,7 @@ export async function executeGeminiChatCompletion(
     content: buildUserContent(effectivePrompt, params.images),
   });
 
-  const fetchLlm = createLlmFetch('gemini');
+  const fetchLlm = createLlmFetch('gemini', params.retry429BackoffMs);
   const doFetch = async (body: Record<string, unknown>) =>
     fetchLlm(String(body.model), GEMINI_API_ENDPOINT, {
       method: 'POST',
@@ -235,7 +235,7 @@ export async function executeGeminiChatCompletion(
       if (res.status === 429) {
         return {
           ok: false,
-          retryable: true,
+          retryable: !('skipProvider' in response),
           status: 429,
           error: `Gemini 429 RESOURCE_EXHAUSTED (${targetRawModel}): ${detailWithRaw}`,
         };
@@ -368,50 +368,12 @@ export async function executeGeminiChatCompletion(
       }
     }
   }
-
-  const sleepAbortable = async (ms: number): Promise<void> => {
-    if (ms <= 0) return;
-    if (params.signal?.aborted) return;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        params.signal?.removeEventListener('abort', onAbort);
-        resolve();
-      }, ms);
-      const onAbort = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      params.signal?.addEventListener('abort', onAbort, { once: true });
-    });
-  };
-
-  const retry429BackoffMs =
-    typeof params.retry429BackoffMs === 'number' && params.retry429BackoffMs > 0
-      ? params.retry429BackoffMs
-      : 0;
-
   let lastFailure: Extract<GeminiExecutionOutcome, { ok: false }> | null = null;
   let last429Failure: Extract<GeminiExecutionOutcome, { ok: false }> | null = null;
 
   for (let i = 0; i < candidateModels.length; i += 1) {
     const candidate = candidateModels[i];
-    let outcome = await attemptSingleModel(candidate);
-    if (
-      i === 0 &&
-      !outcome.ok &&
-      outcome.status === 429 &&
-      retry429BackoffMs > 0 &&
-      hasLlmBudget(params.signal, retry429BackoffMs)
-    ) {
-      console.warn(
-        `[GeminiProvider] Model ${candidate} hit 429; waiting ${retry429BackoffMs}ms before retrying once`
-      );
-      await sleepAbortable(retry429BackoffMs);
-      if (hasLlmBudget(params.signal)) {
-        outcome = await attemptSingleModel(candidate);
-      }
-    }
-
+    const outcome = await attemptSingleModel(candidate);
     if (outcome.ok) {
       return outcome;
     }
@@ -422,7 +384,7 @@ export async function executeGeminiChatCompletion(
     }
 
     const canSlideToNext =
-      i < candidateModels.length - 1 && hasLlmBudget(params.signal) &&
+      outcome.retryable && i < candidateModels.length - 1 && hasLlmBudget(params.signal) &&
       (outcome.status === 429 || outcome.status === 404);
     if (!canSlideToNext) {
       return outcome;

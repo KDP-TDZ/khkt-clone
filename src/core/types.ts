@@ -231,6 +231,7 @@ export interface GradingAuditMetadata {
   webGroundingEnabled: boolean;
   deterministicSeed: number;
   verificationIncomplete?: boolean;
+  incompleteClusters?: string[];
   adaptiveApiPlan?: AdaptiveApiPlanAudit;
   processingTimingsMs?: {
     prepMs?: number;
@@ -242,6 +243,7 @@ export interface GradingAuditMetadata {
 
 export interface KnowledgeCoverageItem {
   itemId: string;
+  anchorBlockId?: string;
   criterionId?: string;
   concept: string;
   chapter: string;

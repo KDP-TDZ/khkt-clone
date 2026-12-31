@@ -1,4 +1,5 @@
 import type { GradeLevel, SubjectId } from './types.js';
+import { documentHeadings, scopeSample } from './documentSections.js';
 
 export const MAX_IMAGE_UPLOAD_MB = 5;
 export const MAX_DOCUMENT_UPLOAD_MB = 4;
@@ -289,7 +290,8 @@ export function inferScopeFromContentHeuristic(
   fallbackTitle = 'Tài liệu ôn tập'
 ): ContentScopeHeuristicResult {
   const cleanTitle = (fallbackTitle || 'Tài liệu ôn tập').replace(/\.[^.]+$/, '').trim() || 'Tài liệu ôn tập';
-  const snippet = `${cleanTitle}\n${(sampleText || '').slice(0, 2600)}`;
+  const chapterHints = documentHeadings(sampleText || '');
+  const snippet = `${cleanTitle}\n${scopeSample(sampleText || '', chapterHints)}`;
   const normalized = normalizeVietnameseTokenText(snippet);
 
   let detectedGrade: GradeLevel = '10';
@@ -316,14 +318,6 @@ export function inferScopeFromContentHeuristic(
       bestSubject = rule.subject;
     }
   }
-
-  // Extract up to 2 chapter/heading lines from the first few lines as lightweight chapter hints
-  const chapterHints = (sampleText || '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length >= 6 && line.length <= 90)
-    .filter((line) => /^(chương|bài|chủ đề|phần)\s+[\dIVX]+/i.test(line))
-    .slice(0, 3);
 
   return {
     suggestedGrade: detectedGrade,

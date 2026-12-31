@@ -3,7 +3,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { AiProviderId } from '../core/types.js';
 
 // Share numbering across provider changes, but not across parallel grading slots.
-export const llmAttempts = new AsyncLocalStorage<{ count: number }>();
+export interface GradingAttempt {
+  clusterId: string;
+  canSplit: boolean;
+  blockedUntil: Map<AiProviderId, number>;
+}
+export class ClusterLengthError extends Error {}
+export const llmAttempts = new AsyncLocalStorage<{ count: number; grading?: GradingAttempt }>();
 export const llmDeadline = new AsyncLocalStorage<{ deadline: number; signal: AbortSignal }>();
 export const MIN_HOP_MS = 1_000;
 
@@ -22,15 +28,18 @@ const safeCodes = new Set([
   'permission_denied', 'not_found', 'unavailable', 'internal', 'server_error', 'authentication_error',
 ]);
 
-function groqBackoffMs(header: string | null): number {
-  if (!header) return 1500;
+export const MAX_BACKOFF_MS = 3000;
+
+function retryDelayMs(header: string | null, fallback: number): number {
+  if (!header) return Math.min(fallback, MAX_BACKOFF_MS);
   const ms = Number.isFinite(Number(header)) ? Number(header) * 1000 : Date.parse(header) - Date.now();
-  return Number.isFinite(ms) ? Math.max(1000, Math.ceil(ms)) : 1500;
+  return Number.isFinite(ms) ? Math.max(1000, Math.ceil(ms)) : Math.min(fallback, MAX_BACKOFF_MS);
 }
 
-export function createLlmFetch(provider: AiProviderId) {
+export function createLlmFetch(provider: AiProviderId, retryMs = provider === 'groq' ? 1500 : 0) {
   const attempts = llmAttempts.getStore() ?? { count: 0 };
-  const fetchOnce = async (model: string, url: string | URL, init: RequestInit) => {
+  const grading = attempts.grading;
+  const fetchOnce = async (model: string, url: string | URL, init: RequestInit, maxTokens: number) => {
     const attempt = ++attempts.count;
     const start = performance.now();
     let status: number | string = 'network_error';
@@ -56,7 +65,7 @@ export function createLlmFetch(provider: AiProviderId) {
           if (safeCodes.has(code)) { errorCode = code; break; }
           if (field === res.status) errorCode = String(field);
         }
-        return { res, data: undefined };
+        return { res, data: undefined, errorCode };
       }
       const reason = data?.choices?.[0]?.finish_reason;
       if (typeof reason === 'string' && /^[a-zA-Z_]{1,40}$/.test(reason)) finishReason = reason;
@@ -74,6 +83,7 @@ export function createLlmFetch(provider: AiProviderId) {
     } finally {
       const durationMs = Math.round(performance.now() - start);
       console.log('[llm-attempt]', { provider, model, attempt, status, durationMs, finishReason,
+        clusterId: grading?.clusterId ?? null, maxTokens,
         ...(promptTokens !== undefined ? { promptTokens } : {}),
         ...(completionTokens !== undefined ? { completionTokens } : {}),
         ...(errorCode ? { errorCode } : {}),
@@ -82,22 +92,32 @@ export function createLlmFetch(provider: AiProviderId) {
     }
   };
 
-  // Keep the doubled budget across Gemini's optional-field and 429 retries for this model.
-  let doubledFor: string | undefined;
+  let lengthRetryFor: string | undefined;
+  let retriedQuota = false;
   return async (model: string, url: string | URL, init: Omit<RequestInit, 'body'> & { body: Record<string, unknown> }) => {
     const signal = init.signal ?? llmDeadline.getStore()?.signal;
-    let retried429 = false;
     while (true) {
-      const body = doubledFor === model ? { ...init.body, max_tokens: Number(init.body.max_tokens) * 2 } : init.body;
-      const response = await fetchOnce(model, url, { ...init, body: JSON.stringify(body) });
-      if (response.data?.choices?.[0]?.finish_reason === 'length' && doubledFor !== model && hasLlmBudget(signal)) {
-        doubledFor = model;
-        continue;
+      const maxTokens = Number(init.body.max_tokens) * (!grading && lengthRetryFor === model ? 2 : 1);
+      const body = JSON.stringify({ ...init.body, max_tokens: maxTokens });
+      const response = await fetchOnce(model, url, { ...init, body }, maxTokens);
+      if (response.data?.choices?.[0]?.finish_reason === 'length') {
+        const used = response.data.usage?.completion_tokens;
+        if (Number.isInteger(used) && used >= 0 && used < maxTokens && lengthRetryFor !== model && hasLlmBudget(signal)) {
+          lengthRetryFor = model;
+          continue;
+        }
+        if (grading?.canSplit) throw new ClusterLengthError('Truncated response (finish_reason=length)');
       }
-      if (provider !== 'groq' || response.res.status !== 429 || retried429) return response;
-      const delay = groqBackoffMs(response.res.headers.get('retry-after'));
-      if (delay > 2_147_483_647 || !hasLlmBudget(signal, delay)) return response;
-      retried429 = true;
+      if (response.res.status !== 429 && response.res.status !== 413) return response;
+      const header = response.res.headers.get('retry-after');
+      const delay = retryDelayMs(header, retryMs);
+      if (delay > MAX_BACKOFF_MS) {
+        grading?.blockedUntil.set(provider, Math.max(grading.blockedUntil.get(provider) ?? 0, Date.now() + delay));
+        return { ...response, skipProvider: true };
+      }
+      if (retriedQuota || retryMs <= 0 || !hasLlmBudget(signal, delay) ||
+          (response.res.status === 413 && !header && response.errorCode !== 'rate_limit_exceeded')) return response;
+      retriedQuota = true;
       await sleep(delay, undefined, { signal });
       if (!hasLlmBudget(signal)) return response;
     }

@@ -51,6 +51,7 @@ import {
   FlashcardGenerationService,
   KnowledgeAnalysisService,
   normalizePagesForCanonicalGrading,
+  GRADING_PROMPT_VERSION,
   QuizGenerationService,
   SubjectDetectionService,
   TextbookSynthesisService,
@@ -978,7 +979,8 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
         .createHash('sha256')
         .update(
           JSON.stringify({
-            rev: 'v6.4_gpt_6_sol_low_parallel_presets_and_math10',
+            rev: GRADING_PROMPT_VERSION,
+            ocrConfirmed: ocrConfirmed === true,
             configVersion: preCfg.configVersion || 1,
             activeModel: preCfg.activeModel || '',
             adaptiveThreshold: preCfg.adaptiveLongTextThresholdChars || 1500,

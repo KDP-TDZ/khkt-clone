@@ -6,12 +6,25 @@ import {
   DEFAULT_MAX_FILES_PER_BATCH,
   getEffectiveUploadLimits,
   inferGradeAndSubjectFromFileNames,
+  inferScopeFromContentHeuristic,
   isGenericCameraFileNames,
   splitFilesIntoByteBudgetBatches,
   validateUploadFileSize,
 } from './uploadBatching.js';
+import { scopeSample } from './documentSections.js';
 
 const MB = 1024 * 1024;
+
+test('scope keeps every heading in the middle and both ends of a long document', () => {
+  const headings = Array.from({ length: 8 }, (_, i) => `Phần ${i + 1}: Chủ điểm`);
+  const text = ['Đầu bài', 'a'.repeat(2000), ...headings, 'b'.repeat(2000), 'Cuối bài lớp 12'].join('\n');
+  const sample = scopeSample(text);
+  assert.ok(sample.startsWith('Đầu bài') && sample.endsWith('Cuối bài lớp 12'));
+  assert.ok(sample.includes(headings.join('\n')));
+  const scope = inferScopeFromContentHeuristic(text);
+  assert.deepEqual(scope.suggestedChapters, headings);
+  assert.equal(scope.suggestedGrade, '12');
+});
 
 test('DEFAULT_MAX_FILES_PER_BATCH caps image OCR uploads at 2 files per request wave', () => {
   assert.equal(DEFAULT_MAX_FILES_PER_BATCH, 2);

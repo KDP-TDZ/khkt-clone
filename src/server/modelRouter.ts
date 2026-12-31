@@ -1,4 +1,4 @@
-import { hasLlmBudget, llmAttempts, llmDeadline, MIN_HOP_MS } from './llmAttempt.js';
+import { ClusterLengthError, hasLlmBudget, llmAttempts, llmDeadline, MAX_BACKOFF_MS, MIN_HOP_MS, type GradingAttempt } from './llmAttempt.js';
 import crypto from 'node:crypto';
 import { BoundedTtlCache, buildDeterministicCacheKey } from '../core/cache.js';
 import { isWeakGradingOrVerifyModel } from '../core/adaptiveApiPlan.js';
@@ -362,7 +362,7 @@ export function isTransientProviderError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   // The provider has already retried these or declined the retry for lack of time.
   if (msg.includes('vượt quá thời gian chờ') || msg.includes('finish_reason=length') ||
-      msg.startsWith('429 RESOURCE_EXHAUSTED (Groq)')) {
+      /^(429 RESOURCE_EXHAUSTED \(Groq\)|Groq API error \(HTTP 413|Gemini (?:HTTP 413|429))/.test(msg)) {
     return false;
   }
   return (
@@ -387,7 +387,7 @@ export async function withExponentialBackoff<T>(
       return await fn();
     } catch (err) {
       attempt += 1;
-      if (attempt > maxRetries || !isTransientProviderError(err)) {
+      if (attempt > maxRetries || !isTransientProviderError(err) || /429|413|RESOURCE_EXHAUSTED/.test(String(err))) {
         throw err;
       }
       const baseDelay = attempt === 1 ? 1000 : 2500;
@@ -543,6 +543,7 @@ export function resolveModelForTask(
 }
 
 export async function executeRoutedAiTask<T>(params: {
+  grading?: GradingAttempt;
   taskType: AiTaskType;
   config: SystemAiConfig;
   consumeOneTimeOverride?: (task: AiTaskType) => Promise<void>;
@@ -748,6 +749,9 @@ export async function executeRoutedAiTask<T>(params: {
     const reserveRescue = !strictModelLock && allowCrossProviderRescue &&
       isProviderConfiguredForTask(otherProvider) && !isProviderCoolingDown(otherProvider);
     const runHop = (model: string, reserveNext = false) => {
+      if ((params.grading?.blockedUntil.get(getProviderForModel(model)) ?? 0) > Date.now()) {
+        throw new Error('429 RESOURCE_EXHAUSTED: Retry-After');
+      }
       if (!Number.isFinite(deadline)) return runWithModel(model);
       const left = remaining();
       if (isBudgetExhausted()) throw new Error('AI_TIMEOUT: timed out');
@@ -758,6 +762,7 @@ export async function executeRoutedAiTask<T>(params: {
     const attemptTrace: RoutedAttemptTrace[] = [];
 
     const recordAttemptFailure = (modelId: string, hopStartMs: number, err: unknown) => {
+      if (err instanceof ClusterLengthError) throw err;
       const provider = getProviderForModel(modelId);
       const rawMsg = err instanceof Error ? err.message : String(err);
       const classified = classifyProviderFailure(err);
@@ -799,6 +804,8 @@ export async function executeRoutedAiTask<T>(params: {
             is429 &&
             isTransientProviderError(err) &&
             primary429RetryBackoffMs > 0 &&
+            primary429RetryBackoffMs <= MAX_BACKOFF_MS &&
+            !msg.includes('Retry-After') &&
             !isGeminiModelId(requestedModel) &&
             hasLlmBudget(undefined, primary429RetryBackoffMs) &&
             remaining() >= primary429RetryBackoffMs + MIN_HOP_MS * (canFallback || reserveRescue ? 2 : 1)
@@ -860,7 +867,8 @@ export async function executeRoutedAiTask<T>(params: {
 
       if (canFallback && !isBudgetExhausted()) {
         const fbProvider = getProviderForModel(fallbackModelId);
-        if (!isProviderCoolingDown(fbProvider)) {
+        const quotaBlocked = /429|413|RESOURCE_EXHAUSTED/.test(String(primaryErr));
+        if (!isProviderCoolingDown(fbProvider) && !(quotaBlocked && triedProviders.has(fbProvider))) {
           triedProviders.add(fbProvider);
           const fbStart = Date.now();
           try {
@@ -950,7 +958,7 @@ export async function executeRoutedAiTask<T>(params: {
     }
   };
 
-  const task = llmAttempts.run({ count: 0 }, executeTask);
+  const task = llmAttempts.run({ count: 0, grading: params.grading }, executeTask);
   if (!cacheKey) return task;
 
   const taskPromise = task.finally(() => {
