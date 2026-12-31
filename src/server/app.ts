@@ -1626,7 +1626,7 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
                 prompt: 'Kiểm tra JSON mode cho hệ thống Kiểm định: trả về {"status":"OK","subject":"vat_ly"}',
                 jsonMode: true,
                 jsonSchemaHint: '{"status":"OK","subject":"vat_ly"}',
-                maxOutputTokens: 256,
+                maxOutputTokens: 1024,
                 signal,
               }),
             15_000

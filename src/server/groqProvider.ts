@@ -227,7 +227,7 @@ async function executeGroqRequest(params: {
         Authorization: `Bearer ${params.apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(body),
+      body,
       signal: params.signal,
     });
 
@@ -342,7 +342,7 @@ export async function callGroqChatCompletion(params: {
     messages.push({ role: 'user', content: params.prompt });
   }
 
-  // Reasoning-capable models (e.g. openai/gpt-oss-*) need at least 256 tokens so final content isn't truncated
+  // Reasoning-capable models (e.g. openai/gpt-oss-*) need at least 1024 tokens so final content isn't truncated
   const maxTokens = Math.min(8192, Math.max(256, params.maxOutputTokens || 2048));
   const effectiveTemperature =
     typeof params.temperature === 'number' && Number.isFinite(params.temperature)
@@ -455,7 +455,7 @@ export async function callGroqChatCompletion(params: {
   const status = lastStatus;
   const errText = lastErrText;
   if (status === 429) {
-    throw new Error(`429 RESOURCE_EXHAUSTED (Groq): ${errText.slice(0, 220)}`);
+    throw new Error('429 RESOURCE_EXHAUSTED (Groq)');
   }
   if (status === 401 || status === 403) {
     throw new Error(`PERMISSION_DENIED (Groq ${status}): Groq API Key không hợp lệ hoặc đã bị thu hồi.`);

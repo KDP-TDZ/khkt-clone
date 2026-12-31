@@ -131,6 +131,10 @@ export interface TokenTelemetry {
   totalTokens: number;
 }
 
+export const STRICT_GRADING_MIN_OUTPUT_TOKENS = 4096;
+export const GRADING_CLUSTER_OUTPUT_TOKENS = 6144;
+export const GRADING_COMPENSATION_OUTPUT_TOKENS = 4096;
+
 function accumulateRawTokens(
   acc: TokenTelemetry,
   usage: { promptTokens: number; candidateTokens: number; totalTokens: number }
@@ -665,6 +669,9 @@ async function generateJsonWithProviderDetailed<T>(params: {
 
   const isStrictAccuracyStage = params.stage === 'CHAM' || params.stage === 'DO';
   const effectiveTemperature = isStrictAccuracyStage ? 0 : (params.temperature ?? 0);
+  const stageMinOutputTokens =
+    isStrictAccuracyStage || params.taskType === 'claim_validation' ? STRICT_GRADING_MIN_OUTPUT_TOKENS : 2048;
+  const outputTokens = Math.max(params.maxOutputTokens, stageMinOutputTokens);
 
   if (isGeminiModelId(params.modelId)) {
     const resp = await callWithTimeout(
@@ -675,7 +682,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
           documentChars: params.documentChars,
           jsonMode: true,
           jsonSchemaHint: params.groqSchemaHint,
-          maxOutputTokens: params.maxOutputTokens,
+          maxOutputTokens: outputTokens,
           temperature: effectiveTemperature,
           seed: params.seed,
           strictModelLock: params.strictModelLock,
@@ -705,7 +712,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
           prompt: params.prompt,
           jsonMode: true,
           jsonSchemaHint: params.groqSchemaHint,
-          maxOutputTokens: params.maxOutputTokens,
+          maxOutputTokens: outputTokens,
           temperature: effectiveTemperature,
           seed: params.seed,
           strictModelLock: params.strictModelLock,
@@ -1269,7 +1276,7 @@ export class SubjectDetectionService {
                 modelId,
                 prompt: scopePrompt,
                 thinkingTier: 'minimal',
-                maxOutputTokens: 1024,
+                maxOutputTokens: 2048,
                 timeoutMs: 3_500,
                 tokensOut,
                 fallbackJson: '{}',
@@ -1804,9 +1811,6 @@ export class KnowledgeAnalysisService {
       });
     };
 
-    const maxGradeOutputTokens =
-      formattedStudentBlocks.length <= 2800 && fixedRubric.criteria.length <= 10 ? 3072 : 4096;
-
     // Stage 2 — 3-Tier Cross-Provider Split Grading:
     // - 1 cluster (1 normal page): API 1 only (API 2 not called).
     // - >= 2 clusters (2-4 pages or dense page split by blockId):
@@ -1880,7 +1884,7 @@ export class KnowledgeAnalysisService {
         gradingClusters.length
       ).fill(null);
       const clusterErrors: unknown[] = [];
-      const clusterOutputTokens = 2816;
+      const clusterOutputTokens = GRADING_CLUSTER_OUTPUT_TOKENS;
 
       type WaveFollowUpJob =
         | {
@@ -2007,7 +2011,7 @@ export class KnowledgeAnalysisService {
                   preferredFallbackModelId: job.alternateModels.fallback,
                   slot: job.alternateSlot,
                   partKey: `${job.kind === 'compensation' ? 'comp' : 'retry'}_${job.clusterId}_s${job.alternateSlot}`,
-                  maxOutputTokens: job.kind === 'compensation' ? 2304 : clusterOutputTokens,
+                  maxOutputTokens: job.kind === 'compensation' ? GRADING_COMPENSATION_OUTPUT_TOKENS : clusterOutputTokens,
                   thinkingTier: 'low',
                   timeoutMs: followUpHopTimeout,
                   overallTimeoutMs: followUpOverallTimeout,
@@ -2068,7 +2072,7 @@ export class KnowledgeAnalysisService {
         preferredFallbackModelId: resolvedFallbackModel,
         slot: 1,
         partKey: 'single_grade_primary',
-        maxOutputTokens: Math.max(maxGradeOutputTokens, 4096),
+        maxOutputTokens: STRICT_GRADING_MIN_OUTPUT_TOKENS,
         thinkingTier: 'low',
         timeoutMs: 180_000,
         overallTimeoutMs: Math.min(210_000, Math.max(45_000, remainingBudgetMs(8_000))),
@@ -2438,7 +2442,7 @@ export class KnowledgeAnalysisService {
               modelId,
               prompt: verifyPrompt,
               thinkingTier: 'low',
-              maxOutputTokens: 2048,
+              maxOutputTokens: STRICT_GRADING_MIN_OUTPUT_TOKENS,
               timeoutMs: Math.max(5_000, Math.min(verifyHopTimeoutMs, remMs - 250)),
               temperature: 0,
               seed: DETERMINISTIC_GRADING_SEED,
@@ -2446,7 +2450,12 @@ export class KnowledgeAnalysisService {
               stage: 'DO',
               slot: verifyParams.slot,
               tokensOut,
-              fallbackJson: '{"adjustments":[]}',
+              fallbackJson: '{}',
+              strictJsonParser: (raw) => {
+                const parsed = safeParseModelJson<VerifyBatchOutput>(raw, '{}');
+                if (!Array.isArray(parsed?.adjustments)) throw new Error('GRADING_JSON_INVALID: DO');
+                return parsed;
+              },
               groqSchemaHint: verifySchemaHint,
             });
           },
@@ -3170,7 +3179,7 @@ export class ExamPipelineService {
           taskType: 'quiz_blueprint',
           prompt,
           thinkingTier: 'low',
-          maxOutputTokens: 1536,
+          maxOutputTokens: 2048,
           tokensOut,
           fallbackJson: '{"title":"","rows":[]}',
           groqSchemaHint:
@@ -3446,7 +3455,7 @@ export class ExamPipelineService {
           modelId,
           prompt,
           thinkingTier: 'minimal',
-          maxOutputTokens: 768,
+          maxOutputTokens: 2048,
           tokensOut,
           fallbackJson: '{}',
           groqSchemaHint:
@@ -3916,7 +3925,7 @@ export class FlashcardGenerationService {
           modelId,
           prompt,
           thinkingTier: 'minimal',
-          maxOutputTokens: 1536,
+          maxOutputTokens: 2048,
           tokensOut,
           fallbackJson: '{"cards":[]}',
           groqSchemaHint:
@@ -3974,7 +3983,7 @@ export class FeedbackAnalysisService {
           modelId,
           prompt: `Tóm tắt ngắn gọn (1 câu tiếng Việt) nguyên nhân & hướng xử lý cho phản hồi học sinh:\n${fencePromptData(`[${params.targetType} | ${params.category}]: ${params.note}`)}`,
           thinkingTier: 'minimal',
-          maxOutputTokens: 120,
+          maxOutputTokens: 2048,
           tokensOut: params.tokensOut,
         });
         return text || 'Cần quản trị viên kiểm tra đối chiếu lại nguồn sách giáo khoa.';

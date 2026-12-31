@@ -173,11 +173,11 @@ export async function executeGeminiChatCompletion(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify(body),
+      body,
       signal: params.signal,
     });
 
-  const baseTokens = params.maxOutputTokens || params.maxTokens || 8192;
+  const baseTokens = Math.max(1024, params.maxOutputTokens || params.maxTokens || 8192);
   const documentTokens = Math.min(16_384, Math.ceil((params.documentChars ?? 0) / 2));
   const attemptSingleModel = async (targetRawModel: string): Promise<GeminiExecutionOutcome> => {
     const baseBody: Record<string, unknown> = {

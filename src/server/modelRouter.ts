@@ -360,7 +360,9 @@ export async function callWithTimeout<T>(
 
 export function isTransientProviderError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes('vượt quá thời gian chờ')) {
+  // The provider has already retried these or declined the retry for lack of time.
+  if (msg.includes('vượt quá thời gian chờ') || msg.includes('finish_reason=length') ||
+      msg.startsWith('429 RESOURCE_EXHAUSTED (Groq)')) {
     return false;
   }
   return (
@@ -795,6 +797,7 @@ export async function executeRoutedAiTask<T>(params: {
           const is429 = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
           if (
             is429 &&
+            isTransientProviderError(err) &&
             primary429RetryBackoffMs > 0 &&
             !isGeminiModelId(requestedModel) &&
             hasLlmBudget(undefined, primary429RetryBackoffMs) &&
@@ -981,7 +984,7 @@ export async function testModelConnectivity(modelId: string): Promise<{
           callGeminiChatCompletion({
             modelId: targetModel,
             prompt: 'Trả lời duy nhất 1 từ: OK',
-            maxOutputTokens: 64,
+            maxOutputTokens: 1024,
             signal,
           }),
         20_000
@@ -1013,7 +1016,7 @@ export async function testModelConnectivity(modelId: string): Promise<{
           callGroqChatCompletion({
             modelId: targetModel,
             prompt: 'Trả lời duy nhất 1 từ: OK',
-            maxOutputTokens: 256,
+            maxOutputTokens: 1024,
             signal,
           }),
         15_000

@@ -14,6 +14,8 @@ import type { SystemAiConfig } from '../core/types.js';
 import { getAuthoritativeAiConfigSnapshot, mergeTaskModels, updateAuthoritativeAiConfig } from './aiGuardService.js';
 import { llmDeadline, MIN_HOP_MS } from './llmAttempt.js';
 import { DocumentExtractionService, KnowledgeAnalysisService } from './geminiPipeline.js';
+import { callGeminiChatCompletion } from './geminiProvider.js';
+import { callGroqChatCompletion } from './groqProvider.js';
 
 function createBaseConfig(primary = 'gemini:gemini-4-hydrogen', fallback = 'groq:openai/gpt-oss-120b'): SystemAiConfig {
   const taskModels = { ...DEFAULT_TASK_MODELS };
@@ -189,6 +191,50 @@ test('CHAM sends Flash Lite and DO falls back from Groq 120B to Flash Lite', asy
   assert.deepEqual(calls, ['gemini-3.1-flash-lite', 'openai/gpt-oss-120b', 'gemini-3.1-flash-lite']);
   assert.deepEqual(gradingAudit.adaptiveApiPlan?.gradeModels, ['gemini:gemini-3.1-flash-lite']);
   assert.deepEqual(gradingAudit.adaptiveApiPlan?.verifyModels, ['gemini:gemini-3.1-flash-lite']);
+});
+
+test('length retries the same model with double tokens before provider fallback', async (t) => {
+  const previousEnv = process.env;
+  process.env = { ...previousEnv, GEMINI_API_KEY: 'test_gemini', GROQ_API_KEY: 'gsk_test' };
+  clearProviderCooldown();
+  const calls: Array<{ model: string; maxTokens: number }> = [];
+  t.after(() => {
+    process.env = previousEnv;
+    clearProviderCooldown();
+  });
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { model: string; max_tokens: number };
+    calls.push({ model: body.model, maxTokens: body.max_tokens });
+    if (body.model.startsWith('gemini')) {
+      return Response.json({
+        choices: [{ finish_reason: 'length', message: { content: '{}' } }],
+        usage: { prompt_tokens: 10, completion_tokens: body.max_tokens },
+      });
+    }
+    return Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: '{"claims":[],"coverageItems":[]}' } }],
+    });
+  });
+
+  const result = await executeRoutedAiTask({
+    taskType: 'knowledge_analysis',
+    config: createBaseConfig('gemini:gemini-3.1-flash-lite', 'groq:openai/gpt-oss-120b'),
+    bypassCache: true,
+    allowCrossProviderRescue: false,
+    maxFallbackRetries: 0,
+    runWithModel: (modelId) => modelId.startsWith('gemini:')
+      ? callGeminiChatCompletion({ modelId, prompt: 'test', jsonMode: true, maxOutputTokens: 4096,
+        strictModelLock: true, apiKeyOverride: 'test_gemini' })
+      : callGroqChatCompletion({ modelId, prompt: 'test', jsonMode: true, maxOutputTokens: 4096,
+        strictModelLock: true, apiKeyOverride: 'gsk_test' }),
+  });
+
+  assert.equal(result.usedFallback, true);
+  assert.deepEqual(calls, [
+    { model: 'gemini-3.1-flash-lite', maxTokens: 4096 },
+    { model: 'gemini-3.1-flash-lite', maxTokens: 8192 },
+    { model: 'openai/gpt-oss-120b', maxTokens: 4096 },
+  ]);
 });
 
 test('Manual Hydrogen fails over to Groq 120B; default OCR uses Lite then Qwen; quiz uses Lite without Groq', async (t) => {

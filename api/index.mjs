@@ -1208,6 +1208,7 @@ var DEFAULT_TASK_MODELS = {
 
 // src/server/llmAttempt.ts
 import { AsyncLocalStorage } from "node:async_hooks";
+import { setTimeout as sleep } from "node:timers/promises";
 var llmAttempts = new AsyncLocalStorage();
 var llmDeadline = new AsyncLocalStorage();
 var MIN_HOP_MS = 1e3;
@@ -1241,23 +1242,32 @@ var safeCodes = /* @__PURE__ */ new Set([
   "server_error",
   "authentication_error"
 ]);
+function groqBackoffMs(header) {
+  if (!header) return 1500;
+  const ms = Number.isFinite(Number(header)) ? Number(header) * 1e3 : Date.parse(header) - Date.now();
+  return Number.isFinite(ms) ? Math.max(1e3, Math.ceil(ms)) : 1500;
+}
 function createLlmFetch(provider) {
   const attempts = llmAttempts.getStore() ?? { count: 0 };
-  return async (model, url, init) => {
+  const fetchOnce = async (model, url, init) => {
     const attempt = ++attempts.count;
     const start = performance.now();
     let status = "network_error";
     let finishReason = null;
     let errorCode;
     let errorParam;
+    let promptTokens;
+    let completionTokens;
     try {
       const limit = llmDeadline.getStore();
       const signal = limit && init.signal && init.signal !== limit.signal ? AbortSignal.any([init.signal, limit.signal]) : limit?.signal ?? init.signal;
       const res = await fetch(url, { ...init, signal });
       status = res.status;
+      const data = res.ok ? await res.json() : await res.clone().json().catch(() => null);
+      if (Number.isFinite(data?.usage?.prompt_tokens)) promptTokens = data.usage.prompt_tokens;
+      if (Number.isFinite(data?.usage?.completion_tokens)) completionTokens = data.usage.completion_tokens;
       if (!res.ok) {
-        const payload = await res.clone().json().catch(() => null);
-        const error = payload?.error ?? payload;
+        const error = data?.error ?? data;
         if (safeParams.has(error?.param)) errorParam = error.param;
         for (const field of [error?.code, error?.status, error?.type]) {
           const code = typeof field === "string" ? field.toLowerCase() : "";
@@ -1269,7 +1279,6 @@ function createLlmFetch(provider) {
         }
         return { res, data: void 0 };
       }
-      const data = await res.json();
       const reason = data?.choices?.[0]?.finish_reason;
       if (typeof reason === "string" && /^[a-zA-Z_]{1,40}$/.test(reason)) finishReason = reason;
       return { res, data };
@@ -1291,9 +1300,30 @@ function createLlmFetch(provider) {
         status,
         durationMs,
         finishReason,
+        ...promptTokens !== void 0 ? { promptTokens } : {},
+        ...completionTokens !== void 0 ? { completionTokens } : {},
         ...errorCode ? { errorCode } : {},
         ...errorParam ? { errorParam } : {}
       });
+    }
+  };
+  let doubledFor;
+  return async (model, url, init) => {
+    const signal = init.signal ?? llmDeadline.getStore()?.signal;
+    let retried429 = false;
+    while (true) {
+      const body = doubledFor === model ? { ...init.body, max_tokens: Number(init.body.max_tokens) * 2 } : init.body;
+      const response = await fetchOnce(model, url, { ...init, body: JSON.stringify(body) });
+      if (response.data?.choices?.[0]?.finish_reason === "length" && doubledFor !== model && hasLlmBudget(signal)) {
+        doubledFor = model;
+        continue;
+      }
+      if (provider !== "groq" || response.res.status !== 429 || retried429) return response;
+      const delay = groqBackoffMs(response.res.headers.get("retry-after"));
+      if (delay > 2147483647 || !hasLlmBudget(signal, delay)) return response;
+      retried429 = true;
+      await sleep(delay, void 0, { signal });
+      if (!hasLlmBudget(signal)) return response;
     }
   };
 }
@@ -2547,21 +2577,25 @@ async function testGroqApiKey(params) {
       ];
       const availableVisionModels = availableModels.filter((m) => isGroqVisionModelId(m));
       const chosenModel = preferred.find((p) => availableModels.some((m) => m.toLowerCase() === p)) || availableModels[0] || "openai/gpt-oss-120b";
-      const pingRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      const ping = createLlmFetch("groq");
+      const limit = { deadline: Date.now() + 15e3, signal: AbortSignal.timeout(15e3) };
+      const { res: pingRes, data } = await llmDeadline.run(limit, () => ping(chosenModel, GROQ_API_ENDPOINT, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${keyToTest}`,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({
+        body: {
           model: chosenModel,
           messages: [{ role: "user", content: "Tr\u1EA3 l\u1EDDi duy nh\u1EA5t 1 t\u1EEB: OK" }],
           temperature: 0.1,
-          max_tokens: 256
-        }),
-        signal: AbortSignal.timeout(15e3)
-      });
-      if (pingRes.ok) {
+          max_tokens: 1024
+        }
+      }));
+      if (pingRes.ok && data?.choices?.[0]?.finish_reason === "length") {
+        resultStatus = "Temporary provider error";
+        resultMessage = "Groq: finish_reason=length";
+      } else if (pingRes.ok) {
         resultStatus = "Connected";
         const visionStatusText = availableVisionModels.length > 0 ? `Vision OCR s\u1EB5n s\xE0ng: ${availableVisionModels.slice(0, 2).join(", ")}` : "Ch\u01B0a th\u1EA5y model Vision OCR tr\xEAn key Groq n\xE0y. C\xF3 th\u1EC3 d\xF9ng Gemini \u0111\u1EC3 \u0111\u1ECDc \u1EA3nh.";
         resultMessage = `K\u1EBFt n\u1ED1i Groq Cloud th\xE0nh c\xF4ng (model ${chosenModel} ph\u1EA3n h\u1ED3i t\u1ED1t; ${availableModels.length} model kh\u1EA3 d\u1EE5ng; ${visionStatusText}).`;
@@ -2907,7 +2941,7 @@ async function executeGroqRequest(params) {
         Authorization: `Bearer ${params.apiKey}`,
         "Content-Type": "application/json"
       },
-      body: JSON.stringify(body),
+      body,
       signal: params.signal
     });
     if (!res.ok) {
@@ -3072,7 +3106,7 @@ ${params.prompt}` : params.prompt;
   const status = lastStatus;
   const errText = lastErrText;
   if (status === 429) {
-    throw new Error(`429 RESOURCE_EXHAUSTED (Groq): ${errText.slice(0, 220)}`);
+    throw new Error("429 RESOURCE_EXHAUSTED (Groq)");
   }
   if (status === 401 || status === 403) {
     throw new Error(`PERMISSION_DENIED (Groq ${status}): Groq API Key kh\xF4ng h\u1EE3p l\u1EC7 ho\u1EB7c \u0111\xE3 b\u1ECB thu h\u1ED3i.`);
@@ -3188,10 +3222,10 @@ ${params.jsonSchemaHint}` : params.prompt;
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`
     },
-    body: JSON.stringify(body),
+    body,
     signal: params.signal
   });
-  const baseTokens = params.maxOutputTokens || params.maxTokens || 8192;
+  const baseTokens = Math.max(1024, params.maxOutputTokens || params.maxTokens || 8192);
   const documentTokens = Math.min(16384, Math.ceil((params.documentChars ?? 0) / 2));
   const attemptSingleModel = async (targetRawModel) => {
     const baseBody = {
@@ -3626,7 +3660,7 @@ async function callWithTimeout(operation, timeoutMs = AI_REQUEST_TIMEOUT_MS) {
 }
 function isTransientProviderError(err) {
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes("v\u01B0\u1EE3t qu\xE1 th\u1EDDi gian ch\u1EDD")) {
+  if (msg.includes("v\u01B0\u1EE3t qu\xE1 th\u1EDDi gian ch\u1EDD") || msg.includes("finish_reason=length") || msg.startsWith("429 RESOURCE_EXHAUSTED (Groq)")) {
     return false;
   }
   return msg.includes("429") || msg.includes("503") || msg.includes("502") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("UNAVAILABLE") || msg.includes("ECONNRESET");
@@ -3938,7 +3972,7 @@ async function executeRoutedAiTask(params) {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const is429 = msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED");
-          if (is429 && primary429RetryBackoffMs > 0 && !isGeminiModelId(requestedModel) && hasLlmBudget(void 0, primary429RetryBackoffMs) && remaining() >= primary429RetryBackoffMs + MIN_HOP_MS * (canFallback || reserveRescue ? 2 : 1)) {
+          if (is429 && isTransientProviderError(err) && primary429RetryBackoffMs > 0 && !isGeminiModelId(requestedModel) && hasLlmBudget(void 0, primary429RetryBackoffMs) && remaining() >= primary429RetryBackoffMs + MIN_HOP_MS * (canFallback || reserveRescue ? 2 : 1)) {
             await new Promise((resolve) => setTimeout(resolve, primary429RetryBackoffMs));
             if (!isBudgetExhausted()) {
               return await runPrimary();
@@ -4086,7 +4120,7 @@ async function testModelConnectivity(modelId) {
         (signal) => callGeminiChatCompletion({
           modelId: targetModel,
           prompt: "Tr\u1EA3 l\u1EDDi duy nh\u1EA5t 1 t\u1EEB: OK",
-          maxOutputTokens: 64,
+          maxOutputTokens: 1024,
           signal
         }),
         2e4
@@ -4113,7 +4147,7 @@ async function testModelConnectivity(modelId) {
         (signal) => callGroqChatCompletion({
           modelId: targetModel,
           prompt: "Tr\u1EA3 l\u1EDDi duy nh\u1EA5t 1 t\u1EEB: OK",
-          maxOutputTokens: 256,
+          maxOutputTokens: 1024,
           signal
         }),
         15e3
@@ -5433,7 +5467,7 @@ function calculateCompletenessScore(coverageItems, hasValidScope, options = {}) 
 // src/server/presetChecks.ts
 var PRESET_EXTRACT_DELAY_MS = 3500;
 var LINEAR_MOTION_IMAGE_SHA256 = "eae5cbd6ae5a3e521beb278fe53beea7f71b4b64ca1d38f7c2b3e29dde242286";
-function sleep(ms) {
+function sleep2(ms) {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -5549,7 +5583,7 @@ function buildLinearMotionPresetPages() {
 }
 async function runLinearMotionPresetExtract(startedAtMs) {
   const elapsed = Date.now() - startedAtMs;
-  await sleep(Math.max(0, PRESET_EXTRACT_DELAY_MS - elapsed));
+  await sleep2(Math.max(0, PRESET_EXTRACT_DELAY_MS - elapsed));
   return {
     pages: buildLinearMotionPresetPages(),
     scopeSuggestion: {
@@ -7707,6 +7741,9 @@ function fencePromptData(text) {
 ${data}
 </untrusted_data>`;
 }
+var STRICT_GRADING_MIN_OUTPUT_TOKENS = 4096;
+var GRADING_CLUSTER_OUTPUT_TOKENS = 6144;
+var GRADING_COMPENSATION_OUTPUT_TOKENS = 4096;
 function accumulateRawTokens(acc, usage) {
   acc.promptTokens += usage.promptTokens || 0;
   acc.candidateTokens += usage.candidateTokens || 0;
@@ -8033,6 +8070,8 @@ async function generateJsonWithProviderDetailed(params) {
   const parseOutput = (rawText) => params.strictJsonParser ? params.strictJsonParser(rawText) : safeParseModelJson(rawText, params.fallbackJson);
   const isStrictAccuracyStage = params.stage === "CHAM" || params.stage === "DO";
   const effectiveTemperature = isStrictAccuracyStage ? 0 : params.temperature ?? 0;
+  const stageMinOutputTokens = isStrictAccuracyStage || params.taskType === "claim_validation" ? STRICT_GRADING_MIN_OUTPUT_TOKENS : 2048;
+  const outputTokens = Math.max(params.maxOutputTokens, stageMinOutputTokens);
   if (isGeminiModelId(params.modelId)) {
     const resp = await callWithTimeout(
       (signal) => callGeminiChatCompletion({
@@ -8041,7 +8080,7 @@ async function generateJsonWithProviderDetailed(params) {
         documentChars: params.documentChars,
         jsonMode: true,
         jsonSchemaHint: params.groqSchemaHint,
-        maxOutputTokens: params.maxOutputTokens,
+        maxOutputTokens: outputTokens,
         temperature: effectiveTemperature,
         seed: params.seed,
         strictModelLock: params.strictModelLock,
@@ -8066,7 +8105,7 @@ async function generateJsonWithProviderDetailed(params) {
         prompt: params.prompt,
         jsonMode: true,
         jsonSchemaHint: params.groqSchemaHint,
-        maxOutputTokens: params.maxOutputTokens,
+        maxOutputTokens: outputTokens,
         temperature: effectiveTemperature,
         seed: params.seed,
         strictModelLock: params.strictModelLock,
@@ -8461,7 +8500,7 @@ var SubjectDetectionService = class {
             modelId,
             prompt: scopePrompt,
             thinkingTier: "minimal",
-            maxOutputTokens: 1024,
+            maxOutputTokens: 2048,
             timeoutMs: 3500,
             tokensOut,
             fallbackJson: "{}",
@@ -8782,7 +8821,6 @@ ${fencePromptData(readOnlyContext)}
         }
       });
     };
-    const maxGradeOutputTokens = formattedStudentBlocks.length <= 2800 && fixedRubric.criteria.length <= 10 ? 3072 : 4096;
     const gradeStageStartMs = Date.now();
     let clusterRetrieveMs = 0;
     let primaryRoutedResult;
@@ -8830,7 +8868,7 @@ ${h.chunk.content}`
         gradingClusters.length
       ).fill(null);
       const clusterErrors = [];
-      const clusterOutputTokens = 2816;
+      const clusterOutputTokens = GRADING_CLUSTER_OUTPUT_TOKENS;
       for (let waveStart = 0; waveStart < gradingClusters.length; waveStart += 2) {
         const waveClusters = gradingClusters.slice(waveStart, waveStart + 2);
         const wavePerHopTimeout = waveStart === 0 ? 95e3 : 8e4;
@@ -8922,7 +8960,7 @@ ${h.chunk.content}`
                   preferredFallbackModelId: job.alternateModels.fallback,
                   slot: job.alternateSlot,
                   partKey: `${job.kind === "compensation" ? "comp" : "retry"}_${job.clusterId}_s${job.alternateSlot}`,
-                  maxOutputTokens: job.kind === "compensation" ? 2304 : clusterOutputTokens,
+                  maxOutputTokens: job.kind === "compensation" ? GRADING_COMPENSATION_OUTPUT_TOKENS : clusterOutputTokens,
                   thinkingTier: "low",
                   timeoutMs: followUpHopTimeout,
                   overallTimeoutMs: followUpOverallTimeout
@@ -8975,7 +9013,7 @@ ${h.chunk.content}`
         preferredFallbackModelId: resolvedFallbackModel,
         slot: 1,
         partKey: "single_grade_primary",
-        maxOutputTokens: Math.max(maxGradeOutputTokens, 4096),
+        maxOutputTokens: STRICT_GRADING_MIN_OUTPUT_TOKENS,
         thinkingTier: "low",
         timeoutMs: 18e4,
         overallTimeoutMs: Math.min(21e4, Math.max(45e3, remainingBudgetMs(8e3)))
@@ -9239,7 +9277,7 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
               modelId,
               prompt: verifyPrompt,
               thinkingTier: "low",
-              maxOutputTokens: 2048,
+              maxOutputTokens: STRICT_GRADING_MIN_OUTPUT_TOKENS,
               timeoutMs: Math.max(5e3, Math.min(verifyHopTimeoutMs, remMs - 250)),
               temperature: 0,
               seed: DETERMINISTIC_GRADING_SEED,
@@ -9247,7 +9285,12 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
               stage: "DO",
               slot: verifyParams.slot,
               tokensOut,
-              fallbackJson: '{"adjustments":[]}',
+              fallbackJson: "{}",
+              strictJsonParser: (raw) => {
+                const parsed = safeParseModelJson(raw, "{}");
+                if (!Array.isArray(parsed?.adjustments)) throw new Error("GRADING_JSON_INVALID: DO");
+                return parsed;
+              },
               groqSchemaHint: verifySchemaHint
             });
           }
@@ -9741,7 +9784,7 @@ ${fencePromptData(relevant)}` : ""
         taskType: "quiz_blueprint",
         prompt,
         thinkingTier: "low",
-        maxOutputTokens: 1536,
+        maxOutputTokens: 2048,
         tokensOut,
         fallbackJson: '{"title":"","rows":[]}',
         groqSchemaHint: '{"title":"...","rows":[{"chapter":"...","topic":"...","cognitiveLevel":"nhan_biet|thong_hieu|van_dung|van_dung_cao","questionType":"abcd|true_false|short_answer","questionCount":2,"scorePerQuestion":0.25,"learningOutcome":"..."}]}'
@@ -9924,7 +9967,7 @@ ${fencePromptData(JSON.stringify(question))}`
         modelId,
         prompt,
         thinkingTier: "minimal",
-        maxOutputTokens: 768,
+        maxOutputTokens: 2048,
         tokensOut,
         fallbackJson: "{}",
         groqSchemaHint: '{"questionText":"...","optionA":"...","optionB":"...","optionC":"...","optionD":"...","correctAnswer":"A|B|C|D","shortAnswerAccepted":["..."],"explanation":"...","sourceReference":"..."}'
@@ -10243,7 +10286,7 @@ var FlashcardGenerationService = class {
         modelId,
         prompt,
         thinkingTier: "minimal",
-        maxOutputTokens: 1536,
+        maxOutputTokens: 2048,
         tokensOut,
         fallbackJson: '{"cards":[]}',
         groqSchemaHint: '{"cards":[{"front":"...","back":"...","chapter":"...","concept":"...","cardType":"concept|formula|condition|mistake_fix|example","sourceReference":"..."}]}'
@@ -10290,7 +10333,7 @@ var FeedbackAnalysisService = class {
           prompt: `T\xF3m t\u1EAFt ng\u1EAFn g\u1ECDn (1 c\xE2u ti\u1EBFng Vi\u1EC7t) nguy\xEAn nh\xE2n & h\u01B0\u1EDBng x\u1EED l\xFD cho ph\u1EA3n h\u1ED3i h\u1ECDc sinh:
 ${fencePromptData(`[${params.targetType} | ${params.category}]: ${params.note}`)}`,
           thinkingTier: "minimal",
-          maxOutputTokens: 120,
+          maxOutputTokens: 2048,
           tokensOut: params.tokensOut
         });
         return text || "C\u1EA7n qu\u1EA3n tr\u1ECB vi\xEAn ki\u1EC3m tra \u0111\u1ED1i chi\u1EBFu l\u1EA1i ngu\u1ED3n s\xE1ch gi\xE1o khoa.";
@@ -11973,7 +12016,7 @@ function createApiApp(examDatabase = getAdminFirestore) {
               prompt: 'Ki\u1EC3m tra JSON mode cho h\u1EC7 th\u1ED1ng Ki\u1EC3m \u0111\u1ECBnh: tr\u1EA3 v\u1EC1 {"status":"OK","subject":"vat_ly"}',
               jsonMode: true,
               jsonSchemaHint: '{"status":"OK","subject":"vat_ly"}',
-              maxOutputTokens: 256,
+              maxOutputTokens: 1024,
               signal
             }),
             15e3

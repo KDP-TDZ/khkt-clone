@@ -4,6 +4,9 @@ import {
   enforceClaimStatusConsistency,
   normalizeClaimEvaluationStatus,
   shouldRunIndependentVerifier,
+  GRADING_CLUSTER_OUTPUT_TOKENS,
+  GRADING_COMPENSATION_OUTPUT_TOKENS,
+  STRICT_GRADING_MIN_OUTPUT_TOKENS,
 } from './geminiPipeline.js';
 import {
   executeGeminiChatCompletion,
@@ -56,6 +59,12 @@ test('Parser normalizes lowercase "incorrect" -> INCORRECT, maps aliases, and ca
     }),
     'CORRECT'
   );
+});
+
+test('Grading token budgets keep cluster, compensation, CHAM and DO above production floors', () => {
+  assert.ok(GRADING_CLUSTER_OUTPUT_TOKENS >= 6144);
+  assert.ok(GRADING_COMPENSATION_OUTPUT_TOKENS >= 4096);
+  assert.ok(STRICT_GRADING_MIN_OUTPUT_TOKENS >= 4096);
 });
 
 test('Does not skip runVerifySlice when all claims are CORRECT and coverageItems has PARTIALLY_COVERED or MISSING', () => {
@@ -112,7 +121,7 @@ test('Grading preserves requested Gemini Lite models, upgrades Groq 20B and retr
   const calledModels: string[] = [];
   globalThis.fetch = (async (_input: unknown, init?: { body?: unknown }) => {
     const body = JSON.parse(String(init?.body || '{}'));
-    assert.equal(body.max_tokens, 512);
+    assert.equal(body.max_tokens, 1024);
     calledModels.push(String(body.model || ''));
     return new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
       status: 429,

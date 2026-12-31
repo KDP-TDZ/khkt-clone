@@ -21,7 +21,8 @@ import {
   firestoreRestSet,
 } from './firebaseServer.js';
 import { recordAuditLog } from './aiGuardService.js';
-import { isGroqVisionModelId } from './groqProvider.js';
+import { GROQ_API_ENDPOINT, isGroqVisionModelId } from './groqProvider.js';
+import { createLlmFetch, llmDeadline } from './llmAttempt.js';
 
 interface StoredEncryptedSecret {
   secretId: string;
@@ -539,22 +540,26 @@ export async function testGroqApiKey(params: {
         availableModels[0] ||
         'openai/gpt-oss-120b';
 
-      const pingRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      const ping = createLlmFetch('groq');
+      const limit = { deadline: Date.now() + 15_000, signal: AbortSignal.timeout(15_000) };
+      const { res: pingRes, data } = await llmDeadline.run(limit, () => ping(chosenModel, GROQ_API_ENDPOINT, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${keyToTest}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
+        body: {
           model: chosenModel,
           messages: [{ role: 'user', content: 'Trả lời duy nhất 1 từ: OK' }],
           temperature: 0.1,
-          max_tokens: 256,
-        }),
-        signal: AbortSignal.timeout(15_000),
-      });
+          max_tokens: 1024,
+        },
+      }));
 
-      if (pingRes.ok) {
+      if (pingRes.ok && data?.choices?.[0]?.finish_reason === 'length') {
+        resultStatus = 'Temporary provider error';
+        resultMessage = 'Groq: finish_reason=length';
+      } else if (pingRes.ok) {
         resultStatus = 'Connected';
         const visionStatusText =
           availableVisionModels.length > 0
