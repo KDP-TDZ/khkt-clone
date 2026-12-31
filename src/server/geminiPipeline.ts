@@ -1707,11 +1707,13 @@ export class KnowledgeAnalysisService {
     const ocrTextHash = computedOcrTextHash;
 
     // Retrieve up to 16 relevant textbook chunks with deterministic tie-breaking sort
+    const retrieveStartMs = Date.now();
     const retrievedHits = retrieveRelevantChunks(fullText, referenceChunks, {
       referenceId: textbookReferenceId || undefined,
       selectedChapters: selectedChapters.length > 0 ? selectedChapters : undefined,
       topK: 16,
     });
+    const documentRetrieveMs = Date.now() - retrieveStartMs;
     const retrievedChunks = retrievedHits.map((h) => h.chunk);
     const sortedChunkIds = retrievedChunks.map((c) => c.chunkId).sort();
 
@@ -2036,6 +2038,7 @@ export class KnowledgeAnalysisService {
     //   each receiving targeted SGK chunks + compact read-only whole-document context, with a hard server-side
     //   blockId scope fence and parallel targeted compensation retry within the hard wall-clock budget.
     const gradeStageStartMs = Date.now();
+    let clusterRetrieveMs = 0;
     let primaryRoutedResult!: RoutedAiTaskResult<ProviderJsonResult<RawKnowledgeEvalResult>>;
     let rawEval: RawKnowledgeEvalResult;
     let anyGradeUsedFallback = false;
@@ -2055,6 +2058,7 @@ export class KnowledgeAnalysisService {
       ) => {
         const assignedBlockIds = targetBlocks.map((b) => b.blockId);
         const clusterText = targetBlocks.map((b) => b.text).join('\n');
+        const clusterRetrieveStartMs = Date.now();
         const clusterHits =
           referenceChunks.length > 0
             ? retrieveRelevantChunks(clusterText, referenceChunks, {
@@ -2063,6 +2067,7 @@ export class KnowledgeAnalysisService {
                 topK: 5,
               })
             : [];
+        clusterRetrieveMs += Date.now() - clusterRetrieveStartMs;
         const effectiveHits = clusterHits.length > 0 ? clusterHits : retrievedHits.slice(0, 5);
         const clusterTextbookSlice =
           effectiveHits.length > 0
@@ -2776,6 +2781,13 @@ export class KnowledgeAnalysisService {
 
     const totalServerMs = Math.max(0, Date.now() - analysisStartMs);
     const prepMs = Math.max(0, totalServerMs - gradeDurationMs - verifyDurationMs);
+    console.log('[analyze-timing]', {
+      ocrMs: null, // OCR runs in /extract or in the browser before /analyze.
+      retrieveMs: documentRetrieveMs + clusterRetrieveMs,
+      llmMs: gradeDurationMs - clusterRetrieveMs,
+      verifyMs: verifyDurationMs,
+      totalMs: totalServerMs,
+    });
 
     const gradingAudit: GradingAuditMetadata = {
       requestedModel: primaryRoutedResult.requestedModel,

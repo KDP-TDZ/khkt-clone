@@ -787,6 +787,7 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
           : 'khac';
 
       // Parse local documents once before any image batch can trigger OCR.
+      const ocrStartedAtMs = Date.now();
       const documentPages = new Map<Express.Multer.File, ExtractedPage[]>();
       let totalPages = pageOffset;
       for (const file of uploadedFiles) {
@@ -871,6 +872,7 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
         }
       }
       await flushPendingImages();
+      const ocrMs = Date.now() - ocrStartedAtMs;
 
       if (pages.length + pageOffset > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
         rollbackAiRequestGuard(user.uid, 'ocr');
@@ -946,6 +948,9 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
       });
       void persistUsageSnapshot(user.idToken, user.isSuperAdmin, user.uid);
 
+      console.log('[analyze-timing]', {
+        ocrMs, retrieveMs: null, llmMs: null, verifyMs: null, totalMs: Date.now() - extractStartedAtMs,
+      });
       res.json({ pages, scopeSuggestion, unreadablePages, tokenUsage: tokens });
     } catch (err) {
       if (guardPassed) {
@@ -1098,7 +1103,7 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
           | Record<string, unknown>
           | undefined;
         if (canonicalCached) {
-          rollbackAiRequestGuard(user.uid, job);
+          if (job) rollbackAiRequestGuard(user.uid, job);
           if (scopedUserIdempotencyKey) {
             setIdempotentResult(scopedUserIdempotencyKey, canonicalCached);
           }
@@ -1135,7 +1140,7 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
           (adaptiveAudit.gradeModels?.length ?? 0) < 2
       );
       const incompleteAnalysis = wasDegradedDualGrading || result.verificationIncomplete === true;
-      if (incompleteAnalysis) refundDailyAnalysis(job);
+      if (incompleteAnalysis && job) refundDailyAnalysis(job);
       if (scopedUserIdempotencyKey && !incompleteAnalysis) {
         setIdempotentResult(scopedUserIdempotencyKey, payload);
       }
