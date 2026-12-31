@@ -109,7 +109,7 @@ test('pipeline uses BearAPI for OCR and lightweight text tasks with automatic ef
       if (calls === 1) {
         assert.equal(body.reasoning_effort, 'medium');
         assert.equal(body.messages[0].content[1].type, 'image_url');
-        return Response.json({ choices: [{ message: { content: JSON.stringify({ rawText: 'Vận tốc là đại lượng vectơ đặc trưng cho chuyển động.', ocrConfidence: 0.96 }) } }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } });
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ rawText: 'Vận tốc là đại lượng vectơ đặc trưng cho chuyển động.' }) } }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } });
       }
       assert.equal(body.reasoning_effort, 'low');
       return Response.json({ choices: [{ message: { content: 'Cần đối chiếu nội dung với sách giáo khoa.' } }] });
@@ -117,6 +117,7 @@ test('pipeline uses BearAPI for OCR and lightweight text tasks with automatic ef
     const pages = await DocumentExtractionService.extractFromImageBuffers([{ buffer: Buffer.from('test-image'), mimeType: 'image/png', originalName: 'test.png' }], tokensOut, { config });
     assert.equal(pages.length, 1);
     assert.match(pages[0].rawText, /Vận tốc/);
+    assert.equal(pages[0].ocrAverageConfidence, 0.45);
     assert.equal(tokensOut.totalTokens, 20);
     await FeedbackAnalysisService.classifyFeedback({ targetType: 'analysis', category: 'incorrect', note: 'bear-pipeline-test', config, tokensOut });
     assert.equal(calls, 2);

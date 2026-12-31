@@ -1,6 +1,7 @@
 import type {
   AnalysisRecord,
   ExamAttemptBreakdownItem,
+  ExamAnswerKey,
   ExamDocument,
   ExamQuestionAnswer,
   GradeLevel,
@@ -13,6 +14,32 @@ function normalizeShortAnswer(raw: string): string {
     .toLowerCase()
     .replace(/,/g, '.')
     .replace(/\s+/g, '');
+}
+
+export function mergeExamAnswerKey(exam: ExamDocument, answerKey: ExamAnswerKey): ExamDocument {
+  if (
+    answerKey.examId !== exam.examId ||
+    answerKey.updatedAt !== exam.updatedAt ||
+    answerKey.questions.length !== exam.questions.length
+  ) {
+    throw new Error('Exam answer key is missing or out of date.');
+  }
+  const keyById = new Map(answerKey.questions.map((question) => [question.questionId, question]));
+  return {
+    ...exam,
+    questions: exam.questions.map((question) => {
+      const key = keyById.get(question.questionId);
+      if (!key) throw new Error(`Exam answer key is missing question ${question.questionId}.`);
+      return {
+        ...question,
+        ...key,
+        trueFalseStatements: key.trueFalseStatements?.map((statement) => ({
+          ...statement,
+          text: question.trueFalseStatements?.find((publicStatement) => publicStatement.label === statement.label)?.text || '',
+        })),
+      };
+    }),
+  };
 }
 
 /**
@@ -44,7 +71,8 @@ export function parseFlexibleNumericAnswer(raw: string): number | null {
  */
 export function gradeExamSubmission(
   exam: ExamDocument,
-  answers: ExamQuestionAnswer[]
+  answers: ExamQuestionAnswer[],
+  answerKey?: ExamAnswerKey
 ): {
   earnedScore: number;
   maxScore: number;
@@ -60,8 +88,18 @@ export function gradeExamSubmission(
   let maxScore = 0;
   const breakdown: ExamAttemptBreakdownItem[] = [];
 
-  for (const q of exam.questions) {
-    const qMax = q.scoreWeight || 0.25;
+  const keyByQuestionId = new Map((answerKey?.questions || []).map((q) => [q.questionId, q]));
+
+  for (const publicQuestion of exam.questions) {
+    const answerQuestion = keyByQuestionId.get(publicQuestion.questionId);
+    const q = answerQuestion
+      ? {
+          ...publicQuestion,
+          ...answerQuestion,
+          trueFalseStatements: answerQuestion.trueFalseStatements,
+        }
+      : publicQuestion;
+    const qMax = q.scoreWeight ?? 0.25;
     maxScore += qMax;
     const ans = answerMap.get(q.questionId);
     let qEarned = 0;
@@ -185,8 +223,8 @@ export function gradeExamSubmission(
 
 /**
  * Calculates Đua Top leaderboard points from an exam attempt without allowing infinite score farming on retakes:
- * Each exam contributes up to 100 normalized points based on the student's BEST score on that exam.
- * Retaking an exam only awards the positive delta if the new score beats the prior best for that examId.
+ * Each exam contributes its first percentage-derived score on the exam's own point scale.
+ * Retakes are graded for review but never add another leaderboard contribution.
  */
 export function computeLeaderboardUpdate(params: {
   existing: LeaderboardEntry | null;
@@ -196,28 +234,29 @@ export function computeLeaderboardUpdate(params: {
   examId: string;
   earnedScore: number;
   maxScore: number;
+  examTotalScore?: number;
   nowIso: string;
 }): {
   pointsDelta: number;
   examPoints: number;
   nextEntry: LeaderboardEntry;
 } {
-  const { existing, uid, displayName, grade, examId, earnedScore, maxScore, nowIso } = params;
-  const examPoints = maxScore > 0 ? Math.round((earnedScore / maxScore) * 100) : 0;
+  const { existing, uid, displayName, grade, examId, earnedScore, maxScore, examTotalScore, nowIso } = params;
+  const examPoints = maxScore > 0
+    ? Math.round((earnedScore / maxScore) * Math.max(1, examTotalScore ?? maxScore) * 100) / 100
+    : 0;
 
-  const sameGrade = !existing || existing.grade === grade;
-  const prevScores = sameGrade ? { ...(existing?.awardedExamScores || {}) } : {};
-  const prevBestForExam = typeof prevScores[examId] === 'number' ? prevScores[examId] : 0;
-  const nextBestForExam = Math.max(prevBestForExam, examPoints);
-  const pointsDelta = Math.max(0, nextBestForExam - prevBestForExam);
-
-  prevScores[examId] = nextBestForExam;
+  // A submission can be retried for study, but an exam contributes only once.
+  // Keep scores across grade changes so a profile edit cannot erase history.
+  const prevScores = { ...(existing?.awardedExamScores || {}) };
+  const alreadyAwarded = typeof prevScores[examId] === 'number';
+  const pointsDelta = alreadyAwarded ? 0 : examPoints;
+  if (!alreadyAwarded) prevScores[examId] = examPoints;
   const allExamScores = Object.values(prevScores).filter((v) => typeof v === 'number');
   const totalScore = allExamScores.reduce((acc, v) => acc + v, 0);
   const examCount = allExamScores.length;
   const bestExamScore = allExamScores.length > 0 ? Math.max(...allExamScores) : 0;
-  const averagePercent =
-    examCount > 0 ? Math.round((totalScore / examCount) * 10) / 10 : 0;
+  const averagePercent = examCount > 0 ? Math.round((allExamScores.reduce((acc, score) => acc + score, 0) / examCount) * 10) / 10 : 0;
 
   return {
     pointsDelta,

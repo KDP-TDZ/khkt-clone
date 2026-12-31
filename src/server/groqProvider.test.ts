@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  callGroqChatCompletion,
   extractJsonStringFromModelOutput,
   isGroqChatModelId,
   isGroqModelId,
@@ -56,10 +57,10 @@ test('isMistralModelId, isGroqModelId, isCloudflareModelId, and prefix strippers
 test('normalizeGroqModelId upgrades retired/legacy Groq IDs and preserves active models', () => {
   assert.equal(normalizeGroqModelId('groq:llama3-70b-8192'), 'groq:openai/gpt-oss-120b');
   assert.equal(normalizeGroqModelId('groq:llama3-8b-8192'), 'groq:openai/gpt-oss-20b');
-  assert.equal(
-    normalizeGroqModelId('groq:meta-llama/llama-4-scout-17b-16e-instruct'),
-    'groq:qwen/qwen3.8-27b'
-  );
+  const scout = 'groq:meta-llama/llama-4-scout-17b-16e-instruct';
+  const maverick = 'groq:meta-llama/llama-4-maverick-17b-128e-instruct';
+  assert.equal(normalizeGroqModelId(scout), scout);
+  assert.equal(normalizeGroqModelId(maverick), maverick);
   assert.equal(normalizeGroqModelId('groq:llama-3.3-70b-versatile'), 'groq:llama-3.3-70b-versatile');
   assert.equal(normalizeGroqModelId('groq:llama-3.1-8b-instant'), 'groq:llama-3.1-8b-instant');
   assert.equal(normalizeGroqModelId('groq:openai/gpt-oss-120b'), 'groq:openai/gpt-oss-120b');
@@ -158,6 +159,28 @@ test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps 
     assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'gemini:gemini-3.6-flash');
     assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.1_gemini4_hydrogen');
     assert.equal(DEFAULT_TASK_MODELS[t].enableFallback, true);
+  }
+});
+
+test('Groq and Gemini reject length-limited JSON even when it looks complete', async () => {
+  const originalFetch = globalThis.fetch;
+  const params = { prompt: 'test', apiKeyOverride: 'test', jsonMode: true, strictModelLock: true };
+  let body: Record<string, unknown> = {};
+  globalThis.fetch = async (_, init) => {
+    body = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '{}' } }] }));
+  };
+  try {
+    await assert.rejects(callGroqChatCompletion({ ...params, modelId: 'groq:openai/gpt-oss-120b' }), /truncated/i);
+    assert.equal(body.reasoning_effort, 'medium');
+    const result = await executeGeminiChatCompletion({
+      ...params, modelId: 'gemini:gemini-4-hydrogen', maxOutputTokens: 4096, documentChars: 20_000,
+    });
+    assert.equal(body.max_tokens, 10_000);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.match(result.error, /truncated/i);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 

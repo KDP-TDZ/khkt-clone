@@ -225,7 +225,7 @@ test('gradeExamSubmission & generateShuffledExamVariant grade all 3 question for
   assert.equal(result.percentScore, 75);
 });
 
-test('computeLeaderboardUpdate awards positive improvement delta without score farming', () => {
+test('computeLeaderboardUpdate counts each exam once on its original point scale', () => {
   const first = computeLeaderboardUpdate({
     existing: null,
     uid: 'stu1',
@@ -236,9 +236,9 @@ test('computeLeaderboardUpdate awards positive improvement delta without score f
     maxScore: 10,
     nowIso: '2026-11-19T10:00:00Z',
   });
-  assert.equal(first.examPoints, 70);
-  assert.equal(first.pointsDelta, 70);
-  assert.equal(first.nextEntry.totalScore, 70);
+  assert.equal(first.examPoints, 7);
+  assert.equal(first.pointsDelta, 7);
+  assert.equal(first.nextEntry.totalScore, 7);
 
   // Lower retake score yields 0 extra points
   const lowerRetake = computeLeaderboardUpdate({
@@ -252,9 +252,9 @@ test('computeLeaderboardUpdate awards positive improvement delta without score f
     nowIso: '2026-11-19T11:00:00Z',
   });
   assert.equal(lowerRetake.pointsDelta, 0);
-  assert.equal(lowerRetake.nextEntry.totalScore, 70);
+  assert.equal(lowerRetake.nextEntry.totalScore, 7);
 
-  // Higher retake score awards only the +20 difference
+  // A higher retake also leaves the first contribution unchanged.
   const betterRetake = computeLeaderboardUpdate({
     existing: lowerRetake.nextEntry,
     uid: 'stu1',
@@ -265,10 +265,10 @@ test('computeLeaderboardUpdate awards positive improvement delta without score f
     maxScore: 10,
     nowIso: '2026-11-19T12:00:00Z',
   });
-  assert.equal(betterRetake.pointsDelta, 20);
-  assert.equal(betterRetake.nextEntry.totalScore, 90);
+  assert.equal(betterRetake.pointsDelta, 0);
+  assert.equal(betterRetake.nextEntry.totalScore, 7);
 
-  // Switching to a different grade resets prior grade points so scores cannot leak across grade leaderboards
+  // Switching grades preserves prior exam contributions.
   const switchedGrade = computeLeaderboardUpdate({
     existing: betterRetake.nextEntry,
     uid: 'stu1',
@@ -280,10 +280,10 @@ test('computeLeaderboardUpdate awards positive improvement delta without score f
     nowIso: '2026-11-20T09:00:00Z',
   });
   assert.equal(switchedGrade.nextEntry.grade, '12');
-  assert.equal(switchedGrade.nextEntry.examCount, 1);
-  assert.equal(switchedGrade.nextEntry.totalScore, 80);
-  assert.equal(switchedGrade.pointsDelta, 80);
-  assert.deepEqual(switchedGrade.nextEntry.awardedExamScores, { ex_grade12_1: 80 });
+  assert.equal(switchedGrade.nextEntry.examCount, 2);
+  assert.equal(switchedGrade.nextEntry.totalScore, 15);
+  assert.equal(switchedGrade.pointsDelta, 8);
+  assert.deepEqual(switchedGrade.nextEntry.awardedExamScores, { ex1: 7, ex_grade12_1: 8 });
 });
 
 test('spaced repetition schedule, before/after comparison, and deterministic cache', () => {
@@ -352,6 +352,13 @@ test('distributeExamQuestionScores distributes totalScore exactly across questio
   assert.equal(sum, 10);
   assert.equal(distributed[0].orderIndex, 1);
   assert.equal(distributed[6].orderIndex, 7);
+
+  for (const [count, total] of [[67, 10], [30, 1], [101, 1], [7, 9.75]]) {
+    const questions = Array.from({ length: count }, () => sampleQs[0]);
+    const units = distributeExamQuestionScores(questions, total).map(q => Math.round(q.scoreWeight * 100));
+    assert.equal(units.reduce((a, b) => a + b, 0), total * 100);
+    assert.ok(Math.min(...units) >= 0 && Math.max(...units) - Math.min(...units) <= 1);
+  }
 });
 
 test('gradeExamSubmission awards full 100% score when a 2-statement or 3-statement true_false question is answered completely right', () => {

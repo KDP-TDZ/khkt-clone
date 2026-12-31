@@ -151,7 +151,7 @@ export const OcrReviewPanel: React.FC<OcrReviewPanelProps> = ({
         <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/40 px-4 py-2.5 flex items-start gap-2.5 text-xs text-amber-950 dark:text-amber-200">
           <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <span>
-            Có <strong>{lowConfidenceCount}</strong> đoạn chữ mờ / viết tay chưa rõ (đánh dấu màu vàng cam bên dưới). Bạn có thể sửa lại trước khi đối chiếu; hệ thống không chấm nhầm chữ mờ thành sai kiến thức.
+            Có <strong>{lowConfidenceCount}</strong> đoạn chữ chưa rõ. Hãy kiểm tra các đoạn được đánh dấu màu vàng cam bên dưới trước khi đối chiếu.
           </span>
         </div>
       )}

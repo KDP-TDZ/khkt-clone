@@ -31,6 +31,7 @@ export interface GeminiImageInput {
 export interface GeminiCallParams {
   modelId: string;
   prompt: string;
+  documentChars?: number;
   systemInstruction?: string;
   temperature?: number;
   maxOutputTokens?: number;
@@ -185,12 +186,14 @@ export async function executeGeminiChatCompletion(
       signal: params.signal,
     });
 
+  const baseTokens = params.maxOutputTokens || params.maxTokens || 8192;
+  const documentTokens = Math.min(16_384, Math.ceil((params.documentChars ?? 0) / 2));
   const attemptSingleModel = async (targetRawModel: string): Promise<GeminiExecutionOutcome> => {
     const baseBody: Record<string, unknown> = {
       model: targetRawModel,
       messages,
       temperature: params.temperature ?? 0,
-      max_tokens: Math.max(params.maxOutputTokens || params.maxTokens || 8192, 12288),
+      max_tokens: Math.max(baseTokens, documentTokens),
       reasoning_effort: 'low',
     };
 
@@ -296,7 +299,12 @@ export async function executeGeminiChatCompletion(
 
     const firstChoice = data?.choices?.[0];
     if (firstChoice?.finish_reason === 'length') {
-      console.warn('[GeminiProvider] Truncated response', targetRawModel);
+      return {
+        ok: false,
+        retryable: true,
+        status: 503,
+        error: `503 UNAVAILABLE (Gemini ${targetRawModel}): Truncated response (finish_reason=length).`,
+      };
     }
     const rawContent =
       extractTextFromContentField(firstChoice?.message?.content) ||
@@ -399,6 +407,7 @@ export async function executeGeminiChatCompletion(
     const candidate = candidateModels[i];
     let outcome = await attemptSingleModel(candidate);
     if (
+      i === 0 &&
       !outcome.ok &&
       outcome.status === 429 &&
       retry429BackoffMs > 0 &&

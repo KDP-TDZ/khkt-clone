@@ -12,6 +12,7 @@ test('firestore.rules enforces Eight Pillars and Dirty Dozen defenses', () => {
   assert.match(rules, /match\s+\/\{document=\*\*\}\s*\{\s*allow\s+read,\s*write:\s*if\s+false;/);
   assert.match(rules, /function\s+isValidId\(id\)/);
   assert.match(rules, /email_verified\s*==\s*true/);
+  assert.ok(rules.includes(`get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'`));
   assert.match(rules, /affectedKeys\(\)\.hasOnly/);
   assert.match(rules, /incoming\(\)\.ownerUid\s*==\s*existing\(\)\.ownerUid/);
   assert.match(rules, /resource\.data\.ownerUid\s*==\s*request\.auth\.uid/);

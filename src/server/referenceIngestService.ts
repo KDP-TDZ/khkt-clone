@@ -146,34 +146,30 @@ export async function ingestReferenceFromUrl(params: {
 
   for (let hops = 0; hops < 4; hops++) {
     await assertResolvedHostSafe(currentUrl);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20_000);
-    try {
-      const res = await fetch(currentUrl, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'StudyCheckAI-ReferenceIngest/1.0',
-          Accept: 'application/pdf, text/html;q=0.9',
-        },
-      });
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers.get('location');
-        if (!loc) throw new Error('Redirect không hợp lệ.');
-        const resolved = new URL(loc, currentUrl).toString();
-        const redirectCheck = validateReferenceUrl(resolved);
-        if (!redirectCheck.valid || !redirectCheck.normalizedUrl) {
-          throw new Error(`Chặn redirect không an toàn: ${redirectCheck.reason}`);
-        }
-        currentUrl = redirectCheck.normalizedUrl;
-        continue;
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      // Keep the deadline active through reader.read() and arrayBuffer().
+      signal: AbortSignal.timeout(20_000),
+      headers: {
+        'User-Agent': 'StudyCheckAI-ReferenceIngest/1.0',
+        Accept: 'application/pdf, text/html;q=0.9',
+      },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => undefined);
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error('Redirect không hợp lệ.');
+      const resolved = new URL(loc, currentUrl).toString();
+      const redirectCheck = validateReferenceUrl(resolved);
+      if (!redirectCheck.valid || !redirectCheck.normalizedUrl) {
+        throw new Error(`Chặn redirect không an toàn: ${redirectCheck.reason}`);
       }
-      response = res;
-      break;
-    } finally {
-      clearTimeout(timer);
+      currentUrl = redirectCheck.normalizedUrl;
+      continue;
     }
+    response = res;
+    break;
   }
 
   if (!response) {

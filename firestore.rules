@@ -42,7 +42,8 @@ service cloud.firestore {
         request.auth.token.email == 'tuankhang2011pm@gmail.com' ||
         request.auth.token.email == 'tuankhangnek@gmail.com' ||
         request.auth.token.email == 'honghainhi2k14@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin')
       );
     }
 
@@ -256,8 +257,8 @@ service cloud.firestore {
     }
 
     function isValidExamDocument(data) {
-      return data.keys().hasAll(['examId', 'blueprintId', 'title', 'grade', 'subject', 'textbookSeries', 'examType', 'academicYear', 'semester', 'chapters', 'durationMinutes', 'totalScore', 'allowRetake', 'published', 'validationStatus', 'questions', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['examId', 'blueprintId', 'title', 'description', 'grade', 'subject', 'textbookSeries', 'examType', 'academicYear', 'semester', 'chapters', 'durationMinutes', 'totalScore', 'allowRetake', 'published', 'validationStatus', 'questions', 'createdBy', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['examId', 'blueprintId', 'title', 'grade', 'subject', 'textbookSeries', 'examType', 'academicYear', 'semester', 'chapters', 'durationMinutes', 'totalScore', 'allowRetake', 'published', 'validationStatus', 'answersSeparated', 'questions', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['examId', 'blueprintId', 'title', 'description', 'grade', 'subject', 'textbookSeries', 'examType', 'academicYear', 'semester', 'chapters', 'durationMinutes', 'totalScore', 'allowRetake', 'published', 'validationStatus', 'answersSeparated', 'questions', 'createdBy', 'createdAt', 'updatedAt'])
         && isValidId(data.examId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.grade in ['10', '11', '12']
@@ -265,7 +266,21 @@ service cloud.firestore {
         && data.examType in ['giua_ky_1', 'cuoi_ky_1', 'giua_ky_2', 'cuoi_ky_2', 'on_tap_tong_hop']
         && data.published is bool
         && data.allowRetake is bool
-        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 60;
+        && data.answersSeparated == true
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 60
+        // The server is the only writer for exam documents and writes a strict
+        // answer-free question allowlist. Firestore rules cannot iterate nested
+        // maps portably, so answer separation is enforced by that writer.
+        && data.questions is list;
+    }
+
+    function isValidExamAnswerKey(data, examId) {
+      return data.keys().hasAll(['examId', 'questions', 'updatedAt'])
+        && data.keys().hasOnly(['examId', 'questions', 'updatedAt'])
+        && isValidId(examId)
+        && data.examId == examId
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 60
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
     function isValidExamAttempt(data) {
@@ -644,12 +659,17 @@ service cloud.firestore {
 
     // Exam Center Documents (Super Admin write, verified users read published exams)
     match /exams/{examId} {
-      allow get: if isValidId(examId) && isVerifiedUser() && (existing().published == true || isSuperAdmin());
-      allow list: if isVerifiedUser() && (resource.data.published == true || isSuperAdmin());
+      allow get: if isValidId(examId) && isVerifiedUser() && existing().answersSeparated == true && (existing().published == true || isSuperAdmin());
+      allow list: if isVerifiedUser() && resource.data.answersSeparated == true && (resource.data.published == true || isSuperAdmin());
       allow create: if isValidId(examId) && isSuperAdmin() && isValidExamDocument(incoming());
       allow update: if isValidId(examId) && isSuperAdmin() && isValidExamDocument(incoming())
         && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(examId) && isSuperAdmin();
+    }
+
+    // Protected answer keys are never readable by students or client-side callers.
+    match /examAnswerKeys/{examId} {
+      allow read, write: if isSuperAdmin();
     }
 
     match /examCatalog/{catalogId} {
@@ -661,7 +681,7 @@ service cloud.firestore {
     match /examAttempts/{attemptId} {
       allow get: if isValidId(attemptId) && isVerifiedUser() && (existing().uid == request.auth.uid || isSuperAdmin());
       allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || isSuperAdmin());
-      allow create: if isValidId(attemptId) && isVerifiedUser() && isValidExamAttempt(incoming());
+      allow create: if false;
       allow update, delete: if false;
     }
 
@@ -669,26 +689,7 @@ service cloud.firestore {
     match /leaderboard/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser();
       allow list: if isVerifiedUser();
-      allow create: if isValidId(uid) && isOwner(uid) && isValidLeaderboardEntry(incoming(), uid)
-        && incoming().totalScore <= 100
-        && incoming().examCount <= 1;
-      allow update: if isValidId(uid) && (isOwner(uid) || isSuperAdmin()) && isValidLeaderboardEntry(incoming(), uid)
-        && incoming().uid == existing().uid
-        && (
-          isSuperAdmin() || (
-            (
-              incoming().grade == existing().grade
-              && incoming().totalScore >= existing().totalScore
-              && incoming().totalScore <= existing().totalScore + 100
-              && incoming().examCount >= existing().examCount
-              && incoming().examCount <= existing().examCount + 1
-            ) || (
-              incoming().grade != existing().grade
-              && incoming().totalScore <= 100
-              && incoming().examCount <= 1
-            )
-          )
-        );
+      allow create, update: if false;
       allow delete: if isValidId(uid) && isSuperAdmin();
     }
 

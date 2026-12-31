@@ -6,6 +6,7 @@ import {
   firestoreRestGet,
   firestoreRestList,
   firestoreRestSet,
+  getAdminFirestore,
   getAdminAuth,
   invalidateVerifiedTokenCacheForUid,
   PROTECTED_SUPER_ADMIN_EMAILS,
@@ -14,16 +15,17 @@ import {
 } from './firebaseServer.js';
 import {
   checkAiRequestGuard,
+  type ConcurrentJob,
   decrementConcurrentJob,
   getAuditLogs,
   getAuthoritativeAiConfigSnapshot,
   getIdempotentResult,
   getUsageStatistics,
-  incrementConcurrentJob,
   loadAuthoritativeAiConfig,
   persistUsageSnapshot,
   recordAuditLog,
   recordUsageEvent,
+  refundDailyAnalysis,
   rollbackAiRequestGuard,
   setIdempotentResult,
   setOneTimeTaskOverride,
@@ -32,8 +34,6 @@ import {
 import { validateAdminRateLimitPatch } from '../core/rateLimitConfig.js';
 import {
   matchesLinearMotionImageBuffer,
-  matchesLinearMotionPages,
-  runLinearMotionPresetAnalyze,
   runLinearMotionPresetExtract,
 } from './presetChecks.js';
 import {
@@ -99,12 +99,13 @@ import { isGeminiConfigured } from './geminiProvider.js';
 import { BEAR_PRIMARY_MODEL, isBearConfigured } from './bearProvider.js';
 import { UNIFIED_PRIMARY_MODEL } from './modelDefaults.js';
 import { clampAdaptiveThresholdChars } from '../core/adaptiveApiPlan.js';
-import { computeLeaderboardUpdate, gradeExamSubmission } from '../core/examScoring.js';
+import { computeLeaderboardUpdate, gradeExamSubmission, mergeExamAnswerKey } from '../core/examScoring.js';
 import {
   SUBJECT_LABELS,
   type AiTaskType,
   type ExamAttempt,
   type ExamBlueprint,
+  type ExamAnswerKey,
   type ExamDocument,
   type ExamQuestion,
   type ExamQuestionAnswer,
@@ -496,7 +497,7 @@ function mapGeminiErrorResponse(
   };
 }
 
-export function createApiApp(): express.Express {
+export function createApiApp(examDatabase = getAdminFirestore): express.Express {
   const app = express();
   app.disable('x-powered-by');
 
@@ -773,7 +774,6 @@ export function createApiApp(): express.Express {
 
       const bodyParams = (req.body || {}) as Record<string, string | undefined>;
       const pageOffset = Math.max(0, Number(bodyParams.pageOffset) || 0);
-      const forceMistralOcr = bodyParams.forceMistralOcr === 'true';
       const skipScope = bodyParams.skipScope === 'true';
       const previousText = (bodyParams.previousText || '').trim();
       const presetGrade: GradeLevel =
@@ -785,6 +785,29 @@ export function createApiApp(): express.Express {
         rawPresetSubject && rawPresetSubject in SUBJECT_LABELS
           ? (rawPresetSubject as SubjectId)
           : 'khac';
+
+      // Parse local documents once before any image batch can trigger OCR.
+      const documentPages = new Map<Express.Multer.File, ExtractedPage[]>();
+      let totalPages = pageOffset;
+      for (const file of uploadedFiles) {
+        if (file.mimetype === 'application/pdf') {
+          const pdfPages = await DocumentExtractionService.extractFromPdfBuffer(file.buffer, tokens, {
+            config: guard.config,
+            idToken: user.idToken,
+          });
+          documentPages.set(file, pdfPages);
+        } else if (file.mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+          documentPages.set(file, await DocumentExtractionService.extractFromDocxBuffer(file.buffer));
+        }
+        totalPages += documentPages.get(file)?.length ?? 1;
+      }
+      if (totalPages > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
+        rollbackAiRequestGuard(user.uid, 'ocr');
+        res.status(400).json({
+          error: `Tài liệu có ${totalPages} trang, vượt quá giới hạn ${guard.config.rateLimitConfig.maximumPagesPerAnalysis} trang cho mỗi lần phân tích.`,
+        });
+        return;
+      }
 
       const pages: ExtractedPage[] = [];
       const first = uploadedFiles[0];
@@ -816,53 +839,19 @@ export function createApiApp(): express.Express {
             config: guard.config,
             idToken: user.idToken,
             pageOffset: pageOffset + pages.length,
-            forceMistralOcr,
           }
         );
         pages.push(...extractedImgs);
       };
 
-      const uploadedImageCount = uploadedFiles.filter(
-        (f) => f.mimetype !== 'application/pdf' && !f.mimetype.includes('wordprocessingml')
-      ).length;
-      if (uploadedImageCount + pageOffset > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
-        rollbackAiRequestGuard(user.uid, 'ocr');
-        res.status(400).json({
-          error: `Tài liệu có ${uploadedImageCount + pageOffset} trang ảnh, vượt quá giới hạn ${guard.config.rateLimitConfig.maximumPagesPerAnalysis} trang cho mỗi lần phân tích.`,
-        });
-        return;
-      }
-
       for (const file of uploadedFiles) {
-        if (file.mimetype === 'application/pdf') {
+        const filePages = documentPages.get(file);
+        if (filePages) {
           await flushPendingImages();
-          const pdfPages = await DocumentExtractionService.extractFromPdfBuffer(file.buffer, tokens, {
-            config: guard.config,
-            idToken: user.idToken,
-          });
           const baseOffset = pageOffset + pages.length;
-          for (let i = 0; i < pdfPages.length; i += 1) {
+          for (let i = 0; i < filePages.length; i += 1) {
             const pageNum = baseOffset + i + 1;
-            const p = pdfPages[i];
-            pages.push({
-              ...p,
-              pageNumber: pageNum,
-              blocks: p.blocks.map((b, bIdx) => ({
-                ...b,
-                blockId: `p${pageNum}_b${bIdx + 1}`,
-                pageNumber: pageNum,
-              })),
-            });
-          }
-        } else if (
-          file.mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-        ) {
-          await flushPendingImages();
-          const docxPages = await DocumentExtractionService.extractFromDocxBuffer(file.buffer);
-          const baseOffset = pageOffset + pages.length;
-          for (let i = 0; i < docxPages.length; i += 1) {
-            const pageNum = baseOffset + i + 1;
-            const p = docxPages[i];
+            const p = filePages[i];
             pages.push({
               ...p,
               pageNumber: pageNum,
@@ -976,7 +965,6 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/ai/analyze', requireAuth, async (req, res) => {
-    const analyzeStartedAtMs = Date.now();
     const user = req.authUser!;
     const {
       idempotencyKey,
@@ -1014,8 +1002,7 @@ export function createApiApp(): express.Express {
     }
 
     const canonicalPages = normalizePagesForCanonicalGrading(pages);
-    let jobStarted = false;
-    let guardPassed = false;
+    let job: ConcurrentJob | undefined;
     const tokens: TokenTelemetry = { promptTokens: 0, candidateTokens: 0, totalTokens: 0 };
 
     try {
@@ -1041,29 +1028,6 @@ export function createApiApp(): express.Express {
         res.status(400).json({
           error: `Số trang (${pages.length}) vượt quá giới hạn tối đa (${preCfg.rateLimitConfig.maximumPagesPerAnalysis}).`,
         });
-        return;
-      }
-
-      if (matchesLinearMotionPages(canonicalPages)) {
-        const presetResult = await runLinearMotionPresetAnalyze({
-          pages: canonicalPages,
-          ocrTextHash,
-          ocrConfirmed,
-          startedAtMs: analyzeStartedAtMs,
-        });
-        const payload = { ...presetResult, tokenUsage: tokens };
-        recordUsageEvent({
-          uid: user.uid,
-          email: user.email,
-          requestType: 'analysis',
-          outcome: 'success',
-          webGrounded: false,
-          promptTokens: 0,
-          candidateTokens: 0,
-          totalTokens: 0,
-        });
-        void persistUsageSnapshot(user.idToken, user.isSuperAdmin, user.uid);
-        res.json(payload);
         return;
       }
 
@@ -1101,7 +1065,7 @@ export function createApiApp(): express.Express {
         )
         .digest('hex')
         .slice(0, 32);
-      const canonicalAnalyzeCacheKey = `global:analyze:${canonicalDocSignature}`;
+      const canonicalAnalyzeCacheKey = `${user.uid}:analyze:${canonicalDocSignature}`;
       const scopedUserIdempotencyKey = idempotencyKey
         ? `${user.uid}:analyze:${idempotencyKey}:${canonicalDocSignature.slice(0, 12)}`
         : '';
@@ -1127,15 +1091,14 @@ export function createApiApp(): express.Express {
         res.status(guard.httpStatus || 503).json({ code: guard.code, error: guard.message });
         return;
       }
-      guardPassed = true;
+      job = guard.job;
 
       if (!hasOneTimeOverride) {
         const canonicalCached = getIdempotentResult(canonicalAnalyzeCacheKey) as
           | Record<string, unknown>
           | undefined;
         if (canonicalCached) {
-          rollbackAiRequestGuard(user.uid, 'analysis');
-          guardPassed = false;
+          rollbackAiRequestGuard(user.uid, job);
           if (scopedUserIdempotencyKey) {
             setIdempotentResult(scopedUserIdempotencyKey, canonicalCached);
           }
@@ -1144,8 +1107,6 @@ export function createApiApp(): express.Express {
         }
       }
 
-      incrementConcurrentJob(user.uid);
-      jobStarted = true;
       const result = await KnowledgeAnalysisService.runFullVerification({
         pages: canonicalPages,
         grade: grade || '10',
@@ -1173,11 +1134,12 @@ export function createApiApp(): express.Express {
           adaptiveAudit.gradeApiCount === 2 &&
           (adaptiveAudit.gradeModels?.length ?? 0) < 2
       );
-      const skipResultCache = wasDegradedDualGrading || result.verificationIncomplete === true;
-      if (scopedUserIdempotencyKey && !skipResultCache) {
+      const incompleteAnalysis = wasDegradedDualGrading || result.verificationIncomplete === true;
+      if (incompleteAnalysis) refundDailyAnalysis(job);
+      if (scopedUserIdempotencyKey && !incompleteAnalysis) {
         setIdempotentResult(scopedUserIdempotencyKey, payload);
       }
-      if (!result.gradingAudit?.usedOverride && !skipResultCache) {
+      if (!result.gradingAudit?.usedOverride && !incompleteAnalysis) {
         setIdempotentResult(canonicalAnalyzeCacheKey, payload);
       }
 
@@ -1195,9 +1157,7 @@ export function createApiApp(): express.Express {
 
       res.json(payload);
     } catch (err) {
-      if (guardPassed) {
-        rollbackAiRequestGuard(user.uid, 'analysis');
-      }
+      if (job) rollbackAiRequestGuard(user.uid, job);
       const mapped = mapGeminiErrorResponse(err, user.isSuperAdmin);
       recordUsageEvent({
         uid: user.uid,
@@ -1210,9 +1170,7 @@ export function createApiApp(): express.Express {
       void persistUsageSnapshot(user.idToken, user.isSuperAdmin, user.uid);
       res.status(mapped.status).json(mapped);
     } finally {
-      if (jobStarted) {
-        decrementConcurrentJob(user.uid);
-      }
+      if (job) decrementConcurrentJob(user.uid, job);
     }
   });
 
@@ -1268,7 +1226,7 @@ export function createApiApp(): express.Express {
     const safeCount = Math.min(20, Math.max(5, Number(count) || 5));
     const safeAdvancedCount = advancedEnabled ? Math.min(6, Math.max(1, Number(advancedCount) || 2)) : 0;
     const tokens: TokenTelemetry = { promptTokens: 0, candidateTokens: 0, totalTokens: 0 };
-    let guardPassed = false;
+    let job: ConcurrentJob | undefined;
 
     try {
       const guard = await checkAiRequestGuard({
@@ -1281,7 +1239,7 @@ export function createApiApp(): express.Express {
         res.status(guard.httpStatus || 503).json({ code: guard.code, error: guard.message });
         return;
       }
-      guardPassed = true;
+      job = guard.job;
 
       const generated = await QuizGenerationService.generateQuiz({
         subject,
@@ -1319,9 +1277,7 @@ export function createApiApp(): express.Express {
 
       res.json(payload);
     } catch (err) {
-      if (guardPassed) {
-        rollbackAiRequestGuard(user.uid, 'quiz');
-      }
+      if (job) rollbackAiRequestGuard(user.uid, job);
       const mapped = mapGeminiErrorResponse(err, user.isSuperAdmin);
       recordUsageEvent({
         uid: user.uid,
@@ -1333,6 +1289,8 @@ export function createApiApp(): express.Express {
       });
       void persistUsageSnapshot(user.idToken, user.isSuperAdmin, user.uid);
       res.status(mapped.status).json(mapped);
+    } finally {
+      if (job) decrementConcurrentJob(user.uid, job);
     }
   });
 
@@ -1358,7 +1316,7 @@ export function createApiApp(): express.Express {
     const safeCount = Math.min(12, Math.max(1, rawCount));
 
     const tokens: TokenTelemetry = { promptTokens: 0, candidateTokens: 0, totalTokens: 0 };
-    let guardPassed = false;
+    let job: ConcurrentJob | undefined;
 
     try {
       const guard = await checkAiRequestGuard({
@@ -1371,7 +1329,7 @@ export function createApiApp(): express.Express {
         res.status(guard.httpStatus || 503).json({ code: guard.code, error: guard.message });
         return;
       }
-      guardPassed = true;
+      job = guard.job;
 
       const cards = await FlashcardGenerationService.generateFromAnalysis({
         ownerUid: user.uid,
@@ -1397,9 +1355,7 @@ export function createApiApp(): express.Express {
       void persistUsageSnapshot(user.idToken, user.isSuperAdmin, user.uid);
       res.json({ cards, tokenUsage: tokens });
     } catch (err) {
-      if (guardPassed) {
-        rollbackAiRequestGuard(user.uid, 'quiz');
-      }
+      if (job) rollbackAiRequestGuard(user.uid, job);
       const mapped = mapGeminiErrorResponse(err, user.isSuperAdmin);
       recordUsageEvent({
         uid: user.uid,
@@ -1411,6 +1367,8 @@ export function createApiApp(): express.Express {
       });
       void persistUsageSnapshot(user.idToken, user.isSuperAdmin, user.uid);
       res.status(mapped.status).json(mapped);
+    } finally {
+      if (job) decrementConcurrentJob(user.uid, job);
     }
   });
 
@@ -3089,120 +3047,71 @@ export function createApiApp(): express.Express {
         })
         .filter((a) => a.questionId.length > 0);
 
-      let exam: ExamDocument | null = null;
-      try {
-        exam = await firestoreRestGet<ExamDocument>(`exams/${examId}`, user.idToken);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.includes('(403)')) {
-          res.status(403).json({
-            code: 'EXAM_FORBIDDEN',
-            error: 'Bạn không có quyền truy cập đề thi này.',
-          });
-          return;
-        }
-        throw err;
-      }
-
-      if (!exam || !Array.isArray(exam.questions) || exam.questions.length === 0) {
-        res.status(404).json({
-          code: 'EXAM_NOT_FOUND',
-          error: 'Không tìm thấy đề thi.',
-        });
-        return;
-      }
-
-      if (!exam.published && !user.isSuperAdmin) {
-        res.status(403).json({
-          code: 'EXAM_NOT_PUBLISHED',
-          error: 'Đề thi chưa được phát hành.',
-        });
-        return;
-      }
-
+      const db = await examDatabase();
+      const attemptRef = db.collection('examAttempts').doc();
+      const leaderboardRef = db.collection('leaderboard').doc(user.uid);
       const nowIso = new Date().toISOString();
-      const graded = gradeExamSubmission(exam, answers);
-
-      let existingLb: LeaderboardEntry | null = null;
-      try {
-        existingLb = await firestoreRestGet<LeaderboardEntry>(`leaderboard/${user.uid}`, user.idToken);
-      } catch {
-        existingLb = null;
+      const result = await db.runTransaction(async (tx) => {
+        const [examSnap, keySnap, lbSnap] = await tx.getAll(
+          db.collection('exams').doc(examId), db.collection('examAnswerKeys').doc(examId), leaderboardRef
+        );
+        const exam = examSnap.data() as ExamDocument | undefined;
+        if (!exam?.questions?.length) {
+          return { status: 404, code: 'EXAM_NOT_FOUND', error: 'Không tìm thấy đề thi.' };
+        }
+        if (exam.published !== true && !user.isSuperAdmin) {
+          return { status: 403, code: 'EXAM_NOT_PUBLISHED', error: 'Đề thi chưa được phát hành.' };
+        }
+        const answerKey = keySnap.data() as ExamAnswerKey | undefined;
+        if (!answerKey || exam.examId !== examId) throw new Error('Missing exam key');
+        const graded = gradeExamSubmission(mergeExamAnswerKey(exam, answerKey), answers);
+        const requestedGrade = body.grade === '10' || body.grade === '11' || body.grade === '12'
+          ? body.grade : exam.grade;
+        const existingLb = lbSnap.exists ? lbSnap.data() as LeaderboardEntry : null;
+        const rawDisplayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+        const displayName = (
+          rawDisplayName ||
+          existingLb?.displayName ||
+          (typeof user.decoded?.name === 'string' ? user.decoded.name.trim() : '') ||
+          user.email.split('@')[0] ||
+          'Học sinh'
+        ).slice(0, 100);
+        const lbUpdate = computeLeaderboardUpdate({
+          existing: existingLb,
+          uid: user.uid,
+          displayName,
+          grade: requestedGrade,
+          examId,
+          earnedScore: graded.earnedScore,
+          maxScore: graded.maxScore,
+          examTotalScore: exam.totalScore,
+          nowIso,
+        });
+        const attempt: ExamAttempt = {
+          attemptId: attemptRef.id, examId, examTitle: exam.title, uid: user.uid, displayName,
+          grade: requestedGrade, subject: exam.subject, examType: exam.examType, answers,
+          ...graded, leaderboardPointsAwarded: lbUpdate.pointsDelta, durationSpentSeconds, submittedAt: nowIso,
+        };
+        tx.create(attemptRef, {
+          ...attempt,
+          breakdown: graded.breakdown.map(({ correctDisplay, ...summary }) => summary),
+        });
+        tx.set(leaderboardRef, lbUpdate.nextEntry);
+        return {
+          attempt, pointsDelta: lbUpdate.pointsDelta, examPoints: lbUpdate.examPoints,
+          leaderboardEntry: lbUpdate.nextEntry, answerKey,
+        };
+      });
+      if ('status' in result && typeof result.status === 'number') {
+        res.status(result.status).json({ code: result.code, error: result.error });
+        return;
       }
-
-      const requestedGrade =
-        body.grade === '10' || body.grade === '11' || body.grade === '12'
-          ? (body.grade as GradeLevel)
-          : exam.grade;
-      const rawDisplayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
-      const displayName = (
-        rawDisplayName ||
-        existingLb?.displayName ||
-        (typeof user.decoded?.name === 'string' ? user.decoded.name.trim() : '') ||
-        user.email.split('@')[0] ||
-        'Học sinh'
-      ).slice(0, 100);
-
-      const resolvedExamId = exam.examId || examId;
-      const lbUpdate = computeLeaderboardUpdate({
-        existing: existingLb,
-        uid: user.uid,
-        displayName,
-        grade: requestedGrade,
-        examId: resolvedExamId,
-        earnedScore: graded.earnedScore,
-        maxScore: graded.maxScore,
-        nowIso,
-      });
-
-      const safeUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 36);
-      const safeExam = resolvedExamId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
-      const randSuffix = crypto.randomBytes(4).toString('hex');
-      const attemptId = `ea_${safeUid}_${safeExam}_${Date.now()}_${randSuffix}`.slice(0, 120);
-
-      const attempt: ExamAttempt = {
-        attemptId,
-        examId: resolvedExamId,
-        examTitle: exam.title,
-        uid: user.uid,
-        displayName,
-        grade: requestedGrade,
-        subject: exam.subject,
-        examType: exam.examType,
-        answers,
-        earnedScore: graded.earnedScore,
-        maxScore: graded.maxScore,
-        percentScore: graded.percentScore,
-        leaderboardPointsAwarded: lbUpdate.pointsDelta,
-        durationSpentSeconds,
-        breakdown: graded.breakdown,
-        submittedAt: nowIso,
-      };
-
-      await Promise.all([
-        firestoreRestSet(
-          `examAttempts/${attemptId}`,
-          attempt as unknown as Record<string, unknown>,
-          user.idToken
-        ),
-        firestoreRestSet(
-          `leaderboard/${user.uid}`,
-          lbUpdate.nextEntry as unknown as Record<string, unknown>,
-          user.idToken
-        ),
-      ]);
-
-      res.json({
-        attempt,
-        pointsDelta: lbUpdate.pointsDelta,
-        examPoints: lbUpdate.examPoints,
-        leaderboardEntry: lbUpdate.nextEntry,
-      });
+      res.set('Cache-Control', 'no-store').json(result);
     } catch (err) {
       console.error('Exam submit error:', err);
-      res.status(500).json({
+      res.status(503).json({
         code: 'EXAM_SUBMIT_FAILED',
-        error: err instanceof Error ? err.message : 'Không thể chấm bài và lưu kết quả thi.',
+        error: 'Không thể chấm bài và lưu kết quả thi. Vui lòng thử lại sau.',
       });
     }
   });

@@ -57,11 +57,18 @@ export interface ClientStudentPdfExtractionResult {
   scannedPageImages: Array<{ pageNumber: number; file: File }>;
 }
 
-/**
- * Extracts student PDF pages directly in the browser before uploading:
- * - Pages with selectable text are converted immediately into `ExtractedPage` with semantic blocks (zero server binary upload needed).
- * - Pages without an embedded text layer (scanned pages) are rendered to compressed JPEG `File` objects so `/api/ai/extract` Vision OCR can read them seamlessly.
- */
+const imageOps = new Set([
+  pdfjsLib.OPS.paintImageXObject,
+  pdfjsLib.OPS.paintImageXObjectRepeat,
+  pdfjsLib.OPS.paintInlineImageXObject,
+  pdfjsLib.OPS.paintInlineImageXObjectGroup,
+  pdfjsLib.OPS.paintImageMaskXObject,
+  pdfjsLib.OPS.paintImageMaskXObjectGroup,
+  pdfjsLib.OPS.paintImageMaskXObjectRepeat,
+  pdfjsLib.OPS.paintSolidColorImageMask,
+]);
+
+/** Use embedded text only on text-only pages; OCR the whole page when images are present. */
 export async function extractClientStudentPdfForGrading(
   file: File,
   options?: {
@@ -100,7 +107,8 @@ export async function extractClientStudentPdfForGrading(
       const page = await pdfDoc.getPage(i);
       const text = (await extractTextFromPdfPage(page)).trim();
 
-      if (text.length >= 12) {
+      const needsOcr = text.length < 12 || (await page.getOperatorList()).fnArray.some((op) => imageOps.has(op));
+      if (!needsOcr) {
         const blocks = groupRawTextIntoSemanticBlocks(text, globalPageNum, 0.98).map(
           (b, idx) => ({
             ...b,

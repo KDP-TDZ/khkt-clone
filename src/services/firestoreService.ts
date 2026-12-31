@@ -25,6 +25,7 @@ import { repairUtf8Mojibake } from '../core/textEncoding';
 import { dedupeExams, getExamCatalogMode, getStableExamId, toExamCatalogItem, type ExamCatalogMode } from '../core/examCatalog';
 import type {
   AnalysisRecord,
+  ExamAnswerKey,
   ExamCatalogItem,
   ExamDocument,
   GradeLevel,
@@ -1087,6 +1088,50 @@ function sanitizeExamForFirestore(
   });
 }
 
+/** Public exams must never carry grading answers. The key is written at the same doc id. */
+export function splitExamForFirestore(exam: ExamDocument): { exam: ExamDocument; answerKey: ExamAnswerKey } {
+  const clean = sanitizeExamForFirestore(exam);
+  const answerKey: ExamAnswerKey = {
+    examId: clean.examId,
+    updatedAt: clean.updatedAt,
+    questions: clean.questions.map((q) => ({
+      questionId: q.questionId,
+      questionType: q.questionType,
+      scoreWeight: q.scoreWeight,
+      correctAnswer: q.correctAnswer,
+      trueFalseStatements: q.trueFalseStatements?.map((s) => ({ label: s.label, isTrue: s.isTrue })),
+      shortAnswerAccepted: q.shortAnswerAccepted,
+      explanation: q.explanation,
+      distractorExplanations: q.distractorExplanations,
+    })),
+  };
+  const publicExam: ExamDocument = {
+    ...clean,
+    answersSeparated: true,
+    questions: clean.questions.map((q) => ({
+      questionId: q.questionId,
+      orderIndex: q.orderIndex,
+      chapterId: q.chapterId,
+      conceptId: q.conceptId,
+      learningOutcome: q.learningOutcome,
+      cognitiveLevel: q.cognitiveLevel,
+      questionType: q.questionType,
+      scoreWeight: q.scoreWeight,
+      questionText: q.questionText,
+      optionA: q.optionA,
+      optionB: q.optionB,
+      optionC: q.optionC,
+      optionD: q.optionD,
+      trueFalseStatements: q.trueFalseStatements?.map(({ label, text }) => ({ label, text })),
+      sourceReference: q.sourceReference,
+      sourceType: q.sourceType,
+      validationStatus: q.validationStatus,
+      validationIssues: q.validationIssues,
+    })),
+  };
+  return { exam: stripUndefinedDeep(publicExam), answerKey: stripUndefinedDeep(answerKey) };
+}
+
 const EXAM_LIST_CACHE_TTL_MS = 30 * 60 * 1000;
 const EXAM_LIST_SESSION_TTL_MS = 30 * 60 * 1000;
 const EXAM_LIST_SESSION_PREFIX = 'studycheck_exam_list_v1_';
@@ -1174,6 +1219,11 @@ export async function getExamDocumentById(examId: string): Promise<ExamDocument 
     try {
       const snapshot = await getDoc(doc(db, 'exams', id));
       const exam = snapshot.exists() ? { ...snapshot.data(), examId: id } as ExamDocument : null;
+      if (exam) {
+        // This client-side reader is intentionally public-only. Answer keys are never
+        // requested from a student browser.
+        exam.questions = splitExamForFirestore(exam).exam.questions;
+      }
       if (exam && generation === examCacheGeneration) {
         examDocumentCache.set(id, { exam, expiresAt: Date.now() + EXAM_LIST_CACHE_TTL_MS });
       }
@@ -1185,6 +1235,38 @@ export async function getExamDocumentById(examId: string): Promise<ExamDocument 
   examDocumentRequests.set(id, request);
   try { return await request; }
   finally { if (examDocumentRequests.get(id) === request) examDocumentRequests.delete(id); }
+}
+
+export async function getAdminExamDocumentById(examId: string): Promise<ExamDocument | null> {
+  const id = makeSafeId(examId);
+  try {
+    const [examSnapshot, keySnapshot] = await Promise.all([
+      getDoc(doc(db, 'exams', id)),
+      getDoc(doc(db, 'examAnswerKeys', id)),
+    ]);
+    if (!examSnapshot.exists()) return null;
+    const publicExam = splitExamForFirestore({ ...examSnapshot.data(), examId: id } as ExamDocument).exam;
+    if (!keySnapshot.exists()) throw new Error(`Không tìm thấy khóa đáp án của đề ${id}.`);
+    const key = keySnapshot.data() as ExamAnswerKey;
+    const keyById = new Map(key.questions.map((q) => [q.questionId, q]));
+    return {
+      ...publicExam,
+      questions: publicExam.questions.map((q) => {
+        const answer = keyById.get(q.questionId);
+        if (!answer) throw new Error(`Khóa đáp án thiếu câu ${q.questionId}.`);
+        return {
+          ...q,
+          ...answer,
+          trueFalseStatements: answer.trueFalseStatements?.map((s) => ({
+            ...s,
+            text: q.trueFalseStatements?.find((p) => p.label === s.label)?.text || '',
+          })),
+        };
+      }),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `exams/${id}`);
+  }
 }
 
 export async function syncExamCatalogEntries(exams: ExamDocument[]): Promise<void> {
@@ -1301,7 +1383,7 @@ export async function listExams(
       try {
         const snap = await getDocs(query(collection(db, 'exams'), ...constraints));
         for (const d of snap.docs) {
-          allDocs.push(d.data() as import('../core/types').ExamDocument);
+          allDocs.push(splitExamForFirestore({ ...d.data(), examId: d.id } as import('../core/types').ExamDocument).exam);
         }
         if (snap.docs.length < PAGE_SIZE) {
           break;
@@ -1314,7 +1396,7 @@ export async function listExams(
             : query(collection(db, 'exams'), limit(600));
           const fallbackSnap = await getDocs(fallbackQuery);
           for (const d of fallbackSnap.docs) {
-            allDocs.push(d.data() as import('../core/types').ExamDocument);
+            allDocs.push(splitExamForFirestore({ ...d.data(), examId: d.id } as import('../core/types').ExamDocument).exam);
           }
           usedDirectFallback = true;
           break;
@@ -1369,7 +1451,11 @@ export async function saveExamDocument(exam: import('../core/types').ExamDocumen
   const [clean] = await prepareExamDocuments([exam]);
   const path = `exams/${clean.examId}`;
   try {
-    await setDoc(doc(db, 'exams', clean.examId), clean);
+    const split = splitExamForFirestore(clean);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'exams', clean.examId), split.exam);
+    batch.set(doc(db, 'examAnswerKeys', clean.examId), split.answerKey);
+    await batch.commit();
     examDocumentCache.delete(clean.examId);
     examDocumentRequests.delete(clean.examId);
     await syncExamCatalogEntries([clean]);
@@ -1391,7 +1477,9 @@ export async function saveExamDocumentsBatch(
       const slice = cleaned.slice(i, i + BATCH_LIMIT);
       const batch = writeBatch(db);
       for (const item of slice) {
-        batch.set(doc(db, 'exams', item.examId), item);
+        const split = splitExamForFirestore(item);
+        batch.set(doc(db, 'exams', item.examId), split.exam);
+        batch.set(doc(db, 'examAnswerKeys', item.examId), split.answerKey);
       }
       await batch.commit();
     }
@@ -1410,7 +1498,10 @@ export async function saveExamDocumentsBatch(
 export async function deleteExamDocument(examId: string): Promise<void> {
   const path = `exams/${examId}`;
   try {
-    await deleteDoc(doc(db, 'exams', examId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'exams', examId));
+    batch.delete(doc(db, 'examAnswerKeys', examId));
+    await batch.commit();
     examDocumentCache.delete(examId);
     examDocumentRequests.delete(examId);
     await Promise.all((['exam', 'practice'] as const).map((mode) =>
@@ -1464,6 +1555,7 @@ export async function submitExamAttemptAndSyncLeaderboard(params: {
   pointsDelta: number;
   examPoints: number;
   leaderboardEntry: import('../core/types').LeaderboardEntry;
+  answerKey: import('../core/types').ExamAnswerKey;
 }> {
   const { exam, displayName, grade, answers, durationSpentSeconds } = params;
   const res = await authorizedFetch(`/api/exams/${encodeURIComponent(exam.examId)}/submit`, {
@@ -1483,6 +1575,7 @@ export async function submitExamAttemptAndSyncLeaderboard(params: {
     pointsDelta: number;
     examPoints: number;
     leaderboardEntry: import('../core/types').LeaderboardEntry;
+    answerKey: import('../core/types').ExamAnswerKey;
   }>(res, 'Không thể nộp bài thi lên máy chủ. Vui lòng thử lại.');
 
   leaderboardCache.clear();

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Request } from 'express';
 import type { Auth, DecodedIdToken } from 'firebase-admin/auth';
+import type { Firestore } from 'firebase-admin/firestore';
 
 export interface FirebaseAppletConfig {
   projectId: string;
@@ -96,6 +97,7 @@ export const SUPER_ADMIN_UID = (process.env.SUPER_ADMIN_UID || '').trim();
 
 let adminAuthInstance: Auth | null = null;
 let adminAuthInitAttempted = false;
+let examFirestore: Promise<Firestore> | undefined;
 
 /**
  * Lazily loads firebase-admin only when needed. On Vercel without GCP service account
@@ -128,6 +130,23 @@ export async function getAdminAuth(): Promise<Auth | null> {
     adminAuthInstance = null;
   }
   return adminAuthInstance;
+}
+
+/** Server-only Firestore access for protected data such as exam answer keys. */
+export function getAdminFirestore(): Promise<Firestore> {
+  return examFirestore ??= (async () => {
+    const [{ initializeApp, cert }, { getFirestore }] = await Promise.all([
+      import('firebase-admin/app'),
+      import('firebase-admin/firestore'),
+    ]);
+    const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+    // Auth may have initialized the default app without the Vercel service account.
+    const app = initializeApp({
+      projectId: firebaseConfig.projectId,
+      ...(serviceAccountJson ? { credential: cert(JSON.parse(serviceAccountJson)) } : {}),
+    }, 'exam-grading');
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  })();
 }
 
 export interface AuthenticatedUser {

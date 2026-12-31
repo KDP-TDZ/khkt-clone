@@ -827,6 +827,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
 
         for (const pdfFile of pdfFiles) {
           let clientPdfSucceeded = false;
+          let requiresOcr = false;
           try {
             setStatusLabel(`Đang đọc từng trang PDF (${pdfFile.name}) ngay trên trình duyệt...`);
             const clientPdfResult = await extractClientStudentPdfForGrading(pdfFile, {
@@ -847,6 +848,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
             let fileOcrPages: ExtractedPage[] = [];
 
             if (scannedItems.length > 0) {
+              requiresOcr = true;
               const scannedFiles = scannedItems.map((it) => it.file);
               const batches = splitFilesIntoByteBudgetBatches(scannedFiles);
               let batchItemCursor = 0;
@@ -870,7 +872,6 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
                 const formData = new FormData();
                 batch.forEach((f) => formData.append('files', f));
                 formData.append('pageOffset', String(pageOffsetCursor));
-                formData.append('forceMistralOcr', 'true');
                 formData.append('skipScope', Boolean(manualSubject) || !isLastBatch ? 'true' : 'false');
                 if (manualSubject) {
                   formData.append('presetGrade', manualGrade);
@@ -887,6 +888,9 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
                   'Không thể đọc OCR các trang PDF scan.'
                 );
                 const rawBatchPages: ExtractedPage[] = data.pages || [];
+                if (rawBatchPages.length !== batch.length) {
+                  throw new Error('OCR chưa trả về đủ các trang PDF. Vui lòng thử lại.');
+                }
                 const remapped = rawBatchPages.map((p, idx) => {
                   const targetPageNum =
                     batchScannedMeta[idx]?.pageNumber ?? p.pageNumber;
@@ -916,8 +920,8 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
             clientPdfSucceeded = combinedPdfPages.length > 0;
           } catch (clientPdfErr) {
             if (
-              clientPdfErr instanceof Error &&
-              clientPdfErr.message.includes('vượt quá giới hạn tối đa')
+              requiresOcr ||
+              (clientPdfErr instanceof Error && clientPdfErr.message.includes('vượt quá giới hạn tối đa'))
             ) {
               throw clientPdfErr;
             }
@@ -1124,7 +1128,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
         );
       if (unreadablePageNums.length > 0) {
         setWarning(
-          `Không thể nhìn rõ toàn bộ nội dung ở trang ${unreadablePageNums.join(', ')}. Hệ thống không tự đoán hay sửa thay — vui lòng kiểm tra hoặc chụp ảnh rõ nét hơn.`
+          `Lưu ý: Kết quả có thể có sai số do ảnh mờ. Vui lòng kiểm tra trang ${unreadablePageNums.join(', ')} hoặc chụp lại ảnh rõ hơn trước khi chấm.`
         );
       }
       if (reviewOcrBeforeGrading || hasLowConfidenceOcr) {

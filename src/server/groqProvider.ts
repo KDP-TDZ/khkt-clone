@@ -46,8 +46,6 @@ const LEGACY_GROQ_MODEL_ALIASES: Record<string, string> = {
   'llama3-8b-8192': 'openai/gpt-oss-20b',
   'mixtral-8x7b-32768': 'openai/gpt-oss-120b',
   'gemma2-9b-it': 'openai/gpt-oss-20b',
-  'meta-llama/llama-4-scout-17b-16e-instruct': 'qwen/qwen3.8-27b',
-  'meta-llama/llama-4-maverick-17b-128e-instruct': 'qwen/qwen3.8-27b',
 };
 
 const availableModelsCache = new Map<string, { expiresAt: number; models: string[] }>();
@@ -62,7 +60,7 @@ export function stripGroqPrefix(modelId: string): string {
 }
 
 /**
- * Normalizes retired/legacy Groq model IDs (e.g. `groq:llama3-70b-8192`, `groq:meta-llama/llama-4-scout-17b-16e-instruct`)
+ * Normalizes retired/legacy Groq model IDs (e.g. `groq:llama3-70b-8192`)
  * to currently active Groq production models so saved Firestore configs never hit HTTP 404.
  */
 export function normalizeGroqModelId(modelId: string): string {
@@ -217,7 +215,7 @@ async function executeGroqRequest(params: {
     };
 
     if (includeReasoningEffort && isReasoningOssModel) {
-      body.reasoning_effort = 'low';
+      body.reasoning_effort = 'medium';
     }
 
     if (includeSeed && typeof params.seed === 'number' && Number.isFinite(params.seed)) {
@@ -245,12 +243,19 @@ async function executeGroqRequest(params: {
 
     const data = (await res.json()) as {
       system_fingerprint?: string;
-      choices?: Array<{ message?: { content?: string; reasoning?: string } }>;
+      choices?: Array<{ message?: { content?: string }; finish_reason?: string | null }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
 
-    const msg = data.choices?.[0]?.message;
-    const rawText = (msg?.content || msg?.reasoning || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+    const choice = data.choices?.[0];
+    if (choice?.finish_reason === 'length') {
+      return {
+        ok: false as const,
+        status: 503,
+        errText: `Groq model ${params.groqModel} returned a truncated response (finish_reason=length).`,
+      };
+    }
+    const rawText = (choice?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
     const text = params.jsonMode ? extractJsonStringFromModelOutput(rawText) : rawText.trim();
     if (!text) {
       return {

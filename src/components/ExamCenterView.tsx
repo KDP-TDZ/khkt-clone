@@ -37,6 +37,7 @@ import {
   type GradeLevel,
   type SubjectId,
 } from '../core/types';
+import { mergeExamAnswerKey } from '../core/examScoring';
 import { gsap, MOTION_ALLOWED_MEDIA, useGSAP } from '../lib/gsapSetup';
 import {
   listExamCatalog,
@@ -395,6 +396,8 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
         answers: Object.values(answersMap),
         durationSpentSeconds: spent,
       });
+      const reviewedExam = mergeExamAnswerKey(activeExam, res.answerKey);
+      setActiveExam(reviewedExam);
       setLatestResult({
         attempt: res.attempt,
         pointsDelta: res.pointsDelta,
@@ -649,7 +652,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
                   {latestResult.attempt.percentScore}%)
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                  Quy đổi Đua Top: <strong>{latestResult.examPoints}/100</strong> điểm đề này ·{' '}
+                  Quy đổi Đua Top: <strong>{latestResult.examPoints}/{activeExam.totalScore}</strong> điểm đề này ·{' '}
                   {latestResult.pointsDelta > 0 ? (
                     <span className="text-emerald-700 dark:text-emerald-400 font-bold">
                       +{latestResult.pointsDelta} điểm mới cộng vào tổng Đua Top (Tổng hiện tại:{' '}
@@ -671,12 +674,10 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({ onOpenLeaderboar
                     Xem Bảng Đua Top
                   </WaterRippleButton>
                 )}
-                {activeExam.allowRetake && (
-                  <WaterRippleButton variant="secondary" onClick={() => startExam(activeExam)}>
-                    <RotateCcw className="w-4 h-4" />
-                    Làm lại đề này
-                  </WaterRippleButton>
-                )}
+                <WaterRippleButton variant="secondary" onClick={() => startExam(activeExam)}>
+                  <RotateCcw className="w-4 h-4" />
+                  Làm lại đề này
+                </WaterRippleButton>
               </div>
             </div>
           </GlassSurface>

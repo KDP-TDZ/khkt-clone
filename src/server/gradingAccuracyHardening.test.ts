@@ -109,7 +109,8 @@ test('Strong-model guard upgrades weak models and blocks flash-lite fallback wit
   const originalFetch = globalThis.fetch;
   const calledModels: string[] = [];
   globalThis.fetch = (async (_input: unknown, init?: { body?: unknown }) => {
-    const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
+    const body = JSON.parse(String(init?.body || '{}'));
+    assert.equal(body.max_tokens, 512);
     calledModels.push(String(body.model || ''));
     return new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
       status: 429,
@@ -123,14 +124,14 @@ test('Strong-model guard upgrades weak models and blocks flash-lite fallback wit
       prompt: 'test',
       apiKeyOverride: 'test_gemini_key_123456',
       disallowLiteFallback: true,
+      maxOutputTokens: 512,
       retry429BackoffMs: 15,
     });
     assert.equal(outcome.ok, false);
-    // Each strong Gemini model retried at most once, and flash-lite was NEVER called
+    // Only the primary model retries on 429.
     assert.deepEqual(calledModels, [
       'gemini-4-hydrogen',
       'gemini-4-hydrogen',
-      'gemini-3.8-flash',
       'gemini-3.8-flash',
     ]);
     assert.equal(

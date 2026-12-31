@@ -649,7 +649,8 @@ export interface ExamBlueprint {
 export interface TrueFalseStatement {
   label: 'a' | 'b' | 'c' | 'd';
   text: string;
-  isTrue: boolean;
+  /** Omitted from the public exam document and populated only after submission. */
+  isTrue?: boolean;
 }
 
 export interface ExamQuestion {
@@ -669,7 +670,7 @@ export interface ExamQuestion {
   correctAnswer?: 'A' | 'B' | 'C' | 'D';
   trueFalseStatements?: TrueFalseStatement[];
   shortAnswerAccepted?: string[];
-  explanation: string;
+  explanation?: string;
   distractorExplanations?: DistractorExplanations;
   sourceReference: string;
   sourceType: KnowledgeSourceType;
@@ -694,9 +695,27 @@ export interface ExamDocument {
   allowRetake: boolean;
   published: boolean;
   validationStatus: 'passed' | 'repaired' | 'needs_review';
+  answersSeparated?: boolean;
   questions: ExamQuestion[];
   createdBy: string;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExamAnswerKeyQuestion {
+  questionId: string;
+  questionType: ExamQuestionType;
+  scoreWeight: number;
+  correctAnswer?: 'A' | 'B' | 'C' | 'D';
+  trueFalseStatements?: Array<Pick<TrueFalseStatement, 'label' | 'isTrue'>>;
+  shortAnswerAccepted?: string[];
+  explanation?: string;
+  distractorExplanations?: DistractorExplanations;
+}
+
+export interface ExamAnswerKey {
+  examId: string;
+  questions: ExamAnswerKeyQuestion[];
   updatedAt: string;
 }
 

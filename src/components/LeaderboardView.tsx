@@ -123,9 +123,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ onOpenExams })
       <div className="glass-panel-subtle rounded-2xl px-4 py-3 text-xs text-sky-950 dark:text-sky-100 flex items-start gap-2.5">
         <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
         <span>
-          <strong>Quy tắc tính điểm công bằng:</strong> Mỗi đề kiểm tra được quy đổi tối đa 100 điểm
-          dựa trên kết quả cao nhất của bạn ở đề đó. Khi thi lại cùng một đề, hệ thống chỉ cộng
-          phần điểm chênh lệch tăng thêm để đảm bảo công bằng tuyệt đối.
+          <strong>Quy tắc tính điểm:</strong> Mỗi đề được quy đổi theo thang điểm của chính đề đó
+          dựa trên phần trăm đúng. Nộp lại cùng một đề vẫn được xem đáp án ôn tập nhưng không cộng điểm lần hai.
         </span>
       </div>
 
@@ -270,7 +269,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ onOpenExams })
                         {entry.examCount}
                       </td>
                       <td className="py-3 px-4 font-mono text-right tabular-nums">
-                        {entry.bestExamScore}/100
+                        {entry.bestExamScore}
                       </td>
                       <td className="py-3 px-4 font-mono text-right tabular-nums">
                         {entry.averagePercent}%

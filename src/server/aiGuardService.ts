@@ -100,10 +100,12 @@ const MAX_DAILY_USAGE_DAYS = 90;
 
 const minuteWindows = new Map<string, number[]>();
 const hourWindows = new Map<string, number[]>();
-const dailyAnalyses = new Map<string, { date: string; count: number }>();
-const lastAnalysisTime = new Map<string, number>();
+type DailyAnalyses = { date: string; count: number };
+export type ConcurrentJob = { startedAt: number; day?: DailyAnalyses };
+const dailyAnalyses = new Map<string, DailyAnalyses>();
+const lastAnalysis = new Map<string, ConcurrentJob>();
 const CONCURRENT_JOB_TTL_MS = 240_000;
-const concurrentJobs = new Map<string, number[]>();
+const concurrentJobs = new Map<string, ConcurrentJob[]>();
 const idempotencyCache = new Map<string, { expiresAt: number; payload: unknown }>();
 
 const usageDailyStore = new Map<string, ApiUsageDaily>();
@@ -539,6 +541,7 @@ export async function updateAuthoritativeAiConfig(
 
 export interface GuardCheckResult {
   allowed: boolean;
+  job?: ConcurrentJob;
   httpStatus?: number;
   code?: string;
   message?: string;
@@ -600,11 +603,12 @@ export async function checkAiRequestGuard(params: {
     };
   }
 
+  let day: DailyAnalyses | undefined;
   if (requestType === 'analysis') {
     const today = todayDateKey();
     const userDay = dailyAnalyses.get(uid);
-    const dayCount = userDay && userDay.date === today ? userDay.count : 0;
-    if (dayCount >= limits.analysesPerDay) {
+    day = userDay?.date === today ? userDay : { date: today, count: 0 };
+    if (day.count >= limits.analysesPerDay) {
       recordUsageEvent({ uid, email, requestType, outcome: 'blocked', quotaBlocked: true });
       return {
         allowed: false,
@@ -615,7 +619,7 @@ export async function checkAiRequestGuard(params: {
       };
     }
 
-    const lastTs = lastAnalysisTime.get(uid) || 0;
+    const lastTs = lastAnalysis.get(uid)?.startedAt || 0;
     if (now - lastTs < limits.cooldownSeconds * 1000) {
       const waitSec = Math.ceil((limits.cooldownSeconds * 1000 - (now - lastTs)) / 1000);
       recordUsageEvent({ uid, email, requestType, outcome: 'blocked', quotaBlocked: true });
@@ -627,31 +631,36 @@ export async function checkAiRequestGuard(params: {
         config,
       };
     }
+  }
 
-    const activeJobTimestamps = (concurrentJobs.get(uid) || []).filter(
-      (ts) => now - ts < CONCURRENT_JOB_TTL_MS
+  let job: ConcurrentJob | undefined;
+  if (requestType === 'analysis' || requestType === 'quiz') {
+    const active = (concurrentJobs.get(uid) || []).filter(
+      (item) => now - item.startedAt < CONCURRENT_JOB_TTL_MS
     );
-    if (activeJobTimestamps.length === 0) {
-      concurrentJobs.delete(uid);
-    } else {
-      concurrentJobs.set(uid, activeJobTimestamps);
-    }
-    const activeJobs = activeJobTimestamps.length;
+    const activeJobs = active.length;
     if (activeJobs >= limits.maximumConcurrentJobs) {
       recordUsageEvent({ uid, email, requestType, outcome: 'blocked', quotaBlocked: true });
       return {
         allowed: false,
         httpStatus: 429,
         code: 'MAX_CONCURRENT_JOBS',
-        message: `Đang có ${activeJobs} tác vụ phân tích chạy song song (tối đa ${limits.maximumConcurrentJobs}).`,
+        message: `Đang có ${activeJobs} tác vụ AI chạy song song (tối đa ${limits.maximumConcurrentJobs}).`,
         config,
       };
     }
 
-    lastAnalysisTime.set(uid, now);
-    dailyAnalyses.set(uid, { date: today, count: dayCount + 1 });
-    trimMapToLimit(lastAnalysisTime, MAX_TRACKED_USERS);
-    trimMapToLimit(dailyAnalyses, MAX_TRACKED_USERS);
+    job = { startedAt: now, day };
+    active.push(job);
+    concurrentJobs.set(uid, active);
+    trimMapToLimit(concurrentJobs, MAX_TRACKED_USERS);
+    if (day) {
+      day.count++;
+      dailyAnalyses.set(uid, day);
+      lastAnalysis.set(uid, job);
+      trimMapToLimit(lastAnalysis, MAX_TRACKED_USERS);
+      trimMapToLimit(dailyAnalyses, MAX_TRACKED_USERS);
+    }
   }
 
   minWindow.push(now);
@@ -661,49 +670,30 @@ export async function checkAiRequestGuard(params: {
   trimMapToLimit(minuteWindows, MAX_TRACKED_USERS);
   trimMapToLimit(hourWindows, MAX_TRACKED_USERS);
 
-  return { allowed: true, config };
+  return { allowed: true, config, job };
 }
 
-export function incrementConcurrentJob(uid: string): void {
-  const now = Date.now();
-  const active = (concurrentJobs.get(uid) || []).filter((ts) => now - ts < CONCURRENT_JOB_TTL_MS);
-  active.push(now);
-  concurrentJobs.set(uid, active);
-  trimMapToLimit(concurrentJobs, MAX_TRACKED_USERS);
+export function decrementConcurrentJob(uid: string, job: ConcurrentJob): void {
+  const active = concurrentJobs.get(uid)?.filter((item) => item !== job);
+  if (active?.length) concurrentJobs.set(uid, active);
+  else concurrentJobs.delete(uid);
 }
 
-export function decrementConcurrentJob(uid: string): void {
-  const now = Date.now();
-  const active = (concurrentJobs.get(uid) || []).filter((ts) => now - ts < CONCURRENT_JOB_TTL_MS);
-  if (active.length > 0) {
-    active.pop();
-  }
-  if (active.length === 0) {
-    concurrentJobs.delete(uid);
-  } else {
-    concurrentJobs.set(uid, active);
-  }
+export function refundDailyAnalysis(job: ConcurrentJob): void {
+  if (!job.day) return;
+  job.day.count--;
+  delete job.day;
 }
 
-export function rollbackAiRequestGuard(
-  uid: string,
-  requestType: 'ocr' | 'analysis' | 'quiz' | 'detect'
-): void {
-  if (requestType === 'analysis') {
-    const today = todayDateKey();
-    const userDay = dailyAnalyses.get(uid);
-    if (userDay && userDay.date === today && userDay.count > 0) {
-      dailyAnalyses.set(uid, { date: today, count: userDay.count - 1 });
-    }
-    lastAnalysisTime.delete(uid);
+export function rollbackAiRequestGuard(uid: string, job: ConcurrentJob | 'ocr'): void {
+  if (job !== 'ocr') {
+    refundDailyAnalysis(job);
+    if (lastAnalysis.get(uid) === job) lastAnalysis.delete(uid);
   }
-  const minW = minuteWindows.get(uid);
-  if (minW && minW.length > 0) {
-    minW.pop();
-  }
-  const hrW = hourWindows.get(uid);
-  if (hrW && hrW.length > 0) {
-    hrW.pop();
+  for (const timestamps of [minuteWindows.get(uid), hourWindows.get(uid)]) {
+    if (!timestamps) continue;
+    const index = job === 'ocr' ? timestamps.length - 1 : timestamps.indexOf(job.startedAt);
+    if (index >= 0) timestamps.splice(index, 1);
   }
 }
 

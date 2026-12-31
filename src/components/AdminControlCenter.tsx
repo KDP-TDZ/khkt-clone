@@ -108,6 +108,7 @@ import {
   listAllUsersForAdmin,
   listExamBlueprints,
   getExamDocumentById,
+  getAdminExamDocumentById,
   listExamCatalog,
   rebuildExamCatalogFromExams,
   listReferenceBooks,
@@ -500,7 +501,7 @@ export const AdminControlCenter: React.FC = () => {
   };
 
   const loadFullExam = async (examId: string): Promise<ExamDocument> => {
-    const exam = await getExamDocumentById(examId);
+    const exam = await getAdminExamDocumentById(examId);
     if (!exam) throw new Error(`Không tìm thấy nội dung đầy đủ của đề ${examId}. Chưa lưu thay đổi nào.`);
     return exam;
   };
