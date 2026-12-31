@@ -1,0 +1,314 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  classifyProviderFailure,
+  clearAiResponseCache,
+  clearProviderCooldown,
+  DEFAULT_TASK_MODELS,
+  executeRoutedAiTask,
+  getProviderHealthSnapshot,
+  isProviderCoolingDown,
+  type RoutedAttemptTrace,
+} from './modelRouter.js';
+import type { SystemAiConfig } from '../core/types.js';
+
+function createBaseConfig(primary = 'mistral:mistral-small-latest', fallback = 'groq:openai/gpt-oss-120b'): SystemAiConfig {
+  const taskModels = { ...DEFAULT_TASK_MODELS };
+  for (const key of Object.keys(taskModels) as Array<keyof typeof taskModels>) {
+    taskModels[key] = {
+      ...taskModels[key],
+      defaultModel: primary,
+      fallbackModel: fallback,
+      enableFallback: true,
+    };
+  }
+  return {
+    enabled: true,
+    disabledReason: '',
+    maintenanceMessage: '',
+    allowedOrigins: [],
+    activeModel: primary,
+    adaptiveLongTextThresholdChars: 1500,
+    configVersion: 1,
+    rateLimitConfig: {
+      requestsPerMinute: 20,
+      requestsPerHour: 120,
+      analysesPerDay: 50,
+      cooldownSeconds: 5,
+      maximumConcurrentJobs: 3,
+      maximumPagesPerAnalysis: 25,
+      maximumFileSizeMb: 20,
+    },
+    taskModels,
+    updatedAt: new Date().toISOString(),
+    updatedBy: 'test',
+  };
+}
+
+test('classifyProviderFailure detects Mistral HTTP 402 subscription errors for billing cooldown', () => {
+  const c1 = classifyProviderFailure(
+    new Error('Mistral 402 MISTRAL_BILLING_REQUIRED (mistral-small-latest): You need a subscription to access this API.')
+  );
+  assert.equal(c1.code, 'MISTRAL_BILLING_REQUIRED');
+  assert.equal(c1.shouldCooldown, true);
+  assert.equal(c1.cooldownStatus, 'billing_blocked');
+
+  const c2 = classifyProviderFailure(
+    new Error('Mistral HTTP 402 (mistral-small-latest): You need a subscription to access this API.')
+  );
+  assert.equal(c2.code, 'MISTRAL_BILLING_REQUIRED');
+  assert.equal(c2.shouldCooldown, true);
+
+  const c3 = classifyProviderFailure(new Error('Mistral 429 RESOURCE_EXHAUSTED (mistral-small-latest): rate limit'));
+  assert.equal(c3.code, 'PROVIDER_QUOTA_EXCEEDED');
+  assert.equal(c3.shouldCooldown, false);
+});
+
+test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly, and Quiz falls back from Groq to Gemini 3.6 Flash', async () => {
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevMistral = process.env.MISTRAL_API_KEY;
+  const prevGroq = process.env.GROQ_API_KEY;
+  const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
+
+  process.env.GEMINI_API_KEY = 'gemini_unit_test_key_123456';
+  process.env.MISTRAL_API_KEY = 'mistral_free_key_123456';
+  process.env.GROQ_API_KEY = 'gsk_free_key_123456';
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  delete process.env.CLOUDFLARE_API_TOKEN;
+
+  clearProviderCooldown();
+  clearAiResponseCache();
+
+  try {
+    // 1) Kiểm định (knowledge_analysis): Gemini -> Groq 120B / Mistral Large strong-only failover
+    const cfg = createBaseConfig('gemini:gemini-3.8-flash', 'groq:openai/gpt-oss-120b');
+    const calledGrade: string[] = [];
+
+    const gradeRes = await executeRoutedAiTask({
+      taskType: 'knowledge_analysis',
+      config: cfg,
+      bypassCache: true,
+      runWithModel: async (modelId) => {
+        calledGrade.push(modelId);
+        if (modelId === 'gemini:gemini-3.8-flash') {
+          throw new Error('503 UNAVAILABLE (Gemini gemini-3.8-flash): Gemini trả về phản hồi rỗng.');
+        }
+        if (modelId === 'groq:openai/gpt-oss-120b') {
+          throw new Error('Groq 429 RESOURCE_EXHAUSTED (openai/gpt-oss-120b): busy');
+        }
+        return { ok: true, used: modelId };
+      },
+    });
+
+    assert.equal(gradeRes.usedFallback, true);
+    assert.equal(gradeRes.actualModel, 'mistral:mistral-large-latest');
+    assert.deepEqual(calledGrade, [
+      'gemini:gemini-3.8-flash',
+      'groq:openai/gpt-oss-120b',
+      'mistral:mistral-large-latest',
+    ]);
+
+    // 2) Quiz generation: uses Groq first when configured
+    const hybridCfg: SystemAiConfig = {
+      ...cfg,
+      taskModels: { ...DEFAULT_TASK_MODELS },
+    };
+    const calledQuizFree: string[] = [];
+    const quizFreeRes = await executeRoutedAiTask({
+      taskType: 'quiz_generation',
+      config: hybridCfg,
+      bypassCache: true,
+      runWithModel: async (modelId) => {
+        calledQuizFree.push(modelId);
+        return { ok: true, used: modelId };
+      },
+    });
+    assert.equal(quizFreeRes.actualModel.startsWith('groq:'), true);
+    assert.equal(calledQuizFree.length, 1);
+
+    // 3) When GROQ_API_KEY is unset, Quiz falls back cleanly to gemini:gemini-3.6-flash
+    delete process.env.GROQ_API_KEY;
+    delete process.env.MISTRAL_API_KEY;
+    const calledQuizGeminiFallback: string[] = [];
+    const quizFallbackRes = await executeRoutedAiTask({
+      taskType: 'quiz_generation',
+      config: hybridCfg,
+      bypassCache: true,
+      runWithModel: async (modelId) => {
+        calledQuizGeminiFallback.push(modelId);
+        return { ok: true, used: modelId };
+      },
+    });
+    assert.equal(quizFallbackRes.actualModel, 'gemini:gemini-3.6-flash');
+    assert.deepEqual(calledQuizGeminiFallback, ['gemini:gemini-3.6-flash']);
+
+    const snap = getProviderHealthSnapshot();
+    assert.equal(snap.gemini.configured, true);
+    assert.equal(snap.mistral.configured, false);
+    assert.equal(snap.groq.configured, false);
+    assert.equal(snap.cloudflare.configured, false);
+  } finally {
+    clearProviderCooldown();
+    clearAiResponseCache();
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
+    else process.env.MISTRAL_API_KEY = prevMistral;
+    if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = prevGroq;
+    if (prevCfAcc === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    else process.env.CLOUDFLARE_ACCOUNT_ID = prevCfAcc;
+    if (prevCfTok === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+    else process.env.CLOUDFLARE_API_TOKEN = prevCfTok;
+  }
+});
+
+test('Mistral 402 auto-fails over to Groq, cools down Mistral, and bypasses Mistral until reset', async () => {
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevMistral = process.env.MISTRAL_API_KEY;
+  const prevGroq = process.env.GROQ_API_KEY;
+  const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
+
+  delete process.env.GEMINI_API_KEY;
+  process.env.MISTRAL_API_KEY = 'mistral_test_key_for_unit_test_123456';
+  process.env.GROQ_API_KEY = 'gsk_test_key_for_unit_test_1234567890';
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  delete process.env.CLOUDFLARE_API_TOKEN;
+
+  clearProviderCooldown();
+  clearAiResponseCache();
+
+  try {
+    const cfg = createBaseConfig();
+    const calledModelsRun1: string[] = [];
+
+    const firstResult = await executeRoutedAiTask({
+      taskType: 'knowledge_analysis',
+      config: cfg,
+      bypassCache: true,
+      runWithModel: async (modelId) => {
+        calledModelsRun1.push(modelId);
+        if (!modelId.startsWith('groq:')) {
+          throw new Error(
+            'Mistral 402 MISTRAL_BILLING_REQUIRED (mistral-small-latest): You need a subscription to access this API.'
+          );
+        }
+        return { ok: true, used: modelId };
+      },
+    });
+
+    assert.equal(firstResult.usedFallback, true);
+    assert.ok(firstResult.actualModel.startsWith('groq:'));
+    assert.equal(calledModelsRun1.length, 2);
+    assert.equal(isProviderCoolingDown('mistral'), true);
+    const snapshot = getProviderHealthSnapshot();
+    assert.equal(snapshot.mistral.status, 'billing_blocked');
+    assert.equal(snapshot.groq.status, 'healthy');
+
+    // Second request must route directly to Groq without calling Mistral again
+    const calledModelsRun2: string[] = [];
+    const secondResult = await executeRoutedAiTask({
+      taskType: 'knowledge_analysis',
+      config: cfg,
+      bypassCache: true,
+      runWithModel: async (modelId) => {
+        calledModelsRun2.push(modelId);
+        return { ok: true, used: modelId };
+      },
+    });
+
+    assert.equal(calledModelsRun2.length, 1);
+    assert.ok(calledModelsRun2[0].startsWith('groq:'));
+    assert.ok(secondResult.actualModel.startsWith('groq:'));
+
+    // After Admin resets provider health, Mistral is eligible again
+    clearProviderCooldown('mistral');
+    assert.equal(isProviderCoolingDown('mistral'), false);
+    const calledModelsRun3: string[] = [];
+    await executeRoutedAiTask({
+      taskType: 'knowledge_analysis',
+      config: cfg,
+      bypassCache: true,
+      runWithModel: async (modelId) => {
+        calledModelsRun3.push(modelId);
+        return { ok: true, used: modelId };
+      },
+    });
+    assert.equal(calledModelsRun3[0], 'mistral:mistral-large-latest');
+  } finally {
+    clearProviderCooldown();
+    clearAiResponseCache();
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
+    else process.env.MISTRAL_API_KEY = prevMistral;
+    if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = prevGroq;
+    if (prevCfAcc === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    else process.env.CLOUDFLARE_ACCOUNT_ID = prevCfAcc;
+    if (prevCfTok === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+    else process.env.CLOUDFLARE_API_TOKEN = prevCfTok;
+  }
+});
+
+test('executeRoutedAiTask attaches multi-hop attemptTrace when all configured providers fail', async () => {
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevMistral = process.env.MISTRAL_API_KEY;
+  const prevGroq = process.env.GROQ_API_KEY;
+  const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
+
+  delete process.env.GEMINI_API_KEY;
+  process.env.MISTRAL_API_KEY = 'mistral_test_key_for_unit_test_123456';
+  process.env.GROQ_API_KEY = 'gsk_test_key_for_unit_test_1234567890';
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  delete process.env.CLOUDFLARE_API_TOKEN;
+
+  clearProviderCooldown();
+  clearAiResponseCache();
+
+  try {
+    const cfg = createBaseConfig();
+    let caught: (Error & { attemptTrace?: RoutedAttemptTrace[] }) | null = null;
+    try {
+      await executeRoutedAiTask({
+        taskType: 'knowledge_analysis',
+        config: cfg,
+        bypassCache: true,
+        runWithModel: async (modelId) => {
+          if (modelId.startsWith('groq:')) {
+            throw new Error('Groq 401 API_KEY_INVALID (openai/gpt-oss-120b): Invalid API Key');
+          }
+          throw new Error(
+            'Mistral 402 MISTRAL_BILLING_REQUIRED (mistral-small-latest): You need a subscription to access this API.'
+          );
+        },
+      });
+    } catch (err) {
+      caught = err as Error & { attemptTrace?: RoutedAttemptTrace[] };
+    }
+
+    assert.ok(caught);
+    assert.ok(Array.isArray(caught.attemptTrace));
+    assert.equal(caught.attemptTrace.length, 2);
+    assert.equal(caught.attemptTrace[0].provider, 'mistral');
+    assert.equal(caught.attemptTrace[0].errorCode, 'MISTRAL_BILLING_REQUIRED');
+    assert.equal(caught.attemptTrace[1].provider, 'groq');
+    assert.equal(caught.attemptTrace[1].errorCode, 'PROVIDER_AUTH_ERROR');
+  } finally {
+    clearProviderCooldown();
+    clearAiResponseCache();
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
+    else process.env.MISTRAL_API_KEY = prevMistral;
+    if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = prevGroq;
+    if (prevCfAcc === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    else process.env.CLOUDFLARE_ACCOUNT_ID = prevCfAcc;
+    if (prevCfTok === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+    else process.env.CLOUDFLARE_API_TOKEN = prevCfTok;
+  }
+});
