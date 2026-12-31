@@ -1,3 +1,4 @@
+import { createLlmFetch } from './llmAttempt.js';
 import { extractJsonStringFromModelOutput } from './groqProvider.js';
 import { resolveActiveCloudflareCredentials } from './singleKeyService.js';
 
@@ -73,6 +74,7 @@ type CloudflareMessage = {
 };
 
 async function executeCloudflareRequest(params: {
+  fetchLlm: ReturnType<typeof createLlmFetch>;
   accountId: string;
   apiToken: string;
   cfModel: string;
@@ -100,7 +102,7 @@ async function executeCloudflareRequest(params: {
       body.response_format = { type: 'json_object' };
     }
 
-    const res = await fetch(buildCloudflareChatEndpoint(params.accountId), {
+    const { res, data: payload } = await params.fetchLlm(params.cfModel, buildCloudflareChatEndpoint(params.accountId), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${params.apiToken}`,
@@ -115,7 +117,7 @@ async function executeCloudflareRequest(params: {
       return { ok: false as const, status: res.status, errText };
     }
 
-    const data = (await res.json()) as {
+    const data = payload as {
       system_fingerprint?: string;
       choices?: Array<{ message?: { content?: string } }>;
       result?: { response?: string };
@@ -223,7 +225,9 @@ export async function callCloudflareChatCompletion(params: {
       ? Math.max(0, Math.min(2, params.temperature))
       : 0;
 
+  const fetchLlm = createLlmFetch('cloudflare');
   const firstAttempt = await executeCloudflareRequest({
+    fetchLlm,
     accountId,
     apiToken,
     cfModel,
@@ -266,6 +270,7 @@ export async function callCloudflareChatCompletion(params: {
       if (triedCfModels.has(candidate)) continue;
       triedCfModels.add(candidate);
       const retryAttempt = await executeCloudflareRequest({
+        fetchLlm,
         accountId,
         apiToken,
         cfModel: candidate,

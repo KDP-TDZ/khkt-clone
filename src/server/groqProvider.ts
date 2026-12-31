@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { createLlmFetch } from './llmAttempt.js';
 import { resolveActiveGroqApiKey } from './singleKeyService.js';
 
 export const GROQ_API_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
@@ -190,6 +191,7 @@ type GroqMessage = {
 };
 
 async function executeGroqRequest(params: {
+  fetchLlm: ReturnType<typeof createLlmFetch>;
   apiKey: string;
   groqModel: string;
   messages: GroqMessage[];
@@ -226,7 +228,7 @@ async function executeGroqRequest(params: {
       body.response_format = { type: 'json_object' };
     }
 
-    const res = await fetch(GROQ_API_ENDPOINT, {
+    const { res, data: payload } = await params.fetchLlm(params.groqModel, GROQ_API_ENDPOINT, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${params.apiKey}`,
@@ -241,7 +243,7 @@ async function executeGroqRequest(params: {
       return { ok: false as const, status: res.status, errText };
     }
 
-    const data = (await res.json()) as {
+    const data = payload as {
       system_fingerprint?: string;
       choices?: Array<{ message?: { content?: string }; finish_reason?: string | null }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
@@ -393,7 +395,9 @@ export async function callGroqChatCompletion(params: {
       ? Math.max(0, Math.min(2, params.temperature))
       : 0;
 
+  const fetchLlm = createLlmFetch('groq');
   const firstAttempt = await executeGroqRequest({
+    fetchLlm,
     apiKey,
     groqModel,
     messages,
@@ -470,6 +474,7 @@ export async function callGroqChatCompletion(params: {
       if (attempts > 1) break;
 
       const retryAttempt = await executeGroqRequest({
+        fetchLlm,
         apiKey,
         groqModel: cleanCandidate,
         messages,

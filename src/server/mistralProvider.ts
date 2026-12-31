@@ -1,3 +1,4 @@
+import { createLlmFetch } from './llmAttempt.js';
 import { getActiveMistralApiKeySync } from './singleKeyService.js';
 import { extractJsonStringFromModelOutput } from './groqProvider.js';
 
@@ -156,8 +157,9 @@ export async function callMistralChatCompletion(
     baseBody.response_format = { type: 'json_object' };
   }
 
+  const fetchLlm = createLlmFetch('mistral');
   const doFetch = async (body: Record<string, unknown>) =>
-    fetch(MISTRAL_API_URL, {
+    fetchLlm(mistralModel, MISTRAL_API_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -167,17 +169,17 @@ export async function callMistralChatCompletion(
       signal: params.signal,
     });
 
-  let res = await doFetch(baseBody);
+  let { res, data: payload } = await doFetch(baseBody);
 
   // If json_object format is rejected with HTTP 400 (e.g., certain multimodal requests), retry cleanly without response_format
   if (res.status === 400 && baseBody.response_format) {
     const fallbackBody = { ...baseBody };
     delete fallbackBody.response_format;
-    res = await doFetch(fallbackBody);
+    ({ res, data: payload } = await doFetch(fallbackBody));
   }
 
-  const rawText = await res.text();
   if (!res.ok) {
+    const rawText = await res.text();
     let errDetail = rawText.slice(0, 320);
     try {
       const parsed = JSON.parse(rawText);
@@ -197,7 +199,7 @@ export async function callMistralChatCompletion(
     throw new Error(`Mistral HTTP ${res.status} (${mistralModel}): ${errDetail}`);
   }
 
-  const data = JSON.parse(rawText) as {
+  const data = payload as {
     model?: string;
     choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }>;
     usage?: {

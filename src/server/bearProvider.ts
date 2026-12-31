@@ -1,4 +1,5 @@
 import type { AiTaskType } from '../core/types.js';
+import { createLlmFetch } from './llmAttempt.js';
 
 export const BEAR_PRIMARY_MODEL = 'bear:gemini-4-neon';
 export const BEAR_FAST_MODEL = BEAR_PRIMARY_MODEL;
@@ -49,7 +50,8 @@ export async function callBearChatCompletion(params: {
     : prompt;
   const timeoutSignal = AbortSignal.timeout(params.timeoutMs ?? 60_000);
   const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
-  const response = await fetch(url, {
+  const fetchLlm = createLlmFetch('bearapi');
+  const { res: response, data: payload } = await fetchLlm(modelId.slice(5), url, {
     method: 'POST', signal,
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -67,7 +69,7 @@ export async function callBearChatCompletion(params: {
     await response.body?.cancel();
     throw new Error(`BearAPI HTTP ${response.status}`);
   }
-  const data = await response.json() as BearResponse;
+  const data = payload as BearResponse;
   if (data.choices?.[0]?.finish_reason === 'length') throw new Error('BearAPI: output truncated (token limit).');
   const text = data.choices?.[0]?.message?.content;
   if (typeof text !== 'string' || !text.trim()) throw new Error('BearAPI trả về nội dung rỗng hoặc không hợp lệ.');

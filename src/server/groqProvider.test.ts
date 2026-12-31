@@ -29,6 +29,7 @@ import {
 } from './singleKeyService.js';
 import { DEFAULT_TASK_MODELS, MODEL_CATALOG, UNIFIED_VERIFY_MODEL } from './modelDefaults.js';
 import { executeGeminiChatCompletion } from './geminiProvider.js';
+import { llmAttempts } from './llmAttempt.js';
 
 test('isMistralModelId, isGroqModelId, isCloudflareModelId, and prefix strippers handle 3-provider IDs cleanly', () => {
   assert.equal(isMistralModelId('mistral:mistral-small-latest'), true);
@@ -160,6 +161,36 @@ test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps 
     assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.1_gemini4_hydrogen');
     assert.equal(DEFAULT_TASK_MODELS[t].enableFallback, true);
   }
+});
+
+test('LLM attempts count HTTP retries and provider switches without logging request or response text', async (t) => {
+  const logs = t.mock.method(console, 'log', () => {});
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++;
+    if (requests <= 2) return new Response('private error', { status: 429 });
+    if (requests === 3) return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'private answer' } }] });
+    throw new DOMException('private error', 'TimeoutError');
+  });
+  const params = { prompt: 'private question', apiKeyOverride: 'private key', strictModelLock: true };
+  const groq = { ...params, modelId: 'groq:openai/gpt-oss-120b' };
+  await llmAttempts.run({ count: 0 }, async () => {
+    await executeGeminiChatCompletion({ ...params, modelId: 'gemini:gemini-4-hydrogen', retry429BackoffMs: 1 });
+    await callGroqChatCompletion(groq);
+  });
+  await assert.rejects(callGroqChatCompletion(groq), { name: 'TimeoutError' });
+  const rows = logs.mock.calls.map(({ arguments: args }) => {
+    assert.equal(args[0], '[llm-attempt]');
+    const { durationMs, ...row } = args[1];
+    assert.ok(Number.isFinite(durationMs) && durationMs >= 0);
+    return row;
+  });
+  assert.deepEqual(rows, [
+    { provider: 'gemini', model: 'gemini-4-hydrogen', attempt: 1, status: 429, finishReason: null },
+    { provider: 'gemini', model: 'gemini-4-hydrogen', attempt: 2, status: 429, finishReason: null },
+    { provider: 'groq', model: 'openai/gpt-oss-120b', attempt: 3, status: 200, finishReason: 'stop' },
+    { provider: 'groq', model: 'openai/gpt-oss-120b', attempt: 1, status: 'timeout', finishReason: null },
+  ]);
 });
 
 test('Groq and Gemini reject length-limited JSON even when it looks complete', async () => {

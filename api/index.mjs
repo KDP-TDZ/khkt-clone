@@ -1312,6 +1312,38 @@ var DEFAULT_TASK_MODELS = {
   }
 };
 
+// src/server/llmAttempt.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+var llmAttempts = new AsyncLocalStorage();
+function createLlmFetch(provider) {
+  const attempts = llmAttempts.getStore() ?? { count: 0 };
+  return async (model, url, init) => {
+    const attempt = ++attempts.count;
+    const start = performance.now();
+    let status = "network_error";
+    let finishReason = null;
+    try {
+      const res = await fetch(url, init);
+      status = res.status;
+      if (!res.ok) return { res, data: void 0 };
+      const data = await res.json();
+      const reason = data?.choices?.[0]?.finish_reason;
+      if (typeof reason === "string" && /^[a-zA-Z_]{1,40}$/.test(reason)) finishReason = reason;
+      return { res, data };
+    } catch (err) {
+      if (init.signal?.aborted || err instanceof Error && /^(Abort|Timeout)Error$/.test(err.name)) {
+        status = "timeout";
+      } else if (!(err instanceof SyntaxError)) {
+        status = "network_error";
+      }
+      throw err;
+    } finally {
+      const durationMs = Math.round(performance.now() - start);
+      console.log("[llm-attempt]", { provider, model, attempt, status, durationMs, finishReason });
+    }
+  };
+}
+
 // src/server/bearProvider.ts
 var BEAR_PRIMARY_MODEL = "bear:gemini-4-neon";
 var runtimeApiKey = "";
@@ -1348,7 +1380,8 @@ Tr\u1EA3 v\u1EC1 JSON \u0111\xFAng c\u1EA5u tr\xFAc: ${params.jsonSchemaHint}` :
   const content = params.images?.length ? [{ type: "text", text: prompt }, ...params.images.map((image) => ({ type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.base64}` } }))] : prompt;
   const timeoutSignal = AbortSignal.timeout(params.timeoutMs ?? 6e4);
   const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
-  const response = await fetch(url, {
+  const fetchLlm = createLlmFetch("bearapi");
+  const { res: response, data: payload } = await fetchLlm(modelId.slice(5), url, {
     method: "POST",
     signal,
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -1367,7 +1400,7 @@ Tr\u1EA3 v\u1EC1 JSON \u0111\xFAng c\u1EA5u tr\xFAc: ${params.jsonSchemaHint}` :
     await response.body?.cancel();
     throw new Error(`BearAPI HTTP ${response.status}`);
   }
-  const data = await response.json();
+  const data = payload;
   if (data.choices?.[0]?.finish_reason === "length") throw new Error("BearAPI: output truncated (token limit).");
   const text = data.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text.trim()) throw new Error("BearAPI tr\u1EA3 v\u1EC1 n\u1ED9i dung r\u1ED7ng ho\u1EB7c kh\xF4ng h\u1EE3p l\u1EC7.");
@@ -4044,7 +4077,7 @@ async function executeGroqRequest(params) {
     if (useResponseFormatJson) {
       body.response_format = { type: "json_object" };
     }
-    const res = await fetch(GROQ_API_ENDPOINT, {
+    const { res, data: payload } = await params.fetchLlm(params.groqModel, GROQ_API_ENDPOINT, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${params.apiKey}`,
@@ -4057,7 +4090,7 @@ async function executeGroqRequest(params) {
       const errText = await res.text().catch(() => "");
       return { ok: false, status: res.status, errText };
     }
-    const data = await res.json();
+    const data = payload;
     const choice = data.choices?.[0];
     if (choice?.finish_reason === "length") {
       return {
@@ -4158,7 +4191,9 @@ ${params.prompt}` : params.prompt;
   }
   const maxTokens = Math.min(8192, Math.max(256, params.maxOutputTokens || 2048));
   const effectiveTemperature = typeof params.temperature === "number" && Number.isFinite(params.temperature) ? Math.max(0, Math.min(2, params.temperature)) : 0;
+  const fetchLlm = createLlmFetch("groq");
   const firstAttempt = await executeGroqRequest({
+    fetchLlm,
     apiKey,
     groqModel,
     messages,
@@ -4212,6 +4247,7 @@ ${params.prompt}` : params.prompt;
       attempts += 1;
       if (attempts > 1) break;
       const retryAttempt = await executeGroqRequest({
+        fetchLlm,
         apiKey,
         groqModel: cleanCandidate,
         messages,
@@ -4351,7 +4387,8 @@ ${params.jsonSchemaHint}` : params.prompt;
     role: "user",
     content: buildUserContent(effectivePrompt, params.images)
   });
-  const doFetch = async (body) => fetch(GEMINI_API_ENDPOINT, {
+  const fetchLlm = createLlmFetch("gemini");
+  const doFetch = async (body) => fetchLlm(String(body.model), GEMINI_API_ENDPOINT, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -4373,23 +4410,33 @@ ${params.jsonSchemaHint}` : params.prompt;
     if (params.jsonMode) {
       baseBody.response_format = { type: "json_object" };
     }
-    let res = await doFetch(baseBody);
-    if (res.status === 400 && (baseBody.response_format || baseBody.reasoning_effort)) {
-      const firstErr = await res.text();
-      const lowerErr = firstErr.toLowerCase();
-      const fallbackBody = { ...baseBody };
-      if (lowerErr.includes("reasoning")) {
-        delete fallbackBody.reasoning_effort;
+    let response;
+    try {
+      response = await doFetch(baseBody);
+      if (response.res.status === 400 && (baseBody.response_format || baseBody.reasoning_effort)) {
+        const lowerErr = (await response.res.text()).toLowerCase();
+        const fallbackBody = { ...baseBody };
+        if (lowerErr.includes("reasoning")) {
+          delete fallbackBody.reasoning_effort;
+        }
+        if (lowerErr.includes("response_format") || lowerErr.includes("json_object") || !lowerErr.includes("reasoning")) {
+          delete fallbackBody.response_format;
+        }
+        response = await doFetch(fallbackBody);
       }
-      if (lowerErr.includes("response_format") || lowerErr.includes("json_object") || !lowerErr.includes("reasoning")) {
-        delete fallbackBody.response_format;
-      }
-      res = await doFetch(fallbackBody);
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+      return {
+        ok: false,
+        retryable: true,
+        status: 503,
+        error: `503 UNAVAILABLE (Gemini ${targetRawModel}): Ph\u1EA3n h\u1ED3i kh\xF4ng ph\u1EA3i JSON h\u1EE3p l\u1EC7.`
+      };
     }
-    const rawText = await res.text();
+    const { res } = response;
     if (!res.ok) {
+      const rawText = await res.text();
       const rawSnippet = rawText.slice(0, 400);
-      console.error("[GeminiProvider Error]", targetRawModel, res.status, rawSnippet);
       let errDetail = rawText.slice(0, 320);
       try {
         const parsed = JSON.parse(rawText);
@@ -4436,17 +4483,7 @@ ${params.jsonSchemaHint}` : params.prompt;
         error: `Gemini HTTP ${res.status} (${targetRawModel}): ${detailWithRaw}`
       };
     }
-    let data;
-    try {
-      data = JSON.parse(rawText);
-    } catch {
-      return {
-        ok: false,
-        retryable: true,
-        status: 503,
-        error: `503 UNAVAILABLE (Gemini ${targetRawModel}): Ph\u1EA3n h\u1ED3i kh\xF4ng ph\u1EA3i JSON h\u1EE3p l\u1EC7.`
-      };
-    }
+    const data = response.data;
     const firstChoice = data?.choices?.[0];
     if (firstChoice?.finish_reason === "length") {
       return {
@@ -4667,7 +4704,8 @@ ${params.jsonSchemaHint}` : params.prompt;
   if (params.jsonMode) {
     baseBody.response_format = { type: "json_object" };
   }
-  const doFetch = async (body) => fetch(MISTRAL_API_URL, {
+  const fetchLlm = createLlmFetch("mistral");
+  const doFetch = async (body) => fetchLlm(mistralModel, MISTRAL_API_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -4676,14 +4714,14 @@ ${params.jsonSchemaHint}` : params.prompt;
     body: JSON.stringify(body),
     signal: params.signal
   });
-  let res = await doFetch(baseBody);
+  let { res, data: payload } = await doFetch(baseBody);
   if (res.status === 400 && baseBody.response_format) {
     const fallbackBody = { ...baseBody };
     delete fallbackBody.response_format;
-    res = await doFetch(fallbackBody);
+    ({ res, data: payload } = await doFetch(fallbackBody));
   }
-  const rawText = await res.text();
   if (!res.ok) {
+    const rawText = await res.text();
     let errDetail = rawText.slice(0, 320);
     try {
       const parsed = JSON.parse(rawText);
@@ -4701,7 +4739,7 @@ ${params.jsonSchemaHint}` : params.prompt;
     }
     throw new Error(`Mistral HTTP ${res.status} (${mistralModel}): ${errDetail}`);
   }
-  const data = JSON.parse(rawText);
+  const data = payload;
   const rawContent = data?.choices?.[0]?.message?.content;
   let content = "";
   if (typeof rawContent === "string") {
@@ -4784,7 +4822,7 @@ async function executeCloudflareRequest(params) {
     if (params.jsonMode && !params.hasImages) {
       body.response_format = { type: "json_object" };
     }
-    const res = await fetch(buildCloudflareChatEndpoint(params.accountId), {
+    const { res, data: payload } = await params.fetchLlm(params.cfModel, buildCloudflareChatEndpoint(params.accountId), {
       method: "POST",
       headers: {
         Authorization: `Bearer ${params.apiToken}`,
@@ -4797,7 +4835,7 @@ async function executeCloudflareRequest(params) {
       const errText = await res.text().catch(() => "");
       return { ok: false, status: res.status, errText };
     }
-    const data = await res.json();
+    const data = payload;
     const rawText = data.choices?.[0]?.message?.content || data.result?.response || "";
     const text = params.jsonMode ? extractJsonStringFromModelOutput(rawText) : rawText.trim();
     if (!text) {
@@ -4872,7 +4910,9 @@ ${params.prompt}` : params.prompt;
   }
   const maxTokens = Math.min(4096, Math.max(128, params.maxOutputTokens || 2048));
   const effectiveTemperature = typeof params.temperature === "number" && Number.isFinite(params.temperature) ? Math.max(0, Math.min(2, params.temperature)) : 0;
+  const fetchLlm = createLlmFetch("cloudflare");
   const firstAttempt = await executeCloudflareRequest({
+    fetchLlm,
     accountId,
     apiToken,
     cfModel,
@@ -4905,6 +4945,7 @@ ${params.prompt}` : params.prompt;
       if (triedCfModels.has(candidate)) continue;
       triedCfModels.add(candidate);
       const retryAttempt = await executeCloudflareRequest({
+        fetchLlm,
         accountId,
         apiToken,
         cfModel: candidate,
@@ -5641,10 +5682,9 @@ async function executeRoutedAiTask(params) {
       throw finalErr;
     }
   };
-  if (!cacheKey) {
-    return executeTask();
-  }
-  const taskPromise = executeTask().finally(() => {
+  const task = llmAttempts.run({ count: 0 }, executeTask);
+  if (!cacheKey) return task;
+  const taskPromise = task.finally(() => {
     inFlightTasks.delete(cacheKey);
   });
   inFlightTasks.set(cacheKey, taskPromise);

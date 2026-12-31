@@ -1,3 +1,4 @@
+import { llmAttempts } from './llmAttempt.js';
 import { BEAR_PRIMARY_MODEL, callBearChatCompletion, isBearConfigured, isBearModelId, normalizeBearModelId } from './bearProvider.js';
 import crypto from 'node:crypto';
 import { BoundedTtlCache, buildDeterministicCacheKey } from '../core/cache.js';
@@ -1034,11 +1035,10 @@ export async function executeRoutedAiTask<T>(params: {
     }
   };
 
-  if (!cacheKey) {
-    return executeTask();
-  }
+  const task = llmAttempts.run({ count: 0 }, executeTask);
+  if (!cacheKey) return task;
 
-  const taskPromise = executeTask().finally(() => {
+  const taskPromise = task.finally(() => {
     inFlightTasks.delete(cacheKey);
   });
   inFlightTasks.set(cacheKey, taskPromise as Promise<RoutedAiTaskResult<unknown>>);

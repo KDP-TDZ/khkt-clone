@@ -1,3 +1,4 @@
+import { createLlmFetch } from './llmAttempt.js';
 import { extractJsonStringFromModelOutput } from './groqProvider.js';
 
 export const GEMINI_API_ENDPOINT =
@@ -175,8 +176,9 @@ export async function executeGeminiChatCompletion(
     content: buildUserContent(effectivePrompt, params.images),
   });
 
+  const fetchLlm = createLlmFetch('gemini');
   const doFetch = async (body: Record<string, unknown>) =>
-    fetch(GEMINI_API_ENDPOINT, {
+    fetchLlm(String(body.model), GEMINI_API_ENDPOINT, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -201,26 +203,35 @@ export async function executeGeminiChatCompletion(
       baseBody.response_format = { type: 'json_object' };
     }
 
-    let res = await doFetch(baseBody);
-
-    // Retry once without optional fields if Google OpenAI-compatible endpoint rejects them on HTTP 400
-    if (res.status === 400 && (baseBody.response_format || baseBody.reasoning_effort)) {
-      const firstErr = await res.text();
-      const lowerErr = firstErr.toLowerCase();
-      const fallbackBody = { ...baseBody };
-      if (lowerErr.includes('reasoning')) {
-        delete fallbackBody.reasoning_effort;
+    let response;
+    try {
+      response = await doFetch(baseBody);
+      // Retry once without optional fields if the endpoint rejects them on HTTP 400.
+      if (response.res.status === 400 && (baseBody.response_format || baseBody.reasoning_effort)) {
+        const lowerErr = (await response.res.text()).toLowerCase();
+        const fallbackBody = { ...baseBody };
+        if (lowerErr.includes('reasoning')) {
+          delete fallbackBody.reasoning_effort;
+        }
+        if (lowerErr.includes('response_format') || lowerErr.includes('json_object') || !lowerErr.includes('reasoning')) {
+          delete fallbackBody.response_format;
+        }
+        response = await doFetch(fallbackBody);
       }
-      if (lowerErr.includes('response_format') || lowerErr.includes('json_object') || !lowerErr.includes('reasoning')) {
-        delete fallbackBody.response_format;
-      }
-      res = await doFetch(fallbackBody);
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+      return {
+        ok: false,
+        retryable: true,
+        status: 503,
+        error: `503 UNAVAILABLE (Gemini ${targetRawModel}): Phản hồi không phải JSON hợp lệ.`,
+      };
     }
 
-    const rawText = await res.text();
+    const { res } = response;
     if (!res.ok) {
+      const rawText = await res.text();
       const rawSnippet = rawText.slice(0, 400);
-      console.error('[GeminiProvider Error]', targetRawModel, res.status, rawSnippet);
       let errDetail = rawText.slice(0, 320);
       try {
         const parsed = JSON.parse(rawText);
@@ -272,7 +283,7 @@ export async function executeGeminiChatCompletion(
       };
     }
 
-    let data: {
+    const data = response.data as {
       model?: string;
       system_fingerprint?: string;
       choices?: Array<{
@@ -286,16 +297,6 @@ export async function executeGeminiChatCompletion(
         total_tokens?: number;
       };
     };
-    try {
-      data = JSON.parse(rawText);
-    } catch {
-      return {
-        ok: false,
-        retryable: true,
-        status: 503,
-        error: `503 UNAVAILABLE (Gemini ${targetRawModel}): Phản hồi không phải JSON hợp lệ.`,
-      };
-    }
 
     const firstChoice = data?.choices?.[0];
     if (firstChoice?.finish_reason === 'length') {
