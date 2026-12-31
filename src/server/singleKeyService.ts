@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import type {
   AiProviderId,
-  CloudflareKeyStatus,
   ColdStartProviderReadiness,
   ColdStartReadinessReport,
   KeyTestStatus,
@@ -23,7 +22,6 @@ import {
 } from './firebaseServer.js';
 import { recordAuditLog } from './aiGuardService.js';
 import { isGroqVisionModelId } from './groqProvider.js';
-import { BEAR_PRIMARY_MODEL, setBearRuntimeApiKey } from './bearProvider.js';
 
 interface StoredEncryptedSecret {
   secretId: string;
@@ -50,37 +48,11 @@ interface CachedSingleKey {
   lastTestMessage?: string;
 }
 
-interface CachedCloudflareCredentials {
-  accountId: string;
-  apiToken: string;
-  maskedAccountId: string;
-  maskedKey: string;
-  maskedIdentifier: string;
-  label: string;
-  updatedAt: string;
-  updatedBy: string;
-  lastTestStatus?: KeyTestStatus;
-  lastTestAt?: string;
-  lastTestMessage?: string;
-}
-
 const DATA_DIR = path.resolve(process.cwd(), '.data');
-
-const MISTRAL_ENCRYPTED_KEY_FILE = path.join(DATA_DIR, 'mistral-api-key.enc');
-const TMP_MISTRAL_ENCRYPTED_KEY_FILE = path.join(os.tmpdir(), 'studycheck-mistral-api-key.enc');
-const FIRESTORE_MISTRAL_DOC = 'adminSecrets/mistral';
 
 const GROQ_ENCRYPTED_KEY_FILE = path.join(DATA_DIR, 'groq-api-key.enc');
 const TMP_GROQ_ENCRYPTED_KEY_FILE = path.join(os.tmpdir(), 'studycheck-groq-api-key.enc');
 const FIRESTORE_GROQ_DOC = 'adminSecrets/groq';
-
-const BEAR_ENCRYPTED_KEY_FILE = path.join(DATA_DIR, 'bearapi-api-key.enc');
-const TMP_BEAR_ENCRYPTED_KEY_FILE = path.join(os.tmpdir(), 'studycheck-bearapi-api-key.enc');
-const FIRESTORE_BEAR_DOC = 'adminSecrets/bearapi';
-
-const CF_ENCRYPTED_KEY_FILE = path.join(DATA_DIR, 'cloudflare-ai-key.enc');
-const TMP_CF_ENCRYPTED_KEY_FILE = path.join(os.tmpdir(), 'studycheck-cloudflare-ai-key.enc');
-const FIRESTORE_CF_DOC = 'adminSecrets/cloudflare';
 
 let ephemeralProcessAesKey: Buffer | null = null;
 let warnedMissingEncryptionSecret = false;
@@ -147,10 +119,6 @@ export function maskCompactSecret(value: string): string {
   return `${trimmed.slice(0, 4)}••${trimmed.slice(-4)}`;
 }
 
-export function maskCloudflareIdentifier(accountId: string, apiToken: string): string {
-  return `${maskCompactSecret(accountId)} / ${maskCompactSecret(apiToken)}`.slice(0, 40);
-}
-
 export function validateApiKeyInput(rawKey: string): { valid: boolean; reason?: string } {
   const trimmed = rawKey.trim();
   if (trimmed.length < 16) {
@@ -165,38 +133,7 @@ export function validateApiKeyInput(rawKey: string): { valid: boolean; reason?: 
   return { valid: true };
 }
 
-export function validateCloudflareAccountId(accountId: string): { valid: boolean; reason?: string } {
-  const trimmed = accountId.trim();
-  if (trimmed.length < 16 || trimmed.length > 64) {
-    return { valid: false, reason: 'Cloudflare Account ID phải dài từ 16 đến 64 ký tự.' };
-  }
-  if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
-    return {
-      valid: false,
-      reason: 'Cloudflare Account ID chỉ được chứa chữ cái, chữ số, dấu gạch ngang hoặc gạch dưới.',
-    };
-  }
-  return { valid: true };
-}
-
-export function validateCloudflareToken(apiToken: string): { valid: boolean; reason?: string } {
-  const trimmed = apiToken.trim();
-  if (trimmed.length < 16) {
-    return { valid: false, reason: 'Cloudflare API Token quá ngắn (cần tối thiểu 16 ký tự).' };
-  }
-  if (trimmed.length > 512) {
-    return { valid: false, reason: 'Cloudflare API Token quá dài (tối đa 512 ký tự).' };
-  }
-  if (/\s/.test(trimmed)) {
-    return { valid: false, reason: 'Cloudflare API Token không được chứa khoảng trắng hoặc xuống dòng.' };
-  }
-  return { valid: true };
-}
-
-let cachedMistralKey: CachedSingleKey | null = null;
 let cachedGroqKey: CachedSingleKey | null = null;
-let cachedBearKey: CachedSingleKey | null = null;
-let cachedCloudflareCreds: CachedCloudflareCredentials | null = null;
 
 function writeEncryptedSecretFiles(
   primaryFile: string,
@@ -248,58 +185,7 @@ function readLocalEncryptedRecord(primaryFile: string, tmpFile: string): StoredE
   return null;
 }
 
-function parseStoredCloudflareDoc(doc: StoredEncryptedSecret): CachedCloudflareCredentials | null {
-  try {
-    const rawJson = decryptSecretPayload(doc);
-    const parsed = JSON.parse(rawJson) as { accountId?: string; apiToken?: string };
-    const accountId = (parsed.accountId || '').trim();
-    const apiToken = (parsed.apiToken || '').trim();
-    if (!accountId || !apiToken) return null;
-    const maskedAccountId = maskCompactSecret(accountId);
-    const maskedKey = maskApiKey(apiToken);
-    return {
-      accountId,
-      apiToken,
-      maskedAccountId,
-      maskedKey,
-      maskedIdentifier: doc.maskedIdentifier || maskCloudflareIdentifier(accountId, apiToken),
-      label: doc.label || 'Cloudflare Workers AI Free',
-      updatedAt: doc.updatedAt || new Date().toISOString(),
-      updatedBy: doc.updatedBy || 'admin',
-      lastTestStatus: doc.lastTestStatus,
-      lastTestAt: doc.lastTestAt,
-      lastTestMessage: doc.lastTestMessage,
-    };
-  } catch {
-    return null;
-  }
-}
-
 function loadLocalEncryptedFiles(): void {
-  const mistralDoc = readLocalEncryptedRecord(
-    MISTRAL_ENCRYPTED_KEY_FILE,
-    TMP_MISTRAL_ENCRYPTED_KEY_FILE
-  );
-  if (mistralDoc) {
-    try {
-      const rawKey = decryptSecretPayload(mistralDoc);
-      if (rawKey) {
-        cachedMistralKey = {
-          rawKey,
-          maskedKey: mistralDoc.maskedIdentifier || maskApiKey(rawKey),
-          label: mistralDoc.label || 'Mistral AI Free API Key',
-          updatedAt: mistralDoc.updatedAt || new Date().toISOString(),
-          updatedBy: mistralDoc.updatedBy || 'admin',
-          lastTestStatus: mistralDoc.lastTestStatus,
-          lastTestAt: mistralDoc.lastTestAt,
-          lastTestMessage: mistralDoc.lastTestMessage,
-        };
-      }
-    } catch {
-      cachedMistralKey = null;
-    }
-  }
-
   const groqDoc = readLocalEncryptedRecord(GROQ_ENCRYPTED_KEY_FILE, TMP_GROQ_ENCRYPTED_KEY_FILE);
   if (groqDoc) {
     try {
@@ -321,39 +207,10 @@ function loadLocalEncryptedFiles(): void {
     }
   }
 
-  const bearDoc = readLocalEncryptedRecord(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE);
-  if (bearDoc) {
-    try {
-      restoreBearKey(bearDoc);
-    } catch {
-      cachedBearKey = null;
-      setBearRuntimeApiKey('');
-    }
-  }
-
-  const cfDoc = readLocalEncryptedRecord(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE);
-  if (cfDoc) {
-    cachedCloudflareCreds = parseStoredCloudflareDoc(cfDoc);
-  }
 }
 
 // Hydrate immediately on backend boot if previously saved locally
 loadLocalEncryptedFiles();
-
-function getEnvFallbackMistralKey(): string | null {
-  const candidates = [
-    process.env.MISTRAL_API_KEY,
-    process.env.MISTRAL_API_KEY_1,
-    process.env.MISTRAL_KEY_CHAM_1,
-    process.env.MISTRAL_KEY_QUET_1,
-    process.env.MISTRAL_KEY_DO_1,
-  ];
-  for (const candidate of candidates) {
-    const clean = candidate?.trim();
-    if (clean && clean !== 'YOUR_MISTRAL_API_KEY') return clean;
-  }
-  return null;
-}
 
 function getEnvFallbackGroqKey(): string | null {
   const candidates = [
@@ -370,56 +227,10 @@ function getEnvFallbackGroqKey(): string | null {
   return null;
 }
 
-function getEnvFallbackBearKey(): string | null {
-  return process.env.BEAR_API_KEY?.trim() || null;
-}
-
-function getEnvFallbackCloudflareCredentials(): { accountId: string; apiToken: string } | null {
-  const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
-  const apiToken = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
-  if (!accountId || !apiToken) return null;
-  return { accountId, apiToken };
-}
-
 const MISSING_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
-const lastMissingCheckAt: Record<'mistral' | 'groq' | 'cloudflare' | 'bearapi', number> = {
-  mistral: 0,
+const lastMissingCheckAt = {
   groq: 0,
-  bearapi: 0,
-  cloudflare: 0,
 };
-
-async function hydrateMistralSecretFromFirestore(idToken: string): Promise<void> {
-  if (cachedMistralKey) return;
-  if (Date.now() - lastMissingCheckAt.mistral < MISSING_KEY_CACHE_TTL_MS) return;
-  try {
-    const doc = await firestoreRestGet<StoredEncryptedSecret>(FIRESTORE_MISTRAL_DOC, idToken);
-    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) {
-      lastMissingCheckAt.mistral = Date.now();
-      return;
-    }
-    const rawKey = decryptSecretPayload(doc);
-    if (!rawKey) {
-      lastMissingCheckAt.mistral = Date.now();
-      return;
-    }
-    lastMissingCheckAt.mistral = 0;
-    cachedMistralKey = {
-      rawKey,
-      maskedKey: doc.maskedIdentifier || maskApiKey(rawKey),
-      label: doc.label || 'Mistral AI Free API Key',
-      updatedAt: doc.updatedAt || new Date().toISOString(),
-      updatedBy: doc.updatedBy || 'admin',
-      lastTestStatus: doc.lastTestStatus,
-      lastTestAt: doc.lastTestAt,
-      lastTestMessage: doc.lastTestMessage,
-    };
-    writeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE, doc);
-  } catch {
-    lastMissingCheckAt.mistral = Date.now();
-    // Ignore if doc does not exist yet or key seed rotated
-  }
-}
 
 async function hydrateGroqSecretFromFirestore(idToken: string): Promise<void> {
   if (cachedGroqKey) return;
@@ -453,40 +264,14 @@ async function hydrateGroqSecretFromFirestore(idToken: string): Promise<void> {
   }
 }
 
-async function hydrateCloudflareSecretFromFirestore(idToken: string): Promise<void> {
-  if (cachedCloudflareCreds) return;
-  if (Date.now() - lastMissingCheckAt.cloudflare < MISSING_KEY_CACHE_TTL_MS) return;
-  try {
-    const doc = await firestoreRestGet<StoredEncryptedSecret>(FIRESTORE_CF_DOC, idToken);
-    if (!doc || !doc.ciphertext || !doc.iv || !doc.authTag) {
-      lastMissingCheckAt.cloudflare = Date.now();
-      return;
-    }
-    const parsed = parseStoredCloudflareDoc(doc);
-    if (!parsed) {
-      lastMissingCheckAt.cloudflare = Date.now();
-      return;
-    }
-    lastMissingCheckAt.cloudflare = 0;
-    cachedCloudflareCreds = parsed;
-    writeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE, doc);
-  } catch {
-    lastMissingCheckAt.cloudflare = Date.now();
-    // Ignore if doc does not exist yet
-  }
-}
-
 /**
- * Hydrates all encrypted Admin provider API keys (`mistral`, `groq`, `bearapi`, `cloudflare`) from Firestore
+ * Hydrates the encrypted Groq key from Firestore
  * in parallel after a serverless cold start so verified users immediately benefit from Admin keys.
  */
 export async function hydrateAllProviderKeysFromFirestore(idToken: string): Promise<void> {
   if (!idToken) return;
   await Promise.allSettled([
-    hydrateMistralSecretFromFirestore(idToken),
     hydrateGroqSecretFromFirestore(idToken),
-    hydrateBearSecretFromFirestore(idToken),
-    hydrateCloudflareSecretFromFirestore(idToken),
   ]);
 }
 
@@ -495,50 +280,6 @@ export async function hydrateSingleKeyForSuperAdmin(idToken: string): Promise<vo
 }
 
 export const hydrateSingleKeyFromFirestore = hydrateSingleKeyForSuperAdmin;
-
-export async function getMistralKeyStatus(idToken?: string): Promise<SingleApiKeyStatus> {
-  if (idToken && !cachedMistralKey) {
-    await hydrateMistralSecretFromFirestore(idToken);
-  }
-
-  const hasEnvFallbackKey = Boolean(getEnvFallbackMistralKey());
-
-  if (cachedMistralKey) {
-    return {
-      configured: true,
-      source: 'admin',
-      maskedKey: cachedMistralKey.maskedKey,
-      label: cachedMistralKey.label,
-      hasEnvFallbackKey,
-      lastTestStatus: cachedMistralKey.lastTestStatus || 'Untested',
-      lastTestAt: cachedMistralKey.lastTestAt,
-      lastTestMessage: cachedMistralKey.lastTestMessage,
-      updatedAt: cachedMistralKey.updatedAt,
-      updatedBy: cachedMistralKey.updatedBy,
-    };
-  }
-
-  const envKey = getEnvFallbackMistralKey();
-  if (envKey) {
-    return {
-      configured: true,
-      source: 'server_env',
-      maskedKey: maskApiKey(envKey),
-      label: 'Biến môi trường máy chủ (MISTRAL_API_KEY)',
-      hasEnvFallbackKey: true,
-      lastTestStatus: 'Untested',
-    };
-  }
-
-  return {
-    configured: false,
-    source: 'none',
-    maskedKey: '',
-    label: '',
-    hasEnvFallbackKey: false,
-    lastTestStatus: 'Untested',
-  };
-}
 
 export async function getGroqKeyStatus(idToken?: string): Promise<SingleApiKeyStatus> {
   if (idToken && !cachedGroqKey) {
@@ -584,180 +325,8 @@ export async function getGroqKeyStatus(idToken?: string): Promise<SingleApiKeySt
   };
 }
 
-export async function getCloudflareKeyStatus(idToken?: string): Promise<CloudflareKeyStatus> {
-  if (idToken && !cachedCloudflareCreds) {
-    await hydrateCloudflareSecretFromFirestore(idToken);
-  }
-
-  const envCreds = getEnvFallbackCloudflareCredentials();
-  const hasEnvFallbackKey = Boolean(envCreds);
-
-  if (cachedCloudflareCreds) {
-    return {
-      configured: true,
-      source: 'admin',
-      maskedAccountId: cachedCloudflareCreds.maskedAccountId,
-      maskedKey: cachedCloudflareCreds.maskedKey,
-      label: cachedCloudflareCreds.label,
-      hasEnvFallbackKey,
-      lastTestStatus: cachedCloudflareCreds.lastTestStatus || 'Untested',
-      lastTestAt: cachedCloudflareCreds.lastTestAt,
-      lastTestMessage: cachedCloudflareCreds.lastTestMessage,
-      updatedAt: cachedCloudflareCreds.updatedAt,
-      updatedBy: cachedCloudflareCreds.updatedBy,
-    };
-  }
-
-  if (envCreds) {
-    return {
-      configured: true,
-      source: 'server_env',
-      maskedAccountId: maskCompactSecret(envCreds.accountId),
-      maskedKey: maskApiKey(envCreds.apiToken),
-      label: 'Biến môi trường máy chủ (CLOUDFLARE_ACCOUNT_ID / TOKEN)',
-      hasEnvFallbackKey: true,
-      lastTestStatus: 'Untested',
-    };
-  }
-
-  return {
-    configured: false,
-    source: 'none',
-    maskedAccountId: '',
-    maskedKey: '',
-    label: '',
-    hasEnvFallbackKey: false,
-    lastTestStatus: 'Untested',
-  };
-}
-
 export async function getProviderKeysStatus(idToken?: string): Promise<ProviderKeysStatus> {
-  const [mistral, groq, cloudflare, bearapi] = await Promise.all([
-    getMistralKeyStatus(idToken),
-    getGroqKeyStatus(idToken),
-    getCloudflareKeyStatus(idToken),
-    getBearKeyStatus(idToken),
-  ]);
-  return { mistral, groq, cloudflare, bearapi };
-}
-
-export async function setMistralApiKey(params: {
-  rawKey: string;
-  label?: string;
-  actorUid: string;
-  actorEmail: string;
-  idToken: string;
-}): Promise<{ ok: true; status: SingleApiKeyStatus } | { ok: false; error: string }> {
-  const { rawKey, label, actorUid, actorEmail, idToken } = params;
-  const trimmed = rawKey.trim();
-  const check = validateApiKeyInput(trimmed);
-  if (!check.valid) {
-    return { ok: false, error: check.reason || 'Mistral API key không hợp lệ.' };
-  }
-
-  const now = new Date().toISOString();
-  const maskedIdentifier = maskApiKey(trimmed).slice(0, 40);
-  const encrypted = encryptSecretPayload(trimmed);
-  const finalLabel = ((label || '').trim() || 'Mistral AI Free API Key').slice(0, 100);
-
-  const storedDoc: StoredEncryptedSecret = {
-    secretId: 'mistral',
-    ciphertext: encrypted.ciphertext,
-    iv: encrypted.iv,
-    authTag: encrypted.authTag,
-    maskedIdentifier,
-    label: finalLabel,
-    updatedAt: now,
-    updatedBy: (actorEmail || actorUid).slice(0, 128),
-    lastTestStatus: 'Untested',
-    lastTestAt: '',
-    lastTestMessage: '',
-  };
-
-  lastMissingCheckAt.mistral = 0;
-  cachedMistralKey = {
-    rawKey: trimmed,
-    maskedKey: maskedIdentifier,
-    label: finalLabel,
-    updatedAt: now,
-    updatedBy: storedDoc.updatedBy,
-    lastTestStatus: 'Untested',
-  };
-
-  if (!isPersistentEncryptionSecretConfigured()) {
-    console.warn(
-      'Mistral key kept in memory only: KEY_ENCRYPTION_SECRET is not set, so skipping encrypted disk/Firestore persistence to avoid unreadable ciphertext across restarts.'
-    );
-  } else {
-    writeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE, storedDoc);
-
-    try {
-      await firestoreRestSet(
-        FIRESTORE_MISTRAL_DOC,
-        storedDoc as unknown as Record<string, unknown>,
-        idToken
-      );
-    } catch (err) {
-      console.warn('Could not persist encrypted Mistral key to Firestore:', err);
-      if (process.env.VERCEL === '1') {
-        return {
-          ok: false,
-          error:
-            'Không thể lưu khóa Mistral mã hóa lên Cloud Firestore (adminSecrets/mistral). Vui lòng kiểm tra quyền Super Admin hoặc kết nối Firestore.',
-        };
-      }
-    }
-  }
-
-  await recordAuditLog(
-    {
-      actorUid,
-      actorEmail,
-      action: 'MISTRAL_API_KEY_SAVED',
-      resourceType: 'adminSecrets',
-      resourceId: 'mistral',
-      status: 'success',
-      metadata: {
-        maskedIdentifier,
-        label: finalLabel,
-      },
-    },
-    idToken
-  );
-
-  return { ok: true, status: await getMistralKeyStatus() };
-}
-
-export async function clearMistralApiKey(params: {
-  actorUid: string;
-  actorEmail: string;
-  idToken: string;
-}): Promise<{ ok: true; status: SingleApiKeyStatus }> {
-  const { actorUid, actorEmail, idToken } = params;
-  cachedMistralKey = null;
-  lastMissingCheckAt.mistral = 0;
-  removeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE);
-
-  try {
-    await firestoreRestDelete(FIRESTORE_MISTRAL_DOC, idToken);
-  } catch {
-    // Ignore if not present in Firestore
-  }
-
-  await recordAuditLog(
-    {
-      actorUid,
-      actorEmail,
-      action: 'MISTRAL_API_KEY_CLEARED',
-      resourceType: 'adminSecrets',
-      resourceId: 'mistral',
-      status: 'success',
-      metadata: {},
-    },
-    idToken
-  );
-
-  return { ok: true, status: await getMistralKeyStatus() };
+  return { groq: await getGroqKeyStatus(idToken) };
 }
 
 export async function setGroqApiKey(params: {
@@ -879,305 +448,6 @@ export async function clearGroqApiKey(params: {
   return { ok: true, status: await getGroqKeyStatus() };
 }
 
-export async function setCloudflareCredentials(params: {
-  accountId: string;
-  apiToken: string;
-  label?: string;
-  actorUid: string;
-  actorEmail: string;
-  idToken: string;
-}): Promise<{ ok: true; status: CloudflareKeyStatus } | { ok: false; error: string }> {
-  const { accountId, apiToken, label, actorUid, actorEmail, idToken } = params;
-  const cleanAccountId = accountId.trim();
-  const cleanToken = apiToken.trim();
-
-  const accCheck = validateCloudflareAccountId(cleanAccountId);
-  if (!accCheck.valid) {
-    return { ok: false, error: accCheck.reason || 'Cloudflare Account ID không hợp lệ.' };
-  }
-  const tokCheck = validateCloudflareToken(cleanToken);
-  if (!tokCheck.valid) {
-    return { ok: false, error: tokCheck.reason || 'Cloudflare API Token không hợp lệ.' };
-  }
-
-  const now = new Date().toISOString();
-  const maskedAccountId = maskCompactSecret(cleanAccountId);
-  const maskedKey = maskApiKey(cleanToken);
-  const maskedIdentifier = maskCloudflareIdentifier(cleanAccountId, cleanToken);
-  const encrypted = encryptSecretPayload(
-    JSON.stringify({ accountId: cleanAccountId, apiToken: cleanToken })
-  );
-  const finalLabel = ((label || '').trim() || 'Cloudflare Workers AI Free').slice(0, 100);
-
-  const storedDoc: StoredEncryptedSecret = {
-    secretId: 'cloudflare',
-    ciphertext: encrypted.ciphertext,
-    iv: encrypted.iv,
-    authTag: encrypted.authTag,
-    maskedIdentifier,
-    label: finalLabel,
-    updatedAt: now,
-    updatedBy: (actorEmail || actorUid).slice(0, 128),
-    lastTestStatus: 'Untested',
-    lastTestAt: '',
-    lastTestMessage: '',
-  };
-
-  lastMissingCheckAt.cloudflare = 0;
-  cachedCloudflareCreds = {
-    accountId: cleanAccountId,
-    apiToken: cleanToken,
-    maskedAccountId,
-    maskedKey,
-    maskedIdentifier,
-    label: finalLabel,
-    updatedAt: now,
-    updatedBy: storedDoc.updatedBy,
-    lastTestStatus: 'Untested',
-  };
-
-  if (!isPersistentEncryptionSecretConfigured()) {
-    console.warn(
-      'Cloudflare credentials kept in memory only: KEY_ENCRYPTION_SECRET is not set, so skipping encrypted disk/Firestore persistence to avoid unreadable ciphertext across restarts.'
-    );
-  } else {
-    writeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE, storedDoc);
-
-    try {
-      await firestoreRestSet(
-        FIRESTORE_CF_DOC,
-        storedDoc as unknown as Record<string, unknown>,
-        idToken
-      );
-    } catch (err) {
-      console.warn('Could not persist encrypted Cloudflare credentials to Firestore:', err);
-      if (process.env.VERCEL === '1') {
-        return {
-          ok: false,
-          error:
-            'Không thể lưu thông tin Cloudflare mã hóa lên Cloud Firestore (adminSecrets/cloudflare). Vui lòng kiểm tra quyền Super Admin hoặc kết nối Firestore.',
-        };
-      }
-    }
-  }
-
-  await recordAuditLog(
-    {
-      actorUid,
-      actorEmail,
-      action: 'CLOUDFLARE_CREDENTIALS_SAVED',
-      resourceType: 'adminSecrets',
-      resourceId: 'cloudflare',
-      status: 'success',
-      metadata: {
-        maskedIdentifier,
-        label: finalLabel,
-      },
-    },
-    idToken
-  );
-
-  return { ok: true, status: await getCloudflareKeyStatus() };
-}
-
-export async function clearCloudflareCredentials(params: {
-  actorUid: string;
-  actorEmail: string;
-  idToken: string;
-}): Promise<{ ok: true; status: CloudflareKeyStatus }> {
-  const { actorUid, actorEmail, idToken } = params;
-  cachedCloudflareCreds = null;
-  lastMissingCheckAt.cloudflare = 0;
-  removeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE);
-
-  try {
-    await firestoreRestDelete(FIRESTORE_CF_DOC, idToken);
-  } catch {
-    // Ignore if not present in Firestore
-  }
-
-  await recordAuditLog(
-    {
-      actorUid,
-      actorEmail,
-      action: 'CLOUDFLARE_CREDENTIALS_CLEARED',
-      resourceType: 'adminSecrets',
-      resourceId: 'cloudflare',
-      status: 'success',
-      metadata: {},
-    },
-    idToken
-  );
-
-  return { ok: true, status: await getCloudflareKeyStatus() };
-}
-
-export async function testMistralApiKey(params: {
-  rawKeyOverride?: string;
-  actorUid: string;
-  actorEmail: string;
-  idToken: string;
-}): Promise<{
-  status: KeyTestStatus;
-  message: string;
-  testedSource: 'admin' | 'server_env' | 'preview_input' | 'none';
-  testedAt: string;
-  keyStatus: SingleApiKeyStatus;
-}> {
-  const { rawKeyOverride, actorUid, actorEmail, idToken } = params;
-  const testedAt = new Date().toISOString();
-
-  if (!cachedMistralKey) {
-    await hydrateMistralSecretFromFirestore(idToken);
-  }
-
-  let keyToTest = '';
-  let testedSource: 'admin' | 'server_env' | 'preview_input' | 'none' = 'none';
-
-  if (rawKeyOverride && rawKeyOverride.trim()) {
-    keyToTest = rawKeyOverride.trim();
-    testedSource = 'preview_input';
-  } else if (cachedMistralKey) {
-    keyToTest = cachedMistralKey.rawKey;
-    testedSource = 'admin';
-  } else {
-    const envKey = getEnvFallbackMistralKey();
-    if (envKey) {
-      keyToTest = envKey;
-      testedSource = 'server_env';
-    }
-  }
-
-  if (!keyToTest) {
-    return {
-      status: 'Invalid key',
-      message: 'Chưa cấu hình Mistral AI API Key. Hãy dán key rồi bấm Lưu hoặc Thử nghiệm.',
-      testedSource: 'none',
-      testedAt,
-      keyStatus: await getMistralKeyStatus(),
-    };
-  }
-
-  let resultStatus: KeyTestStatus = 'Connected';
-  const testModel = 'mistral-small-latest';
-  let resultMessage = `Kết nối Mistral AI thành công (model ${testModel} phản hồi tốt).`;
-
-  try {
-    const pingRes = await fetch('https://api.mistral.ai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${keyToTest}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: testModel,
-        messages: [{ role: 'user', content: 'Trả lời duy nhất 1 từ: OK' }],
-        temperature: 0,
-        max_tokens: 32,
-      }),
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    if (!pingRes.ok) {
-      const errText = await pingRes.text().catch(() => '');
-      if (pingRes.status === 402) {
-        resultStatus = 'Quota exceeded';
-        resultMessage =
-          'Mistral báo HTTP 402 (Cần kích hoạt gói): Key miễn phí của Mistral vẫn cần vào console.mistral.ai → Billing / Subscription để chọn gói Experiment (miễn phí, xác minh SĐT) hoặc nạp credit. Trong lúc chờ, hệ thống sẽ tự chuyển sang Groq / Cloudflare nếu đã cấu hình.';
-      } else if (pingRes.status === 401 || pingRes.status === 403) {
-        resultStatus = 'Invalid key';
-        resultMessage = 'Mistral AI API Key không hợp lệ hoặc đã bị thu hồi.';
-      } else if (pingRes.status === 429) {
-        resultStatus = 'Quota exceeded';
-        resultMessage = 'Mistral AI API Key đã chạm hạn mức (429).';
-      } else if (pingRes.status === 404) {
-        resultStatus = 'Model unavailable';
-        resultMessage = `Model ${testModel} không khả dụng trên tài khoản Mistral này.`;
-      } else {
-        resultStatus = 'Temporary provider error';
-        resultMessage = `Lỗi Mistral AI (HTTP ${pingRes.status}): ${errText.slice(0, 120)}`;
-      }
-    }
-  } catch (err) {
-    resultStatus = 'Temporary provider error';
-    resultMessage = `Lỗi kết nối Mistral AI: ${(err instanceof Error ? err.message : String(err)).slice(0, 140)}`;
-  }
-
-  if (testedSource === 'preview_input' && resultStatus === 'Connected') {
-    const check = validateApiKeyInput(keyToTest);
-    if (check.valid) {
-      await setMistralApiKey({
-        rawKey: keyToTest,
-        label: cachedMistralKey?.label || 'Mistral AI Free API Key',
-        actorUid,
-        actorEmail,
-        idToken,
-      });
-      resultMessage = `${resultMessage} Đã tự động lưu và kích hoạt khóa Mistral AI cho Kiểm định.`;
-    }
-  }
-
-  if (
-    (testedSource === 'admin' || (testedSource === 'preview_input' && resultStatus === 'Connected')) &&
-    cachedMistralKey
-  ) {
-    cachedMistralKey.lastTestStatus = resultStatus;
-    cachedMistralKey.lastTestAt = testedAt;
-    cachedMistralKey.lastTestMessage = resultMessage.slice(0, 280);
-
-    const encrypted = encryptSecretPayload(cachedMistralKey.rawKey);
-    const updatedDoc: StoredEncryptedSecret = {
-      secretId: 'mistral',
-      ciphertext: encrypted.ciphertext,
-      iv: encrypted.iv,
-      authTag: encrypted.authTag,
-      maskedIdentifier: cachedMistralKey.maskedKey.slice(0, 40),
-      label: cachedMistralKey.label.slice(0, 100),
-      updatedAt: cachedMistralKey.updatedAt,
-      updatedBy: cachedMistralKey.updatedBy,
-      lastTestStatus: resultStatus,
-      lastTestAt: testedAt,
-      lastTestMessage: cachedMistralKey.lastTestMessage,
-    };
-    if (isPersistentEncryptionSecretConfigured()) {
-      writeEncryptedSecretFiles(MISTRAL_ENCRYPTED_KEY_FILE, TMP_MISTRAL_ENCRYPTED_KEY_FILE, updatedDoc);
-      try {
-        await firestoreRestSet(
-          FIRESTORE_MISTRAL_DOC,
-          updatedDoc as unknown as Record<string, unknown>,
-          idToken
-        );
-      } catch {
-        // Non-fatal
-      }
-    }
-  }
-
-  await recordAuditLog(
-    {
-      actorUid,
-      actorEmail,
-      action: 'MISTRAL_API_KEY_TESTED',
-      resourceType: 'adminSecrets',
-      resourceId: 'mistral',
-      status: resultStatus === 'Connected' ? 'success' : 'failure',
-      metadata: {
-        resultStatus,
-        testedSource,
-      },
-    },
-    idToken
-  );
-
-  return {
-    status: resultStatus,
-    message: resultMessage,
-    testedSource,
-    testedAt,
-    keyStatus: await getMistralKeyStatus(),
-  };
-}
-
 export async function testGroqApiKey(params: {
   rawKeyOverride?: string;
   actorUid: string;
@@ -1289,7 +559,7 @@ export async function testGroqApiKey(params: {
         const visionStatusText =
           availableVisionModels.length > 0
             ? `Vision OCR sẵn sàng: ${availableVisionModels.slice(0, 2).join(', ')}`
-            : 'Chưa thấy model Vision OCR trên key Groq này — hệ thống sẽ dùng Cloudflare Workers AI hoặc Mistral AI để đọc ảnh';
+            : 'Chưa thấy model Vision OCR trên key Groq này. Có thể dùng Gemini để đọc ảnh.';
         resultMessage = `Kết nối Groq Cloud thành công (model ${chosenModel} phản hồi tốt; ${availableModels.length} model khả dụng; ${visionStatusText}).`;
       } else {
         const errText = await pingRes.text().catch(() => '');
@@ -1389,211 +659,6 @@ export async function testGroqApiKey(params: {
   };
 }
 
-export async function testCloudflareCredentials(params: {
-  accountIdOverride?: string;
-  apiTokenOverride?: string;
-  actorUid: string;
-  actorEmail: string;
-  idToken: string;
-}): Promise<{
-  status: KeyTestStatus;
-  message: string;
-  testedSource: 'admin' | 'server_env' | 'preview_input' | 'none';
-  testedAt: string;
-  keyStatus: CloudflareKeyStatus;
-}> {
-  const { accountIdOverride, apiTokenOverride, actorUid, actorEmail, idToken } = params;
-  const testedAt = new Date().toISOString();
-
-  if (!cachedCloudflareCreds) {
-    await hydrateCloudflareSecretFromFirestore(idToken);
-  }
-
-  let accountId = '';
-  let apiToken = '';
-  let testedSource: 'admin' | 'server_env' | 'preview_input' | 'none' = 'none';
-
-  if (accountIdOverride?.trim() || apiTokenOverride?.trim()) {
-    accountId = (accountIdOverride || '').trim() || cachedCloudflareCreds?.accountId || '';
-    apiToken = (apiTokenOverride || '').trim() || cachedCloudflareCreds?.apiToken || '';
-    testedSource = 'preview_input';
-  } else if (cachedCloudflareCreds) {
-    accountId = cachedCloudflareCreds.accountId;
-    apiToken = cachedCloudflareCreds.apiToken;
-    testedSource = 'admin';
-  } else {
-    const envCreds = getEnvFallbackCloudflareCredentials();
-    if (envCreds) {
-      accountId = envCreds.accountId;
-      apiToken = envCreds.apiToken;
-      testedSource = 'server_env';
-    }
-  }
-
-  if (!accountId || !apiToken) {
-    return {
-      status: 'Invalid key',
-      message:
-        'Chưa đủ thông tin Cloudflare Workers AI (cần cả Account ID và API Token). Hãy điền đủ 2 trường rồi bấm Lưu hoặc Thử nghiệm.',
-      testedSource: 'none',
-      testedAt,
-      keyStatus: await getCloudflareKeyStatus(),
-    };
-  }
-
-  const accCheck = validateCloudflareAccountId(accountId);
-  if (!accCheck.valid) {
-    return {
-      status: 'Invalid key',
-      message: accCheck.reason || 'Cloudflare Account ID không hợp lệ.',
-      testedSource,
-      testedAt,
-      keyStatus: await getCloudflareKeyStatus(),
-    };
-  }
-
-  let resultStatus: KeyTestStatus = 'Connected';
-  const testModel = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-  let resultMessage = `Kết nối Cloudflare Workers AI thành công (${testModel} phản hồi tốt).`;
-
-  try {
-    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`;
-    const pingRes = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: testModel,
-        messages: [{ role: 'user', content: 'Trả lời duy nhất 1 từ: OK' }],
-        temperature: 0.1,
-        max_tokens: 128,
-      }),
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    if (!pingRes.ok) {
-      const errText = await pingRes.text().catch(() => '');
-      if (pingRes.status === 401 || pingRes.status === 403) {
-        resultStatus = 'Permission denied';
-        resultMessage =
-          'Cloudflare Account ID hoặc API Token không hợp lệ (hãy đảm bảo token có quyền Workers AI Read/Edit).';
-      } else if (pingRes.status === 429) {
-        resultStatus = 'Quota exceeded';
-        resultMessage = 'Tài khoản Cloudflare Workers AI đã chạm giới hạn 10.000 Neurons/ngày (429).';
-      } else if (pingRes.status === 404) {
-        resultStatus = 'Model unavailable';
-        resultMessage = 'Account ID không tồn tại hoặc model Cloudflare không khả dụng.';
-      } else {
-        resultStatus = 'Temporary provider error';
-        resultMessage = `Lỗi Cloudflare Workers AI (HTTP ${pingRes.status}): ${errText.slice(0, 120)}`;
-      }
-    }
-  } catch (err) {
-    resultStatus = 'Temporary provider error';
-    resultMessage = `Lỗi kết nối Cloudflare Workers AI: ${(err instanceof Error ? err.message : String(err)).slice(0, 140)}`;
-  }
-
-  if (testedSource === 'preview_input' && resultStatus === 'Connected') {
-    const tokCheck = validateCloudflareToken(apiToken);
-    if (tokCheck.valid) {
-      await setCloudflareCredentials({
-        accountId,
-        apiToken,
-        label: cachedCloudflareCreds?.label || 'Cloudflare Workers AI Free',
-        actorUid,
-        actorEmail,
-        idToken,
-      });
-      resultMessage = `${resultMessage} Đã tự động lưu và kích hoạt Cloudflare Workers AI cho Kiểm định.`;
-    }
-  }
-
-  if (
-    (testedSource === 'admin' || (testedSource === 'preview_input' && resultStatus === 'Connected')) &&
-    cachedCloudflareCreds
-  ) {
-    cachedCloudflareCreds.lastTestStatus = resultStatus;
-    cachedCloudflareCreds.lastTestAt = testedAt;
-    cachedCloudflareCreds.lastTestMessage = resultMessage.slice(0, 280);
-
-    const encrypted = encryptSecretPayload(
-      JSON.stringify({
-        accountId: cachedCloudflareCreds.accountId,
-        apiToken: cachedCloudflareCreds.apiToken,
-      })
-    );
-    const updatedDoc: StoredEncryptedSecret = {
-      secretId: 'cloudflare',
-      ciphertext: encrypted.ciphertext,
-      iv: encrypted.iv,
-      authTag: encrypted.authTag,
-      maskedIdentifier: cachedCloudflareCreds.maskedIdentifier.slice(0, 40),
-      label: cachedCloudflareCreds.label.slice(0, 100),
-      updatedAt: cachedCloudflareCreds.updatedAt,
-      updatedBy: cachedCloudflareCreds.updatedBy,
-      lastTestStatus: resultStatus,
-      lastTestAt: testedAt,
-      lastTestMessage: cachedCloudflareCreds.lastTestMessage,
-    };
-    if (isPersistentEncryptionSecretConfigured()) {
-      writeEncryptedSecretFiles(CF_ENCRYPTED_KEY_FILE, TMP_CF_ENCRYPTED_KEY_FILE, updatedDoc);
-      try {
-        await firestoreRestSet(
-          FIRESTORE_CF_DOC,
-          updatedDoc as unknown as Record<string, unknown>,
-          idToken
-        );
-      } catch {
-        // Non-fatal
-      }
-    }
-  }
-
-  await recordAuditLog(
-    {
-      actorUid,
-      actorEmail,
-      action: 'CLOUDFLARE_CREDENTIALS_TESTED',
-      resourceType: 'adminSecrets',
-      resourceId: 'cloudflare',
-      status: resultStatus === 'Connected' ? 'success' : 'failure',
-      metadata: {
-        resultStatus,
-        testedSource,
-      },
-    },
-    idToken
-  );
-
-  return {
-    status: resultStatus,
-    message: resultMessage,
-    testedSource,
-    testedAt,
-    keyStatus: await getCloudflareKeyStatus(),
-  };
-}
-
-/**
- * Resolves the active Mistral AI API Key synchronously (Admin in-web key first, env fallback).
- */
-export function getActiveMistralApiKeySync(): string {
-  if (cachedMistralKey?.rawKey) {
-    return cachedMistralKey.rawKey;
-  }
-  return getEnvFallbackMistralKey() || '';
-}
-
-export function resolveActiveMistralApiKey(): string {
-  return getActiveMistralApiKeySync();
-}
-
-export function isMistralKeyConfigured(): boolean {
-  return getActiveMistralApiKeySync().length > 0;
-}
-
 /**
  * Resolves the active Groq Cloud API Key (Admin in-web key first, GROQ_API_KEY env fallback).
  */
@@ -1605,29 +670,15 @@ export function resolveActiveGroqApiKey(): string {
 }
 
 /**
- * Resolves the active Cloudflare Workers AI credentials (Admin in-web creds first, env fallback).
- */
-export function resolveActiveCloudflareCredentials(): { accountId: string; apiToken: string } {
-  if (cachedCloudflareCreds?.accountId && cachedCloudflareCreds?.apiToken) {
-    return {
-      accountId: cachedCloudflareCreds.accountId,
-      apiToken: cachedCloudflareCreds.apiToken,
-    };
-  }
-  return getEnvFallbackCloudflareCredentials() || { accountId: '', apiToken: '' };
-}
-
-/**
- * Resolve optional scoped per-stage & slot API key (e.g., GROQ_KEY_QUET_1, MISTRAL_KEY_CHAM_1, KEY_DO_1)
+ * Resolve optional scoped per-stage & slot API key (e.g., GROQ_KEY_QUET_1, KEY_DO_1)
  * falling back cleanly to the active Admin / Server Env provider key.
  */
 export function resolveScopedApiKeyForStage(
-  provider: 'groq' | 'mistral',
+  provider: 'groq',
   stage: AdaptiveStageCode,
   slot: AdaptiveSlotNumber
 ): string | undefined {
-  const defaultKey =
-    provider === 'groq' ? resolveActiveGroqApiKey() : resolveActiveMistralApiKey();
+  const defaultKey = resolveActiveGroqApiKey();
   const resolved = resolveScopedStageApiKey({
     provider,
     stage,
@@ -1648,13 +699,8 @@ export function getColdStartEnvTemplate(): string {
     '# Tên miền web production của bạn (nếu frontend và backend khác domain)',
     'ALLOWED_ORIGIN=',
     '',
-    '# Mistral AI, Groq & Cloudflare Workers AI (Chính hãng — Dự phòng chéo & Trắc nghiệm/Flashcard)',
-    'MISTRAL_API_KEY=',
     'GROQ_API_KEY=',
-    'BEAR_API_KEY=',
-    'BEAR_API_BASE_URL=https://api.bearapiai.com/v1',
-    'CLOUDFLARE_ACCOUNT_ID=',
-    'CLOUDFLARE_API_TOKEN=',
+    'AI_VERIFY_MODE=off',
   ].join('\n');
 }
 
@@ -1664,11 +710,7 @@ export function detectProviderFromModelId(modelId: string): AiProviderId {
     return 'gemini';
   }
   if (lower.startsWith('groq:')) return 'groq';
-  if (lower.startsWith('bear:') || lower.startsWith('bearapi:')) return 'bearapi';
-  if (lower.startsWith('cf:') || lower.startsWith('cloudflare:') || lower.startsWith('@cf/')) {
-    return 'cloudflare';
-  }
-  return 'mistral';
+  return 'gemini';
 }
 
 export interface ColdStartReadinessInput {
@@ -1676,14 +718,8 @@ export interface ColdStartReadinessInput {
   runtimePlatform: 'vercel' | 'render' | 'standard';
   encryptionSecretConfigured: boolean;
   geminiEnvConfigured?: boolean;
-  mistralEnvConfigured: boolean;
-  mistralAdminOverrideActive: boolean;
   groqEnvConfigured: boolean;
   groqAdminOverrideActive: boolean;
-  bearEnvConfigured?: boolean;
-  bearAdminOverrideActive?: boolean;
-  cloudflareEnvConfigured: boolean;
-  cloudflareAdminOverrideActive: boolean;
 }
 
 export function buildColdStartReadinessReport(
@@ -1702,16 +738,6 @@ export function buildColdStartReadinessReport(
     survivesColdStartWhenAdminOffline: geminiEnv,
   };
 
-  const mistral: ColdStartProviderReadiness = {
-    provider: 'mistral',
-    label: 'Mistral AI Free',
-    envVarNames: ['MISTRAL_API_KEY'],
-    envConfigured: input.mistralEnvConfigured,
-    adminOverrideActive: input.mistralAdminOverrideActive,
-    configuredNow: input.mistralEnvConfigured || input.mistralAdminOverrideActive,
-    survivesColdStartWhenAdminOffline: input.mistralEnvConfigured,
-  };
-
   const groq: ColdStartProviderReadiness = {
     provider: 'groq',
     label: 'Groq Cloud Free',
@@ -1722,42 +748,16 @@ export function buildColdStartReadinessReport(
     survivesColdStartWhenAdminOffline: input.groqEnvConfigured,
   };
 
-  const bearapi: ColdStartProviderReadiness = {
-    provider: 'bearapi',
-    label: 'BearAPI',
-    envVarNames: ['BEAR_API_KEY'],
-    envConfigured: Boolean(input.bearEnvConfigured),
-    adminOverrideActive: Boolean(input.bearAdminOverrideActive),
-    configuredNow: Boolean(input.bearEnvConfigured || input.bearAdminOverrideActive),
-    survivesColdStartWhenAdminOffline: Boolean(input.bearEnvConfigured),
-  };
-
-  const cloudflare: ColdStartProviderReadiness = {
-    provider: 'cloudflare',
-    label: 'Cloudflare Workers AI',
-    envVarNames: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN'],
-    envConfigured: input.cloudflareEnvConfigured,
-    adminOverrideActive: input.cloudflareAdminOverrideActive,
-    configuredNow: input.cloudflareEnvConfigured || input.cloudflareAdminOverrideActive,
-    survivesColdStartWhenAdminOffline: input.cloudflareEnvConfigured,
-  };
-
-  const providers = { gemini, mistral, groq, cloudflare, bearapi };
+  const providers = { gemini, groq };
   const activeProviderInfo = providers[activeProvider];
-  const activeModelCoveredByEnv =
-    activeProviderInfo.envConfigured || gemini.envConfigured;
-  const anyProviderCoveredByEnv =
-    gemini.envConfigured ||
-    mistral.envConfigured ||
-    groq.envConfigured ||
-    bearapi.envConfigured ||
-    cloudflare.envConfigured;
+  const activeModelCoveredByEnv = activeProviderInfo.envConfigured;
+  const anyProviderCoveredByEnv = gemini.envConfigured || groq.envConfigured;
 
   const warnings: string[] = [];
 
   if (!anyProviderCoveredByEnv) {
     warnings.push(
-      'Chưa có API key nào trong biến môi trường máy chủ (GEMINI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY / BEAR_API_KEY / CLOUDFLARE_*). Khi Vercel hoặc Render tự ngủ và khởi động lại lúc Admin ngoại tuyến, học sinh sẽ gặp lỗi 503.'
+      'Chưa có GEMINI_API_KEY hoặc GROQ_API_KEY trên máy chủ. Dịch vụ có thể gián đoạn khi khởi động lại.'
     );
   } else if (!activeModelCoveredByEnv) {
     warnings.push(
@@ -1772,13 +772,10 @@ export function buildColdStartReadinessReport(
   }
 
   const anyAdminOnlyWithoutEnv =
-    (mistral.adminOverrideActive && !mistral.envConfigured) ||
-    (groq.adminOverrideActive && !groq.envConfigured) ||
-    (bearapi.adminOverrideActive && !bearapi.envConfigured) ||
-    (cloudflare.adminOverrideActive && !cloudflare.envConfigured);
+    groq.adminOverrideActive && !groq.envConfigured;
 
   if (anyAdminOnlyWithoutEnv && anyProviderCoveredByEnv) {
-    const missingEnvLabels = [mistral, groq, cloudflare, bearapi]
+    const missingEnvLabels = [groq]
       .filter((p) => p.adminOverrideActive && !p.envConfigured)
       .map((p) => `${p.label} (${p.envVarNames.join(' + ')})`);
     warnings.push(
@@ -1820,225 +817,8 @@ export function evaluateColdStartReadiness(activeModel: string): ColdStartReadin
     runtimePlatform,
     encryptionSecretConfigured: isPersistentEncryptionSecretConfigured(),
     geminiEnvConfigured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
-    mistralEnvConfigured: Boolean(getEnvFallbackMistralKey()),
-    mistralAdminOverrideActive: Boolean(cachedMistralKey?.rawKey),
     groqEnvConfigured: Boolean(getEnvFallbackGroqKey()),
     groqAdminOverrideActive: Boolean(cachedGroqKey?.rawKey),
-    bearEnvConfigured: Boolean(getEnvFallbackBearKey()),
-    bearAdminOverrideActive: Boolean(cachedBearKey?.rawKey),
-    cloudflareEnvConfigured: Boolean(getEnvFallbackCloudflareCredentials()),
-    cloudflareAdminOverrideActive: Boolean(
-      cachedCloudflareCreds?.accountId && cachedCloudflareCreds?.apiToken
-    ),
   });
 }
 
-function restoreBearKey(doc: StoredEncryptedSecret): void {
-  const rawKey = decryptSecretPayload(doc);
-  if (!rawKey) return;
-  cachedBearKey = {
-    rawKey,
-    maskedKey: doc.maskedIdentifier || maskApiKey(rawKey),
-    label: doc.label || 'BearAPI Key',
-    updatedAt: doc.updatedAt || new Date().toISOString(),
-    updatedBy: doc.updatedBy || 'admin',
-    lastTestStatus: doc.lastTestStatus,
-    lastTestAt: doc.lastTestAt,
-    lastTestMessage: doc.lastTestMessage,
-  };
-  setBearRuntimeApiKey(rawKey);
-}
-
-async function hydrateBearSecretFromFirestore(idToken: string): Promise<void> {
-  if (cachedBearKey || Date.now() - lastMissingCheckAt.bearapi < MISSING_KEY_CACHE_TTL_MS) return;
-  try {
-    const doc = await firestoreRestGet<StoredEncryptedSecret>(FIRESTORE_BEAR_DOC, idToken);
-    if (doc?.ciphertext && doc.iv && doc.authTag) {
-      restoreBearKey(doc);
-      if (cachedBearKey) {
-        writeEncryptedSecretFiles(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE, doc);
-        lastMissingCheckAt.bearapi = 0;
-        return;
-      }
-    }
-  } catch {
-    // Missing document, unavailable Firestore, or rotated encryption secret.
-  }
-  lastMissingCheckAt.bearapi = Date.now();
-}
-
-export function resolveActiveBearApiKey(): string {
-  return cachedBearKey?.rawKey || getEnvFallbackBearKey() || '';
-}
-
-export async function getBearKeyStatus(idToken?: string): Promise<SingleApiKeyStatus> {
-  if (idToken && !cachedBearKey) await hydrateBearSecretFromFirestore(idToken);
-  const envKey = getEnvFallbackBearKey();
-  if (cachedBearKey) {
-    const { rawKey: _rawKey, ...status } = cachedBearKey;
-    return {
-      ...status,
-      configured: true,
-      source: 'admin',
-      hasEnvFallbackKey: Boolean(envKey),
-      lastTestStatus: cachedBearKey.lastTestStatus || 'Untested',
-    };
-  }
-  return {
-    configured: Boolean(envKey),
-    source: envKey ? 'server_env' : 'none',
-    maskedKey: envKey ? maskApiKey(envKey) : '',
-    label: envKey ? 'Biến môi trường máy chủ (BEAR_API_KEY)' : '',
-    hasEnvFallbackKey: Boolean(envKey),
-    lastTestStatus: 'Untested',
-  };
-}
-
-type BearKeyActor = { actorUid: string; actorEmail: string; idToken: string };
-
-async function persistBearKey(idToken: string): Promise<void> {
-  if (!cachedBearKey || !isPersistentEncryptionSecretConfigured()) return;
-  const { rawKey, maskedKey, ...metadata } = cachedBearKey;
-  const doc: StoredEncryptedSecret = {
-    secretId: 'bearapi',
-    ...encryptSecretPayload(rawKey),
-    maskedIdentifier: maskedKey,
-    ...metadata,
-  };
-  writeEncryptedSecretFiles(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE, doc);
-  try {
-    await firestoreRestSet(FIRESTORE_BEAR_DOC, doc as unknown as Record<string, unknown>, idToken);
-  } catch {
-    if (process.env.VERCEL === '1') {
-      throw new Error('Không thể lưu khóa BearAPI mã hóa lên Cloud Firestore (adminSecrets/bearapi).');
-    }
-    console.warn('Could not persist encrypted BearAPI key to Firestore.');
-  }
-}
-
-export async function setBearApiKey(params: BearKeyActor & { rawKey: string; label?: string }): Promise<
-  { ok: true; status: SingleApiKeyStatus } | { ok: false; error: string }
-> {
-  const rawKey = params.rawKey.trim();
-  const check = validateApiKeyInput(rawKey);
-  if (!check.valid) return { ok: false, error: check.reason || 'BearAPI key không hợp lệ.' };
-  cachedBearKey = {
-    rawKey,
-    maskedKey: maskApiKey(rawKey),
-    label: (params.label?.trim() || 'BearAPI Key').slice(0, 100),
-    updatedAt: new Date().toISOString(),
-    updatedBy: (params.actorEmail || params.actorUid).slice(0, 128),
-    lastTestStatus: 'Untested',
-  };
-  lastMissingCheckAt.bearapi = 0;
-  setBearRuntimeApiKey(rawKey);
-  try {
-    await persistBearKey(params.idToken);
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Không thể lưu BearAPI key.' };
-  }
-  await recordAuditLog({
-    actorUid: params.actorUid, actorEmail: params.actorEmail,
-    action: 'BEAR_API_KEY_SAVED', resourceType: 'adminSecrets', resourceId: 'bearapi',
-    status: 'success', metadata: { maskedIdentifier: cachedBearKey.maskedKey },
-  }, params.idToken);
-  return { ok: true, status: await getBearKeyStatus() };
-}
-
-export async function clearBearApiKey(params: BearKeyActor): Promise<{ ok: true; status: SingleApiKeyStatus }> {
-  // Do not report a successful deletion if the persistent copy could be rehydrated later.
-  await firestoreRestDelete(FIRESTORE_BEAR_DOC, params.idToken);
-  cachedBearKey = null;
-  setBearRuntimeApiKey('');
-  lastMissingCheckAt.bearapi = Date.now();
-  removeEncryptedSecretFiles(BEAR_ENCRYPTED_KEY_FILE, TMP_BEAR_ENCRYPTED_KEY_FILE);
-  await recordAuditLog({
-    actorUid: params.actorUid, actorEmail: params.actorEmail,
-    action: 'BEAR_API_KEY_CLEARED', resourceType: 'adminSecrets', resourceId: 'bearapi',
-    status: 'success', metadata: {},
-  }, params.idToken);
-  return { ok: true, status: await getBearKeyStatus() };
-}
-
-export async function testBearApiKey(params: BearKeyActor & { rawKey?: string; rawKeyOverride?: string }): Promise<{
-  ok: boolean; status: KeyTestStatus; message: string; testedAt: string; latencyMs: number;
-  keyStatus: SingleApiKeyStatus;
-}> {
-  await hydrateBearSecretFromFirestore(params.idToken);
-  const override = (params.rawKeyOverride ?? params.rawKey)?.trim();
-  const rawKey = override || resolveActiveBearApiKey();
-  const testedAt = new Date().toISOString();
-  const started = Date.now();
-  let status: KeyTestStatus = 'Temporary provider error';
-  let message = 'Chưa cấu hình BearAPI Key.';
-  const check = rawKey ? validateApiKeyInput(rawKey) : null;
-  if (!rawKey || (check && !check.valid)) {
-    status = 'Invalid key';
-    if (check && !check.valid) message = check.reason || 'BearAPI key không hợp lệ.';
-  }
-  if (check?.valid) {
-    try {
-      const baseUrl = (process.env.BEAR_API_BASE_URL?.trim() || 'https://api.bearapiai.com/v1').replace(/\/+$/, '');
-      if (new URL(baseUrl).protocol !== 'https:') throw new Error('BEAR_API_BASE_URL must use HTTPS.');
-      const response = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${rawKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: BEAR_PRIMARY_MODEL.replace(/^bear:/, ''),
-          messages: [{ role: 'user', content: 'Reply with OK.' }],
-          max_tokens: 128,
-          reasoning_effort: 'low',
-          stream: false,
-        }),
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (response.ok) {
-        const data = await response.json() as { choices?: { message?: { content?: unknown } }[] };
-        if (typeof data.choices?.[0]?.message?.content === 'string' && data.choices[0].message.content.trim()) {
-          status = 'Connected';
-          message = 'Kết nối BearAPI thành công. Model và mức suy luận được chọn tự động.';
-        } else {
-          message = 'BearAPI trả về phản hồi chat không hợp lệ.';
-        }
-      } else {
-        status = response.status === 401 ? 'Invalid key'
-          : response.status === 403 ? 'Permission denied'
-          : response.status === 429 ? 'Quota exceeded'
-          : response.status === 404 ? 'Model unavailable' : 'Temporary provider error';
-        message = response.status === 401 || response.status === 403
-          ? 'BearAPI key không hợp lệ hoặc không có quyền truy cập.'
-          : response.status === 429 ? 'BearAPI đang chạm hạn mức (429).'
-          : `BearAPI phản hồi HTTP ${response.status}.`;
-      }
-    } catch {
-      message = 'Không thể kết nối BearAPI hoặc yêu cầu đã hết thời gian chờ.';
-    }
-  }
-  if (status === 'Connected' && override) {
-    const saved = await setBearApiKey({ ...params, rawKey });
-    if (!saved.ok) {
-      status = 'Temporary provider error';
-      message = saved.error;
-    }
-  }
-  if (cachedBearKey?.rawKey === rawKey) {
-    cachedBearKey.lastTestStatus = status;
-    cachedBearKey.lastTestAt = testedAt;
-    cachedBearKey.lastTestMessage = message;
-    try {
-      await persistBearKey(params.idToken);
-    } catch {
-      status = 'Temporary provider error';
-      message = 'Đã kiểm tra BearAPI nhưng không thể lưu trạng thái mã hóa lên Firestore.';
-      cachedBearKey.lastTestStatus = status;
-      cachedBearKey.lastTestMessage = message;
-    }
-  }
-  await recordAuditLog({
-    actorUid: params.actorUid, actorEmail: params.actorEmail,
-    action: 'BEAR_API_KEY_TESTED', resourceType: 'adminSecrets', resourceId: 'bearapi',
-    status: status === 'Connected' ? 'success' : 'failure', metadata: { message },
-  }, params.idToken);
-  return { ok: status === 'Connected', status, message, testedAt, latencyMs: Date.now() - started,
-    keyStatus: await getBearKeyStatus() };
-}

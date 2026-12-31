@@ -3,14 +3,12 @@ import assert from 'node:assert/strict';
 import {
   ADAPTIVE_LONG_TEXT_CHAR_THRESHOLD,
   ADAPTIVE_LONG_TEXT_WORD_THRESHOLD,
-  CF_GRADE_MODEL,
-  CF_VERIFY_MODEL,
+  GEMINI_STRONG_VERIFY_MODEL,
   GROQ_GRADE_FALLBACK_MODEL,
   GROQ_VERIFY_SLOT1_MODEL,
   GROQ_VERIFY_SLOT2_MODEL,
   MAX_ADAPTIVE_THRESHOLD_CHARS,
   MIN_ADAPTIVE_THRESHOLD_CHARS,
-  MISTRAL_VERIFY_MODEL,
   buildAdaptiveGradingClusters,
   buildCompactReadOnlyContext,
   clampAdaptiveThresholdChars,
@@ -171,20 +169,19 @@ describe('adaptiveApiPlan — threshold clamping & short/long classification (15
     assert.equal(reconciled.claims[1].errorSpan, 'tăng dần theo thời gian');
 
     const secondGrader = selectSecondGraderModel({
-      slot1Provider: 'mistral',
-      configuredProviders: { mistral: true, cloudflare: true, groq: true },
+      slot1Provider: 'gemini',
+      configuredProviders: { gemini: true, groq: true },
     });
-    // Cross-provider default pair: Mistral (Slot 1) + Groq (Slot 2), with Cloudflare 70B fallback
     assert.equal(secondGrader.primaryProvider, 'groq');
     assert.equal(secondGrader.primaryModel, GROQ_GRADE_FALLBACK_MODEL);
-    assert.equal(secondGrader.fallbackModel, CF_GRADE_MODEL);
+    assert.equal(secondGrader.fallbackModel, GEMINI_STRONG_VERIFY_MODEL);
 
     const secondGraderNoGroq = selectSecondGraderModel({
-      slot1Provider: 'mistral',
-      configuredProviders: { mistral: true, cloudflare: true, groq: false },
+      slot1Provider: 'gemini',
+      configuredProviders: { gemini: true, groq: false },
     });
-    assert.equal(secondGraderNoGroq.primaryProvider, 'cloudflare');
-    assert.equal(secondGraderNoGroq.primaryModel, CF_GRADE_MODEL);
+    assert.equal(secondGraderNoGroq.primaryProvider, 'gemini');
+    assert.equal(secondGraderNoGroq.primaryModel, GEMINI_STRONG_VERIFY_MODEL);
   });
 });
 
@@ -269,9 +266,8 @@ describe('adaptiveApiPlan — block & claim splitting and deterministic merging'
 
 describe('adaptiveApiPlan — cross-provider verification & strong-only model selection', () => {
   it('never reuses the grading provider when >= 2 strong providers are configured', () => {
-    const allStrong = { gemini: true, mistral: true, groq: true, cloudflare: true };
+    const allStrong = { gemini: true, groq: true };
 
-    // Graded by Gemini -> must pick Groq 120B primary, Mistral Large fallback (never Cloudflare or weak models)
     const vFromGemini = selectCrossProviderVerifierModel({
       gradedByProvider: 'gemini',
       slot: 1,
@@ -279,57 +275,52 @@ describe('adaptiveApiPlan — cross-provider verification & strong-only model se
     });
     assert.equal(vFromGemini.primaryProvider, 'groq');
     assert.equal(vFromGemini.primaryModel, GROQ_VERIFY_SLOT1_MODEL);
-    assert.equal(vFromGemini.fallbackModel, MISTRAL_VERIFY_MODEL);
+    assert.equal(vFromGemini.fallbackModel, GEMINI_STRONG_VERIFY_MODEL);
     assert.notEqual(vFromGemini.primaryProvider, 'gemini');
 
-    // Graded by Mistral -> must pick Groq 120B
     const v1 = selectCrossProviderVerifierModel({
-      gradedByProvider: 'mistral',
-      slot: 1,
+      gradedByProvider: 'gemini',
+      slot: 2,
       configuredProviders: allStrong,
     });
     assert.equal(v1.primaryProvider, 'groq');
-    assert.equal(v1.primaryModel, GROQ_VERIFY_SLOT1_MODEL);
-    assert.notEqual(v1.primaryProvider, 'mistral');
+    assert.equal(v1.primaryModel, GROQ_VERIFY_SLOT2_MODEL);
+    assert.notEqual(v1.primaryProvider, 'gemini');
 
-    // If Groq graded Part 1, verifier MUST NOT be Groq (picks Mistral Large)
     const vFromGroq = selectCrossProviderVerifierModel({
       gradedByProvider: 'groq',
       slot: 1,
       configuredProviders: allStrong,
     });
     assert.notEqual(vFromGroq.primaryProvider, 'groq');
-    assert.equal(vFromGroq.primaryProvider, 'mistral');
-    assert.equal(vFromGroq.primaryModel, MISTRAL_VERIFY_MODEL);
+    assert.equal(vFromGroq.primaryProvider, 'gemini');
+    assert.equal(vFromGroq.primaryModel, GEMINI_STRONG_VERIFY_MODEL);
 
-    // If only Mistral + Gemini are configured and Gemini graded -> must pick Mistral Large
     const vNoGroq = selectCrossProviderVerifierModel({
       gradedByProvider: 'gemini',
       slot: 1,
-      configuredProviders: { gemini: true, mistral: true, groq: false, cloudflare: true },
+      configuredProviders: { gemini: true, groq: false },
     });
-    assert.equal(vNoGroq.primaryProvider, 'mistral');
-    assert.equal(vNoGroq.primaryModel, MISTRAL_VERIFY_MODEL);
+    assert.equal(vNoGroq.primaryProvider, 'gemini');
+    assert.equal(vNoGroq.primaryModel, GEMINI_STRONG_VERIFY_MODEL);
 
-    // Dual-API grading (e.g. Gemini + Mistral) -> Verifier MUST exclude BOTH and pick Groq 120B
     const vDual = selectCrossProviderVerifierModel({
       gradedByProvider: 'gemini',
-      gradedByProviders: ['gemini', 'mistral'],
+      gradedByProviders: ['gemini', 'groq'],
       slot: 1,
       configuredProviders: allStrong,
     });
     assert.equal(vDual.primaryProvider, 'groq');
     assert.equal(vDual.primaryModel, GROQ_VERIFY_SLOT1_MODEL);
 
-    // Dual-API grading by Groq + Mistral -> Verifier MUST exclude BOTH and pick Gemini strong
-    const vDualGroqMistral = selectCrossProviderVerifierModel({
+    const vDualGroqGemini = selectCrossProviderVerifierModel({
       gradedByProvider: 'groq',
-      gradedByProviders: ['groq', 'mistral'],
+      gradedByProviders: ['groq', 'gemini'],
       slot: 1,
       configuredProviders: allStrong,
     });
-    assert.equal(vDualGroqMistral.primaryProvider, 'gemini');
-    assert.equal(vDualGroqMistral.primaryModel, 'gemini:gemini-4-hydrogen');
+    assert.equal(vDualGroqGemini.primaryProvider, 'gemini');
+    assert.equal(vDualGroqGemini.primaryModel, 'gemini:gemini-4-hydrogen');
   });
 });
 
@@ -340,10 +331,6 @@ describe('adaptiveApiPlan — scoped stage & slot API key resolution priority', 
       KEY_QUET_2: 'gsk_short_quet_2',
       GROQ_API_KEY_1: 'gsk_numbered_1',
       GROQ_API_KEY: 'gsk_default',
-      MISTRAL_KEY_CHAM_1: 'mistral_exact_cham_1',
-      KEY_CHAM_2: 'mistral_short_cham_2',
-      MISTRAL_API_KEY_2: 'mistral_numbered_2',
-      MISTRAL_API_KEY: 'mistral_default',
     };
 
     assert.equal(
@@ -361,19 +348,6 @@ describe('adaptiveApiPlan — scoped stage & slot API key resolution priority', 
     assert.equal(
       resolveScopedStageApiKey({ provider: 'groq', stage: 'DO', slot: 2, env }),
       'gsk_default'
-    );
-    assert.equal(
-      resolveScopedStageApiKey({ provider: 'mistral', stage: 'CHAM', slot: 1, env }),
-      'mistral_exact_cham_1'
-    );
-    assert.equal(
-      resolveScopedStageApiKey({ provider: 'mistral', stage: 'CHAM', slot: 2, env }),
-      'mistral_short_cham_2'
-    );
-    // Safeguard: never pass a Groq gsk_ short alias key to Mistral
-    assert.equal(
-      resolveScopedStageApiKey({ provider: 'mistral', stage: 'QUET', slot: 2, env }),
-      'mistral_numbered_2'
     );
   });
 });

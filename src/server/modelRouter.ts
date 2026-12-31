@@ -1,5 +1,4 @@
-import { llmAttempts } from './llmAttempt.js';
-import { BEAR_PRIMARY_MODEL, callBearChatCompletion, isBearConfigured, isBearModelId, normalizeBearModelId } from './bearProvider.js';
+import { hasLlmBudget, llmAttempts, llmDeadline, MIN_HOP_MS } from './llmAttempt.js';
 import crypto from 'node:crypto';
 import { BoundedTtlCache, buildDeterministicCacheKey } from '../core/cache.js';
 import { isWeakGradingOrVerifyModel } from '../core/adaptiveApiPlan.js';
@@ -18,15 +17,6 @@ import {
   normalizeGeminiModelId,
 } from './geminiProvider.js';
 import {
-  callMistralChatCompletion,
-  isMistralConfigured,
-  isMistralModelId,
-  MISTRAL_FAST_MODEL,
-  MISTRAL_LARGE_MODEL,
-  MISTRAL_PRIMARY_MODEL,
-  normalizeMistralModelId,
-} from './mistralProvider.js';
-import {
   callGroqChatCompletion,
   GROQ_RESCUE_MODEL_FAST,
   GROQ_RESCUE_MODEL_STRONG,
@@ -37,16 +27,8 @@ import {
   normalizeGroqModelId,
 } from './groqProvider.js';
 import {
-  callCloudflareChatCompletion,
-  CF_RESCUE_MODEL_FAST,
-  CF_RESCUE_MODEL_STRONG,
-  isCloudflareConfigured,
-  isCloudflareModelId,
-} from './cloudflareProvider.js';
-import {
   DEFAULT_TASK_MODELS,
   MODEL_CATALOG,
-  UNIFIED_FALLBACK_MODEL,
   UNIFIED_PRIMARY_MODEL,
   type ModelCatalogItem,
 } from './modelDefaults.js';
@@ -54,9 +36,9 @@ import {
 export { DEFAULT_TASK_MODELS, MODEL_CATALOG, type ModelCatalogItem };
 
 /**
- * Core Verification tasks (Tab Kiểm định: Quét -> Chấm -> Dò) prioritize official Gemini -> Mistral -> Groq.
+ * Core Verification tasks (Tab Kiểm định: Quét -> Chấm -> Dò) prioritize Gemini -> Groq.
  * Auxiliary tasks (Trắc nghiệm, Flashcard, Nhận diện môn, Giải thích, Phản hồi)
- * prioritize Groq -> Gemini -> Mistral -> Cloudflare.
+ * prioritize Groq -> Gemini.
  */
 export const VERIFICATION_CORE_TASKS = new Set<AiTaskType>([
   'curriculum_extraction',
@@ -86,21 +68,14 @@ export function sanitizeStrongModelForTask(taskType: AiTaskType, modelId: string
   }
   if (isGeminiModelId(normalized)) return GEMINI_PRIMARY_MODEL;
   if (isGroqModelId(normalized)) return GROQ_RESCUE_MODEL_STRONG;
-  if (isMistralModelId(normalized)) return MISTRAL_LARGE_MODEL;
-  // Cloudflare or unknown weak model -> upgrade to strongest configured grading provider
+  // Unknown weak model -> upgrade to strongest configured grading provider
   if (isGeminiConfigured()) return GEMINI_PRIMARY_MODEL;
   if (isGroqConfigured()) return GROQ_RESCUE_MODEL_STRONG;
-  if (isMistralConfigured()) return MISTRAL_LARGE_MODEL;
   return GEMINI_PRIMARY_MODEL;
 }
 
-function isProviderConfiguredForTask(
-  provider: 'mistral' | 'groq' | 'cloudflare' | 'bearapi'
-): boolean {
-  if (provider === 'bearapi') return isBearConfigured();
-  if (provider === 'mistral') return isMistralConfigured();
-  if (provider === 'groq') return isGroqConfigured();
-  return isCloudflareConfigured();
+function isProviderConfiguredForTask(provider: AiProviderId): boolean {
+  return provider === 'gemini' ? isGeminiConfigured() : isGroqConfigured();
 }
 
 function defaultGeminiModelForTask(taskType: AiTaskType): string {
@@ -115,24 +90,10 @@ function defaultGeminiModelForTask(taskType: AiTaskType): string {
   }
 }
 
-function defaultMistralRescueModelForTask(taskType: AiTaskType): string {
-  switch (taskType) {
-    case 'knowledge_analysis':
-    case 'completeness_analysis':
-    case 'claim_validation':
-      return MISTRAL_LARGE_MODEL;
-    case 'subject_classification':
-    case 'quiz_validation':
-    case 'flashcard_generation':
-    case 'feedback_analysis':
-      return MISTRAL_FAST_MODEL;
-    default:
-      return MISTRAL_PRIMARY_MODEL;
-  }
-}
-
 function defaultGroqRescueModelForTask(taskType: AiTaskType): string {
   switch (taskType) {
+    case 'curriculum_extraction':
+    case 'answer_explanation':
     case 'knowledge_analysis':
     case 'completeness_analysis':
     case 'claim_validation':
@@ -144,30 +105,14 @@ function defaultGroqRescueModelForTask(taskType: AiTaskType): string {
   }
 }
 
-function defaultCloudflareRescueModelForTask(taskType: AiTaskType): string {
-  switch (taskType) {
-    case 'knowledge_analysis':
-    case 'completeness_analysis':
-    case 'quiz_generation':
-    case 'quiz_blueprint':
-      return CF_RESCUE_MODEL_STRONG;
-    default:
-      return CF_RESCUE_MODEL_FAST;
-  }
-}
-
 /**
- * Normalize model IDs across official Gemini / Mistral / Groq, plus optional Cloudflare.
+ * Normalize model IDs across Gemini and Groq.
  */
 export function normalizeSupportedModelId(modelId: string | null | undefined): string {
   const trimmed = String(modelId || '').trim();
   if (!trimmed) return UNIFIED_PRIMARY_MODEL;
-  if (isBearModelId(trimmed)) return normalizeBearModelId(trimmed);
   if (isGeminiModelId(trimmed)) return normalizeGeminiModelId(trimmed);
   if (isGroqModelId(trimmed)) return normalizeGroqModelId(trimmed);
-  if (isCloudflareModelId(trimmed)) return trimmed;
-  if (trimmed.toLowerCase().startsWith('@cf/')) return `cf:${trimmed}`;
-  if (isMistralModelId(trimmed)) return normalizeMistralModelId(trimmed);
   return UNIFIED_PRIMARY_MODEL;
 }
 
@@ -234,11 +179,9 @@ const BILLING_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes — auto-cleared when 
 const AUTH_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
 export function getProviderForModel(modelId: string): AiProviderId {
-  if (isBearModelId(modelId)) return 'bearapi';
   if (isGeminiModelId(modelId)) return 'gemini';
   if (isGroqModelId(modelId)) return 'groq';
-  if (isCloudflareModelId(modelId)) return 'cloudflare';
-  return 'mistral';
+  return 'gemini';
 }
 
 export function classifyProviderFailure(err: unknown): {
@@ -250,14 +193,13 @@ export function classifyProviderFailure(err: unknown): {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
   if (
-    msg.includes('MISTRAL_BILLING_REQUIRED') ||
     msg.includes('HTTP 402') ||
     msg.includes(' 402 ') ||
     lower.includes('need a subscription') ||
     lower.includes('payment required')
   ) {
     return {
-      code: 'MISTRAL_BILLING_REQUIRED',
+      code: 'PROVIDER_BILLING_REQUIRED',
       shouldCooldown: true,
       cooldownStatus: 'billing_blocked',
       cooldownMs: BILLING_COOLDOWN_MS,
@@ -369,10 +311,7 @@ export function getProviderHealthSnapshot(): Record<AiProviderId, ProviderHealth
 
   return {
     gemini: build('gemini', isGeminiConfigured()),
-    mistral: build('mistral', isMistralConfigured()),
     groq: build('groq', isGroqConfigured()),
-    cloudflare: build('cloudflare', isCloudflareConfigured()),
-    bearapi: build('bearapi', isBearConfigured()),
   };
 }
 
@@ -399,10 +338,14 @@ export async function callWithTimeout<T>(
   timeoutMs = AI_REQUEST_TIMEOUT_MS
 ): Promise<T> {
   const controller = new AbortController();
+  const parent = llmDeadline.getStore();
+  if (parent) timeoutMs = Math.min(timeoutMs, parent.deadline - Date.now());
+  if (timeoutMs <= 0 || parent?.signal.aborted) throw new Error('AI_TIMEOUT: timed out');
+  const signal = parent ? AbortSignal.any([controller.signal, parent.signal]) : controller.signal;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      operation(controller.signal),
+      llmDeadline.run({ deadline: Date.now() + timeoutMs, signal }, () => operation(signal)),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           controller.abort();
@@ -432,7 +375,8 @@ export function isTransientProviderError(err: unknown): boolean {
 
 export async function withExponentialBackoff<T>(
   fn: () => Promise<T>,
-  maxRetries = 2
+  maxRetries = 2,
+  deadline = Infinity
 ): Promise<T> {
   let attempt = 0;
   let lastDelayMs = 0;
@@ -447,8 +391,10 @@ export async function withExponentialBackoff<T>(
       const baseDelay = attempt === 1 ? 1000 : 2500;
       const jitter = Math.floor(Math.random() * 200);
       const delayMs = Math.max(lastDelayMs + 500, baseDelay + jitter);
+      if (deadline - Date.now() < delayMs + MIN_HOP_MS || !hasLlmBudget(undefined, delayMs)) throw err;
       lastDelayMs = delayMs;
       await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (deadline - Date.now() < MIN_HOP_MS || !hasLlmBudget()) throw err;
     }
   }
 }
@@ -464,21 +410,13 @@ export interface ResolvedModelDecision {
 }
 
 function isProviderKeyConfigured(modelId: string): boolean {
-  if (isBearModelId(modelId)) return isBearConfigured();
   if (isGeminiModelId(modelId)) return isGeminiConfigured();
   if (isGroqModelId(modelId)) return isGroqConfigured();
-  if (isCloudflareModelId(modelId)) return isCloudflareConfigured();
-  if (isMistralModelId(modelId)) return isMistralConfigured();
   return false;
 }
 
 export function isModelProviderConfigured(modelId: string): boolean {
-  if (isBearModelId(modelId)) return isBearConfigured();
-  if (isGeminiModelId(modelId)) return isGeminiConfigured();
-  if (isGroqModelId(modelId)) return isProviderConfiguredForTask('groq');
-  if (isCloudflareModelId(modelId)) return isProviderConfiguredForTask('cloudflare');
-  if (isMistralModelId(modelId)) return isProviderConfiguredForTask('mistral');
-  return isGeminiConfigured() || isProviderConfiguredForTask('mistral') || isProviderConfiguredForTask('groq');
+  return isProviderKeyConfigured(modelId);
 }
 
 export function isModelProviderHealthy(modelId: string): boolean {
@@ -504,26 +442,14 @@ function pickConfiguredProviderModel(
     requireHealthy: boolean
   ): string | null => {
     for (const prov of order) {
-      if (strictStrong && prov === 'cloudflare') continue;
-      const active =
-        prov === 'gemini' ? isGeminiConfigured() : isProviderConfiguredForTask(prov);
+      const active = isProviderConfiguredForTask(prov);
       if (!active) continue;
       if (requireHealthy && isProviderCoolingDown(prov)) continue;
-      if (prov === 'bearapi') {
-        if (BEAR_PRIMARY_MODEL !== excludeModel) return BEAR_PRIMARY_MODEL;
-        continue;
-      }
       if (prov === 'gemini') {
         const gm = defaultGeminiModelForTask(taskType);
         if (gm !== excludeModel) return gm;
         if (strictStrong) continue;
         return gm === GEMINI_PRIMARY_MODEL ? GEMINI_FAST_MODEL : GEMINI_PRIMARY_MODEL;
-      }
-      if (prov === 'mistral') {
-        const m = defaultMistralRescueModelForTask(taskType);
-        if (m !== excludeModel) return m;
-        if (strictStrong) continue;
-        return m === MISTRAL_PRIMARY_MODEL ? MISTRAL_FAST_MODEL : MISTRAL_PRIMARY_MODEL;
       }
       if (prov === 'groq') {
         const g = defaultGroqRescueModelForTask(taskType);
@@ -531,22 +457,13 @@ function pickConfiguredProviderModel(
         if (strictStrong) continue;
         return g === GROQ_RESCUE_MODEL_STRONG ? GROQ_RESCUE_MODEL_FAST : GROQ_VISION_MODEL;
       }
-      const c = defaultCloudflareRescueModelForTask(taskType);
-      if (c !== excludeModel) return c;
-      return c === CF_RESCUE_MODEL_STRONG ? CF_RESCUE_MODEL_FAST : CF_RESCUE_MODEL_STRONG;
     }
     return null;
   };
 
-  // Official provider order:
-  // - Strict strong grading/verifying: Gemini -> Groq (gpt-oss-120b) -> Mistral (mistral-large-latest) (no Cloudflare)
-  // - OCR (curriculum_extraction): Gemini -> Mistral -> Groq -> Cloudflare
-  // - Auxiliary / Quiz / Fast tasks: Groq -> Gemini -> Mistral -> Cloudflare
-  const officialOrder: AiProviderId[] = strictStrong
-    ? ['gemini', 'groq', 'mistral', 'bearapi']
-    : coreVerification
-      ? ['gemini', 'mistral', 'groq', 'bearapi', 'cloudflare']
-      : ['groq', 'gemini', 'mistral', 'bearapi', 'cloudflare'];
+  const officialOrder: AiProviderId[] = coreVerification && taskType !== 'claim_validation'
+    ? ['gemini', 'groq']
+    : ['groq', 'gemini'];
 
   if (isModelProviderHealthy(normPreferred) && normPreferred !== excludeModel) {
     return normPreferred;
@@ -587,7 +504,7 @@ export function resolveModelForTask(
 
   let fallbackModelId = sanitizeStrongModelForTask(
     taskType,
-    taskCfg.fallbackModel || UNIFIED_FALLBACK_MODEL
+    taskCfg.fallbackModel || DEFAULT_TASK_MODELS[taskType].fallbackModel
   );
   if (isStrictStrongGradingTask(taskType)) {
     modelId = sanitizeStrongModelForTask(taskType, modelId);
@@ -618,7 +535,7 @@ export function resolveModelForTask(
     fallbackModelId,
     enableFallback: taskCfg.enableFallback !== false,
     usedOverride,
-    promptVersion: taskCfg.promptVersion || 'v8.0_gemini_mistral_groq',
+    promptVersion: taskCfg.promptVersion || DEFAULT_TASK_MODELS[taskType].promptVersion,
     configVersion: config.configVersion || 1,
   };
 }
@@ -822,8 +739,20 @@ export async function executeRoutedAiTask<T>(params: {
       typeof overallTimeoutMs === 'number' && overallTimeoutMs > 0
         ? start + overallTimeoutMs
         : null;
-    const isBudgetExhausted = () =>
-      overallDeadline !== null && Date.now() >= overallDeadline - 400;
+    const deadline = Math.min(overallDeadline ?? Infinity, llmDeadline.getStore()?.deadline ?? Infinity);
+    const remaining = () => deadline - Date.now();
+    const isBudgetExhausted = () => remaining() < MIN_HOP_MS || !hasLlmBudget();
+    const otherProvider = isGroqModelId(requestedModel) ? 'gemini' : 'groq';
+    const reserveRescue = !strictModelLock && allowCrossProviderRescue &&
+      isProviderConfiguredForTask(otherProvider) && !isProviderCoolingDown(otherProvider);
+    const runHop = (model: string, reserveNext = false) => {
+      if (!Number.isFinite(deadline)) return runWithModel(model);
+      const left = remaining();
+      if (isBudgetExhausted()) throw new Error('AI_TIMEOUT: timed out');
+      const budget = reserveNext && left >= 2 * MIN_HOP_MS ? Math.floor(left / 2) : left;
+      return callWithTimeout(() => runWithModel(model), budget);
+    };
+    const runPrimary = () => runHop(requestedModel, canFallback || reserveRescue);
     const attemptTrace: RoutedAttemptTrace[] = [];
 
     const recordAttemptFailure = (modelId: string, hopStartMs: number, err: unknown) => {
@@ -852,11 +781,7 @@ export async function executeRoutedAiTask<T>(params: {
         throw new Error(
           isGeminiModelId(requestedModel)
             ? 'GEMINI_API_KEY_UNCONFIGURED'
-            : isGroqModelId(requestedModel)
-              ? 'GROQ_API_KEY_UNCONFIGURED'
-              : isCloudflareModelId(requestedModel)
-                ? 'CLOUDFLARE_CREDENTIALS_UNCONFIGURED'
-                : 'MISTRAL_API_KEY_UNCONFIGURED'
+            : 'GROQ_API_KEY_UNCONFIGURED'
         );
       }
       // When fallback is active, transition immediately on transient 429/503 within Vercel's timeout budget,
@@ -864,7 +789,7 @@ export async function executeRoutedAiTask<T>(params: {
       const primaryRetries = canFallback || overallDeadline !== null ? 0 : 1;
       const runPrimaryWithOptional429Retry = async (): Promise<T> => {
         try {
-          return await withExponentialBackoff(() => runWithModel(requestedModel), primaryRetries);
+          return await withExponentialBackoff(runPrimary, primaryRetries, deadline);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const is429 = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
@@ -872,11 +797,12 @@ export async function executeRoutedAiTask<T>(params: {
             is429 &&
             primary429RetryBackoffMs > 0 &&
             !isGeminiModelId(requestedModel) &&
-            !isBudgetExhausted()
+            hasLlmBudget(undefined, primary429RetryBackoffMs) &&
+            remaining() >= primary429RetryBackoffMs + MIN_HOP_MS * (canFallback || reserveRescue ? 2 : 1)
           ) {
             await new Promise((resolve) => setTimeout(resolve, primary429RetryBackoffMs));
             if (!isBudgetExhausted()) {
-              return await runWithModel(requestedModel);
+              return await runPrimary();
             }
           }
           throw err;
@@ -912,10 +838,7 @@ export async function executeRoutedAiTask<T>(params: {
         if (
           reason.includes('GRADING_JSON_INVALID') ||
           reason.includes('GEMINI_API_KEY_UNCONFIGURED') ||
-          reason.includes('GROQ_API_KEY_UNCONFIGURED') ||
-          reason.includes('MISTRAL_API_KEY_UNCONFIGURED') ||
-          reason.includes('CLOUDFLARE_CREDENTIALS_UNCONFIGURED') ||
-          reason.includes('MISTRAL_BILLING_REQUIRED')
+          reason.includes('GROQ_API_KEY_UNCONFIGURED')
         ) {
           if (primaryErr instanceof Error) {
             (primaryErr as Error & { attemptTrace?: RoutedAttemptTrace[] }).attemptTrace = attemptTrace;
@@ -939,8 +862,8 @@ export async function executeRoutedAiTask<T>(params: {
           const fbStart = Date.now();
           try {
             const fbResult = await withExponentialBackoff(
-              () => runWithModel(fallbackModelId),
-              maxFallbackRetries
+              () => runHop(fallbackModelId, reserveRescue && fbProvider !== otherProvider),
+              maxFallbackRetries, deadline
             );
             if (overrideConsumed && consumeOneTimeOverride) {
               await consumeOneTimeOverride(taskType);
@@ -954,33 +877,21 @@ export async function executeRoutedAiTask<T>(params: {
       }
 
       if (allowCrossProviderRescue && !isBudgetExhausted()) {
-        // Automatic failover across official trio (Gemini -> Mistral -> Groq), then optional Cloudflare
+        // Automatic failover across Gemini and Groq.
         const geminiHop: { provider: AiProviderId; configured: boolean; modelId: string } = {
           provider: 'gemini',
           configured: isGeminiConfigured(),
           modelId: defaultGeminiModelForTask(taskType),
         };
-        const mistralHop: { provider: AiProviderId; configured: boolean; modelId: string } = {
-          provider: 'mistral',
-          configured: isProviderConfiguredForTask('mistral'),
-          modelId: defaultMistralRescueModelForTask(taskType),
-        };
         const groqHop: { provider: AiProviderId; configured: boolean; modelId: string } = {
           provider: 'groq',
           configured: isProviderConfiguredForTask('groq'),
-          modelId: groqRescueModelId || defaultGroqRescueModelForTask(taskType),
+          modelId: groqRescueModelId && isGroqModelId(groqRescueModelId)
+            ? groqRescueModelId : defaultGroqRescueModelForTask(taskType),
         };
-        const cloudflareHop: { provider: AiProviderId; configured: boolean; modelId: string } = {
-          provider: 'cloudflare',
-          configured: isProviderConfiguredForTask('cloudflare'),
-          modelId: defaultCloudflareRescueModelForTask(taskType),
-        };
-        const bearHop = { provider: 'bearapi' as const, configured: isBearConfigured(), modelId: BEAR_PRIMARY_MODEL };
-        const rescueHops = isStrictStrongGradingTask(taskType)
-          ? [geminiHop, groqHop, mistralHop, bearHop]
-          : isVerificationCoreTask(taskType)
-            ? [geminiHop, mistralHop, groqHop, bearHop, cloudflareHop]
-            : [groqHop, geminiHop, mistralHop, bearHop, cloudflareHop];
+        const rescueHops = isVerificationCoreTask(taskType)
+          ? [geminiHop, groqHop]
+          : [groqHop, geminiHop];
 
         for (const hop of rescueHops) {
           if (isBudgetExhausted()) break;
@@ -991,8 +902,8 @@ export async function executeRoutedAiTask<T>(params: {
           const hopStart = Date.now();
           try {
             const rescueResult = await withExponentialBackoff(
-              () => runWithModel(hop.modelId),
-              maxFallbackRetries
+              () => runHop(hop.modelId),
+              maxFallbackRetries, deadline
             );
             return finalizeSuccess(rescueResult, hop.modelId, true, start);
           } catch (rescueErr) {
@@ -1002,6 +913,7 @@ export async function executeRoutedAiTask<T>(params: {
         }
       }
 
+      const lastModel = attemptTrace[attemptTrace.length - 1]?.modelId ?? requestedModel;
       const traceSummary = attemptTrace
         .map((t) => `${t.modelId} [${t.errorCode || 'ERR'}]`)
         .join(' -> ');
@@ -1009,10 +921,10 @@ export async function executeRoutedAiTask<T>(params: {
       appendExecutionLog({
         executionId: `exec_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
         taskType,
-        modelId: canFallback ? fallbackModelId : requestedModel,
+        modelId: lastModel,
         requestedModel,
-        actualModel: canFallback ? fallbackModelId : requestedModel,
-        usedFallback: canFallback || attemptTrace.length > 1,
+        actualModel: lastModel,
+        usedFallback: attemptTrace.length > 1,
         usedOverride: decision.usedOverride,
         promptVersion: decision.promptVersion,
         configVersion: decision.configVersion,
@@ -1054,10 +966,6 @@ export async function testModelConnectivity(modelId: string): Promise<{
   const start = Date.now();
   const targetModel = normalizeSupportedModelId(modelId);
   try {
-    if (isBearModelId(targetModel)) {
-      const resp = await callBearChatCompletion({ modelId: targetModel, prompt: 'Trả lời duy nhất: OK', maxOutputTokens: 256, timeoutMs: 20_000 });
-      return { ok: Boolean(resp.text.trim()), modelId: resp.resolvedModel, latencyMs: Date.now() - start, message: 'BearAPI · Gemini 4 Neon kết nối thành công.' };
-    }
     if (isGeminiModelId(targetModel)) {
       if (!isGeminiConfigured()) {
         return {
@@ -1125,66 +1033,7 @@ export async function testModelConnectivity(modelId: string): Promise<{
       };
     }
 
-    if (isCloudflareModelId(targetModel)) {
-      if (!isCloudflareConfigured()) {
-        return {
-          ok: false,
-          modelId: targetModel,
-          latencyMs: Date.now() - start,
-          message:
-            'Chưa cấu hình Cloudflare Account ID & API Token. Super Admin có thể thêm trực tiếp tại tab "API Key & Bảo mật" trong web.',
-        };
-      }
-      const resp = await callWithTimeout(
-        (signal) =>
-          callCloudflareChatCompletion({
-            modelId: targetModel,
-            prompt: 'Trả lời duy nhất 1 từ: OK',
-            maxOutputTokens: 128,
-            signal,
-          }),
-        15_000
-      );
-      const text = (resp.text || '').trim();
-      return {
-        ok: Boolean(text),
-        modelId: resp.resolvedModel || targetModel,
-        latencyMs: Date.now() - start,
-        message: text
-          ? `Model ${resp.resolvedModel || targetModel} (Cloudflare Workers AI Free) hoạt động bình thường (${Date.now() - start}ms).`
-          : `Model ${targetModel} trả về nội dung rỗng.`,
-      };
-    }
-
-    // Default: Mistral AI
-    if (!isMistralConfigured()) {
-      return {
-        ok: false,
-        modelId: targetModel,
-        latencyMs: Date.now() - start,
-        message:
-          'Chưa cấu hình Mistral AI API Key. Super Admin có thể thêm trực tiếp tại tab "API Key & Bảo mật" hoặc biến MISTRAL_API_KEY.',
-      };
-    }
-    const resp = await callWithTimeout(
-      (signal) =>
-        callMistralChatCompletion({
-          modelId: targetModel,
-          prompt: 'Trả lời duy nhất 1 từ: OK',
-          maxOutputTokens: 64,
-          signal,
-        }),
-      15_000
-    );
-    const text = (resp.text || '').trim();
-    return {
-      ok: Boolean(text),
-      modelId: resp.modelUsed || targetModel,
-      latencyMs: Date.now() - start,
-      message: text
-        ? `Model ${resp.modelUsed || targetModel} (Mistral AI Free) hoạt động bình thường (${Date.now() - start}ms).`
-        : `Model ${targetModel} trả về nội dung rỗng.`,
-    };
+    throw new Error('UNSUPPORTED_AI_MODEL');
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return {

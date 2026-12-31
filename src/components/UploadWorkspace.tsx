@@ -725,8 +725,8 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
       }).catch(() => {});
 
       onAnalysisCompleted(record, primaryLocalFile);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không thể hoàn tất phân tích.';
+    } catch {
+      const msg = 'Chưa thể hoàn tất phân tích. Vui lòng thử lại.';
       setProgressDetail(null);
       setError(msg);
       setLastFailedAction('verify_draft');
@@ -1139,8 +1139,8 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
 
       // Immediately continue into automatic verification & grading without any manual scope/option screen
       await runVerificationOnDraft(readyDraft, files[0] || null, prefetchedRefPromise);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Lỗi xử lý tải lên và trích xuất.';
+    } catch {
+      const msg = 'Chưa thể xử lý tài liệu. Vui lòng thử lại.';
       setProgressDetail(null);
       setError(msg);
       setLastFailedAction('full');

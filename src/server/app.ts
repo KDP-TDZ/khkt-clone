@@ -37,22 +37,12 @@ import {
   runLinearMotionPresetExtract,
 } from './presetChecks.js';
 import {
-  clearCloudflareCredentials,
   clearGroqApiKey,
-  clearBearApiKey,
-  clearMistralApiKey,
   evaluateColdStartReadiness,
-  getMistralKeyStatus,
   getProviderKeysStatus,
   hydrateSingleKeyForSuperAdmin,
-  setCloudflareCredentials,
   setGroqApiKey,
-  setBearApiKey,
-  setMistralApiKey,
-  testCloudflareCredentials,
   testGroqApiKey,
-  testBearApiKey,
-  testMistralApiKey,
 } from './singleKeyService.js';
 import {
   DocumentExtractionService,
@@ -84,19 +74,12 @@ import {
   type RoutedAttemptTrace,
 } from './modelRouter.js';
 import {
-  callMistralChatCompletion,
-  isMistralConfigured,
-  MISTRAL_PRIMARY_MODEL,
-} from './mistralProvider.js';
-import {
   callGroqChatCompletion,
   fetchAvailableGroqChatModels,
   getGroqApiKey,
   isGroqConfigured,
 } from './groqProvider.js';
-import { callCloudflareChatCompletion, isCloudflareConfigured } from './cloudflareProvider.js';
 import { isGeminiConfigured } from './geminiProvider.js';
-import { BEAR_PRIMARY_MODEL, isBearConfigured } from './bearProvider.js';
 import { UNIFIED_PRIMARY_MODEL } from './modelDefaults.js';
 import { clampAdaptiveThresholdChars } from '../core/adaptiveApiPlan.js';
 import { computeLeaderboardUpdate, gradeExamSubmission, mergeExamAnswerKey } from '../core/examScoring.js';
@@ -319,8 +302,8 @@ function mapGeminiErrorResponse(
   technicalDetail?: string;
   debug?: {
     activeModel: string;
-    configuredProviders: { gemini: boolean; mistral: boolean; groq: boolean; cloudflare: boolean; bearapi: boolean };
-    providerHealth: Record<'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi', ProviderHealthSnapshotItem>;
+    configuredProviders: { gemini: boolean; groq: boolean };
+    providerHealth: Record<'gemini' | 'groq', ProviderHealthSnapshotItem>;
     attemptTrace?: RoutedAttemptTrace[];
     recentExecutions: ReturnType<typeof getRecentExecutionLogs>;
     timestamp: string;
@@ -335,10 +318,7 @@ function mapGeminiErrorResponse(
   const cfg = getAuthoritativeAiConfigSnapshot();
   const configuredProviders = {
     gemini: isGeminiConfigured(),
-    mistral: isMistralConfigured(),
     groq: isGroqConfigured(),
-    bearapi: isBearConfigured(),
-    cloudflare: isCloudflareConfigured(),
   };
   const providerHealth = getProviderHealthSnapshot();
   const debugExtras = includeDebug
@@ -381,75 +361,36 @@ function mapGeminiErrorResponse(
       ...debugExtras,
     };
   }
-  if (msg.includes('MISTRAL_API_KEY_UNCONFIGURED') || msg.includes('Chưa cấu hình Mistral')) {
-    return {
-      status: 503,
-      code: 'MISTRAL_KEY_MISSING',
-      error: includeDebug
-        ? 'Chưa có Mistral AI API Key trên máy chủ. Hãy thêm biến môi trường MISTRAL_API_KEY trên Vercel/Render để chạy 24/7 hoặc dán khóa tại Quản trị hệ thống → API Key & Bảo mật.'
-        : 'Hệ thống AI vừa khởi động lại và đang chờ cấu hình khóa kết nối. Vui lòng thử lại sau ít phút hoặc báo cho quản trị viên.',
-      ...debugExtras,
-    };
-  }
   if (msg.includes('GROQ_API_KEY_UNCONFIGURED') || msg.includes('Chưa cấu hình Groq API Key')) {
     return {
       status: 503,
-      code: 'GROQ_KEY_MISSING',
+      code: includeDebug ? 'GROQ_KEY_MISSING' : 'AI_UNAVAILABLE',
       error: includeDebug
         ? 'Chưa có Groq API Key trên máy chủ. Hãy thêm biến môi trường GROQ_API_KEY trên Vercel/Render để chạy 24/7 hoặc dán khóa tạm tại Quản trị hệ thống → API Key & Bảo mật.'
-        : 'Hệ thống AI vừa khởi động lại và đang chờ cấu hình khóa kết nối. Vui lòng thử lại sau ít phút hoặc báo cho quản trị viên.',
-      ...debugExtras,
-    };
-  }
-  if (msg.includes('BEAR_API_KEY_UNCONFIGURED') || msg.includes('BEAR_API_KEY chưa được cấu hình')) {
-    return {
-      status: 503,
-      code: 'BEAR_KEY_MISSING',
-      error: includeDebug
-        ? 'Chưa có BearAPI Key. Hãy đặt BEAR_API_KEY trên máy chủ hoặc thêm khóa trong Quản trị hệ thống → API Key & Bảo mật.'
-        : 'Hệ thống AI vừa khởi động lại và đang chờ cấu hình khóa kết nối. Vui lòng thử lại sau ít phút hoặc báo cho quản trị viên.',
+        : 'Dịch vụ AI tạm thời không khả dụng. Vui lòng thử lại.',
       ...debugExtras,
     };
   }
   if (
-    msg.includes('CLOUDFLARE_CREDENTIALS_UNCONFIGURED') ||
-    msg.includes('Chưa cấu hình Cloudflare')
-  ) {
-    return {
-      status: 503,
-      code: 'CLOUDFLARE_KEY_MISSING',
-      error: includeDebug
-        ? 'Chưa cấu hình Cloudflare Workers AI. Hãy đặt biến CLOUDFLARE_ACCOUNT_ID và CLOUDFLARE_API_TOKEN trên máy chủ để chạy 24/7 hoặc nhập tại Quản trị hệ thống → API Key & Bảo mật.'
-        : 'Hệ thống AI vừa khởi động lại và đang chờ cấu hình khóa kết nối. Vui lòng thử lại sau ít phút hoặc báo cho quản trị viên.',
-      ...debugExtras,
-    };
-  }
-  if (
-    msg.includes('MISTRAL_BILLING_REQUIRED') ||
     msg.includes('HTTP 402') ||
     msg.includes(' 402 ') ||
     lowerMsg.includes('need a subscription') ||
     lowerMsg.includes('payment required')
   ) {
-    const hasBackup = configuredProviders.groq || configuredProviders.cloudflare || configuredProviders.bearapi;
     return {
-      status: 402,
-      code: 'MISTRAL_BILLING_REQUIRED',
-      error: includeDebug
-        ? hasBackup
-          ? 'Mistral báo HTTP 402 (Cần kích hoạt gói Experiment miễn phí hoặc Billing tại console.mistral.ai) và các nhà cung cấp dự phòng hiện chưa phản hồi. Hệ thống đã tạm khoanh vùng Mistral 10 phút.'
-          : 'Mistral báo HTTP 402: Key miễn phí của Mistral vẫn bắt buộc vào console.mistral.ai → Billing / Subscription để chọn gói Experiment (miễn phí, xác minh SĐT) hoặc nạp credit. Bạn cũng nên thêm GROQ_API_KEY (miễn phí) để hệ thống tự động dự phòng không gián đoạn.'
-        : 'Dịch vụ AI tạm thời không khả dụng do giới hạn tài khoản nhà cung cấp. Vui lòng thử lại sau hoặc báo quản trị viên.',
+      status: 503,
+      code: includeDebug ? 'PROVIDER_BILLING_REQUIRED' : 'AI_UNAVAILABLE',
+      error: 'Dịch vụ AI tạm thời không khả dụng. Vui lòng thử lại.',
       ...debugExtras,
     };
   }
   if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
     return {
       status: 429,
-      code: 'PROVIDER_QUOTA_EXCEEDED',
+      code: includeDebug ? 'PROVIDER_QUOTA_EXCEEDED' : 'AI_UNAVAILABLE',
       error: includeDebug
         ? `Dịch vụ AI tạm thời đạt giới hạn lưu lượng (429). Chi tiết: ${msg.slice(0, 180)}`
-        : 'Dịch vụ AI tạm thời đạt giới hạn lưu lượng (429). Vui lòng thử lại sau ít phút.',
+        : 'Dịch vụ AI tạm thời không khả dụng. Vui lòng thử lại.',
       ...debugExtras,
     };
   }
@@ -457,10 +398,7 @@ function mapGeminiErrorResponse(
     const activeProvidersList =
       [
         configuredProviders.gemini ? 'Google Gemini' : '',
-        configuredProviders.mistral ? 'Mistral AI' : '',
         configuredProviders.groq ? 'Groq' : '',
-        configuredProviders.bearapi ? 'BearAPI' : '',
-        configuredProviders.cloudflare ? 'Cloudflare' : '',
       ]
         .filter(Boolean)
         .join(', ') || 'Chưa có khóa nào';
@@ -480,10 +418,10 @@ function mapGeminiErrorResponse(
   if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403') || msg.includes('401')) {
     return {
       status: 502,
-      code: 'PROVIDER_AUTH_ERROR',
+      code: includeDebug ? 'PROVIDER_AUTH_ERROR' : 'AI_UNAVAILABLE',
       error: includeDebug
         ? `Khóa API AI hiện tại không hợp lệ hoặc không có quyền truy cập model. Chi tiết: ${msg.slice(0, 480)}`
-        : 'Dịch vụ AI gặp lỗi cấu hình xác thực. Vui lòng liên hệ quản trị viên.',
+        : 'Dịch vụ AI tạm thời không khả dụng. Vui lòng thử lại.',
       ...debugExtras,
     };
   }
@@ -1421,7 +1359,7 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
   app.get('/api/admin/overview', requireSuperAdmin, async (req, res) => {
     const user = req.authUser!;
     try {
-      const [config, usageStats, auditLogs, mistralStatus, providerKeys] = await Promise.all([
+      const [config, usageStats, auditLogs, providerKeys] = await Promise.all([
         loadAuthoritativeAiConfig(user.idToken, true),
         getUsageStatistics(user.idToken).catch(() => ({
           today: {
@@ -1445,43 +1383,10 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
           perUserToday: [],
         })),
         getAuditLogs(user.idToken).catch(() => []),
-        getMistralKeyStatus(user.idToken).catch(() => ({
-          configured: false,
-          source: 'none' as const,
-          maskedKey: '',
-          label: '',
-          hasEnvFallbackKey: false,
-          lastTestStatus: 'Untested' as const,
-        })),
         getProviderKeysStatus(user.idToken).catch(() => ({
-          mistral: {
-            configured: false,
-            source: 'none' as const,
-            maskedKey: '',
-            label: '',
-            hasEnvFallbackKey: false,
-            lastTestStatus: 'Untested' as const,
-          },
           groq: {
             configured: false,
             source: 'none' as const,
-            maskedKey: '',
-            label: '',
-            hasEnvFallbackKey: false,
-            lastTestStatus: 'Untested' as const,
-          },
-          bearapi: {
-            configured: false,
-            source: 'none' as const,
-            maskedKey: '',
-            label: '',
-            hasEnvFallbackKey: false,
-            lastTestStatus: 'Untested' as const,
-          },
-          cloudflare: {
-            configured: false,
-            source: 'none' as const,
-            maskedAccountId: '',
             maskedKey: '',
             label: '',
             hasEnvFallbackKey: false,
@@ -1499,14 +1404,10 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
         visitorStats: getVisitorStats(),
         usageStats,
         auditLogs,
-        singleKeyStatus: mistralStatus,
         providerKeys,
         coldStartReadiness: evaluateColdStartReadiness(config.activeModel),
         geminiConfigured: isGeminiConfigured(),
-        mistralConfigured: isMistralConfigured(),
         groqConfigured: isGroqConfigured(),
-        bearConfigured: isBearConfigured(),
-        cloudflareConfigured: isCloudflareConfigured(),
         executionLogs: getRecentExecutionLogs(),
         modelCatalog: MODEL_CATALOG,
       });
@@ -1657,9 +1558,8 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
   app.get('/api/admin/debug/snapshot', requireSuperAdmin, async (req, res) => {
     const user = req.authUser!;
     try {
-      const [config, mistralStatus, providerKeys] = await Promise.all([
+      const [config, providerKeys] = await Promise.all([
         loadAuthoritativeAiConfig(user.idToken),
-        getMistralKeyStatus(user.idToken),
         getProviderKeysStatus(user.idToken),
       ]);
       const taskTypes: AiTaskType[] = [
@@ -1681,12 +1581,8 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
         enabled: config.enabled,
         configuredProviders: {
           gemini: isGeminiConfigured(),
-          mistral: isMistralConfigured(),
           groq: isGroqConfigured(),
-          bearapi: isBearConfigured(),
-          cloudflare: isCloudflareConfigured(),
         },
-        singleKeyStatus: mistralStatus,
         providerKeys,
         taskRouting,
         executionLogs: getRecentExecutionLogs().slice(0, 40),
@@ -1703,7 +1599,7 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
     try {
       const config = await loadAuthoritativeAiConfig(user.idToken);
       const checks: Array<{
-        provider: 'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi';
+        provider: 'gemini' | 'groq';
         mode: 'text' | 'json_schema';
         configured: boolean;
         ok: boolean;
@@ -1714,68 +1610,7 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
         availableModels?: string[];
       }> = [];
 
-      const bearCheck = await testBearApiKey({ actorUid: user.uid, actorEmail: user.email, idToken: user.idToken });
-      checks.push({
-        provider: 'bearapi', mode: 'text', configured: isBearConfigured(),
-        ok: bearCheck.ok, requestedModel: BEAR_PRIMARY_MODEL, resolvedModel: BEAR_PRIMARY_MODEL,
-        latencyMs: bearCheck.latencyMs, detail: bearCheck.message,
-      });
-      // 1. Probe Mistral AI (JSON mode)
-      if (isMistralConfigured()) {
-        const targetMistral = config.activeModel.startsWith('mistral:')
-          ? config.activeModel
-          : MISTRAL_PRIMARY_MODEL;
-        const mStart = Date.now();
-        try {
-          const mistralResp = await callWithTimeout(
-            (signal) =>
-              callMistralChatCompletion({
-                modelId: targetMistral,
-                prompt: 'Trả về JSON đúng chuẩn: {"status":"OK","provider":"mistral"}',
-                jsonMode: true,
-                jsonSchemaHint: '{"status":"OK","provider":"mistral"}',
-                maxOutputTokens: 256,
-                signal,
-              }),
-            15_000
-          );
-          const parsed = JSON.parse(mistralResp.text || '{}') as { status?: string };
-          checks.push({
-            provider: 'mistral',
-            mode: 'json_schema',
-            configured: true,
-            ok: Boolean(parsed && typeof parsed === 'object'),
-            requestedModel: targetMistral,
-            resolvedModel: mistralResp.resolvedModel || targetMistral,
-            latencyMs: Date.now() - mStart,
-            detail: `JSON Mode thành công trên ${mistralResp.resolvedModel} (${mistralResp.text.slice(0, 90)})`,
-          });
-        } catch (err) {
-          checks.push({
-            provider: 'mistral',
-            mode: 'json_schema',
-            configured: true,
-            ok: false,
-            requestedModel: targetMistral,
-            resolvedModel: targetMistral,
-            latencyMs: Date.now() - mStart,
-            detail: err instanceof Error ? err.message : String(err),
-          });
-        }
-      } else {
-        checks.push({
-          provider: 'mistral',
-          mode: 'json_schema',
-          configured: false,
-          ok: false,
-          requestedModel: MISTRAL_PRIMARY_MODEL,
-          resolvedModel: '-',
-          latencyMs: 0,
-          detail: 'Chưa cấu hình Mistral AI API Key.',
-        });
-      }
-
-      // 2. Probe Groq (JSON mode)
+      // Probe Groq (JSON mode)
       if (isGroqConfigured()) {
         const groqKey = getGroqApiKey();
         const availableGroq = await fetchAvailableGroqChatModels(groqKey, undefined, true);
@@ -1831,61 +1666,6 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
           resolvedModel: '-',
           latencyMs: 0,
           detail: 'Chưa cấu hình Groq API Key.',
-        });
-      }
-
-      // 3. Probe Cloudflare (JSON mode)
-      if (isCloudflareConfigured()) {
-        const targetCf = config.activeModel.startsWith('cf:')
-          ? config.activeModel
-          : 'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-        const cStart = Date.now();
-        try {
-          const cfResp = await callWithTimeout(
-            (signal) =>
-              callCloudflareChatCompletion({
-                modelId: targetCf,
-                prompt: 'Trả về JSON hợp lệ: {"status":"OK","provider":"cloudflare"}',
-                jsonMode: true,
-                jsonSchemaHint: '{"status":"OK","provider":"cloudflare"}',
-                maxOutputTokens: 256,
-                signal,
-              }),
-            15_000
-          );
-          const parsed = JSON.parse(cfResp.text || '{}') as { status?: string };
-          checks.push({
-            provider: 'cloudflare',
-            mode: 'json_schema',
-            configured: true,
-            ok: Boolean(parsed && typeof parsed === 'object'),
-            requestedModel: targetCf,
-            resolvedModel: cfResp.resolvedModel || targetCf,
-            latencyMs: Date.now() - cStart,
-            detail: `JSON Mode thành công (${cfResp.text.slice(0, 90)})`,
-          });
-        } catch (err) {
-          checks.push({
-            provider: 'cloudflare',
-            mode: 'json_schema',
-            configured: true,
-            ok: false,
-            requestedModel: targetCf,
-            resolvedModel: targetCf,
-            latencyMs: Date.now() - cStart,
-            detail: err instanceof Error ? err.message : String(err),
-          });
-        }
-      } else {
-        checks.push({
-          provider: 'cloudflare',
-          mode: 'json_schema',
-          configured: false,
-          ok: false,
-          requestedModel: 'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-          resolvedModel: '-',
-          latencyMs: 0,
-          detail: 'Chưa cấu hình Cloudflare Workers AI.',
         });
       }
 
@@ -2036,94 +1816,6 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
     }
   });
 
-  // --- Super Admin Primary Provider Key Alias (/api/admin/key -> Mistral AI) ---
-  app.get('/api/admin/key', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const singleKeyStatus = await getMistralKeyStatus(user.idToken);
-      const cfg = getAuthoritativeAiConfigSnapshot();
-      res.json({
-        singleKeyStatus,
-        coldStartReadiness: evaluateColdStartReadiness(cfg.activeModel),
-      });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Không kiểm tra được trạng thái API key.' });
-    }
-  });
-
-  app.post('/api/admin/key', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const { apiKey, label } = (req.body || {}) as { apiKey?: string; label?: string };
-      if (!apiKey || typeof apiKey !== 'string') {
-        res.status(400).json({ error: 'Vui lòng nhập Mistral AI API key.' });
-        return;
-      }
-      const result = await setMistralApiKey({
-        rawKey: apiKey,
-        label,
-        actorUid: user.uid,
-        actorEmail: user.email,
-        idToken: user.idToken,
-      });
-      if (!result.ok) {
-        res.status(400).json({ error: result.error });
-        return;
-      }
-      clearProviderCooldown('mistral');
-      const cfg = getAuthoritativeAiConfigSnapshot();
-      res.json({
-        singleKeyStatus: result.status,
-        providerKeys: await getProviderKeysStatus(user.idToken),
-        mistralConfigured: isMistralConfigured(),
-        coldStartReadiness: evaluateColdStartReadiness(cfg.activeModel),
-      });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể lưu Mistral AI API key.' });
-    }
-  });
-
-  app.post('/api/admin/key/test', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const { apiKey } = (req.body || {}) as { apiKey?: string };
-      const result = await testMistralApiKey({
-        rawKeyOverride: typeof apiKey === 'string' ? apiKey : undefined,
-        actorUid: user.uid,
-        actorEmail: user.email,
-        idToken: user.idToken,
-      });
-      res.json(result);
-    } catch (err) {
-      res.status(500).json({
-        status: 'Temporary provider error',
-        message: err instanceof Error ? err.message : 'Không thể kiểm tra Mistral AI API key.',
-        testedSource: 'none',
-        testedAt: new Date().toISOString(),
-      });
-    }
-  });
-
-  app.delete('/api/admin/key', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const result = await clearMistralApiKey({
-        actorUid: user.uid,
-        actorEmail: user.email,
-        idToken: user.idToken,
-      });
-      const cfg = getAuthoritativeAiConfigSnapshot();
-      res.json({
-        singleKeyStatus: result.status,
-        providerKeys: await getProviderKeysStatus(user.idToken),
-        mistralConfigured: isMistralConfigured(),
-        coldStartReadiness: evaluateColdStartReadiness(cfg.activeModel),
-      });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể xóa Mistral AI API key.' });
-    }
-  });
-
   // --- Super Admin provider key management ---
   app.get('/api/admin/provider-keys', requireSuperAdmin, async (req, res) => {
     const user = req.authUser!;
@@ -2133,94 +1825,11 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
       res.json({
         providerKeys,
         coldStartReadiness: evaluateColdStartReadiness(cfg.activeModel),
-        mistralConfigured: isMistralConfigured(),
         groqConfigured: isGroqConfigured(),
-        bearConfigured: isBearConfigured(),
-        cloudflareConfigured: isCloudflareConfigured(),
       });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Không tải được trạng thái API key.',
-      });
-    }
-  });
-
-  app.post('/api/admin/provider-keys/mistral', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const { apiKey, label } = (req.body || {}) as { apiKey?: string; label?: string };
-      if (!apiKey || typeof apiKey !== 'string') {
-        res.status(400).json({ error: 'Vui lòng nhập Mistral AI API Key.' });
-        return;
-      }
-      const result = await setMistralApiKey({
-        rawKey: apiKey,
-        label,
-        actorUid: user.uid,
-        actorEmail: user.email,
-        idToken: user.idToken,
-      });
-      if (!result.ok) {
-        res.status(400).json({ error: result.error });
-        return;
-      }
-      clearProviderCooldown('mistral');
-      const cfg = getAuthoritativeAiConfigSnapshot();
-      res.json({
-        mistralStatus: result.status,
-        providerKeys: await getProviderKeysStatus(user.idToken),
-        mistralConfigured: isMistralConfigured(),
-        coldStartReadiness: evaluateColdStartReadiness(cfg.activeModel),
-      });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Không thể lưu Mistral AI API Key.',
-      });
-    }
-  });
-
-  app.post('/api/admin/provider-keys/mistral/test', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const { apiKey } = (req.body || {}) as { apiKey?: string };
-      const result = await testMistralApiKey({
-        rawKeyOverride: typeof apiKey === 'string' ? apiKey : undefined,
-        actorUid: user.uid,
-        actorEmail: user.email,
-        idToken: user.idToken,
-      });
-      if (result.status === 'Connected') {
-        clearProviderCooldown('mistral');
-      }
-      res.json(result);
-    } catch (err) {
-      res.status(500).json({
-        status: 'Temporary provider error',
-        message: err instanceof Error ? err.message : 'Không thể kiểm tra Mistral AI API Key.',
-        testedSource: 'none',
-        testedAt: new Date().toISOString(),
-      });
-    }
-  });
-
-  app.delete('/api/admin/provider-keys/mistral', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const result = await clearMistralApiKey({
-        actorUid: user.uid,
-        actorEmail: user.email,
-        idToken: user.idToken,
-      });
-      const cfg = getAuthoritativeAiConfigSnapshot();
-      res.json({
-        mistralStatus: result.status,
-        providerKeys: await getProviderKeysStatus(user.idToken),
-        mistralConfigured: isMistralConfigured(),
-        coldStartReadiness: evaluateColdStartReadiness(cfg.activeModel),
-      });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Không thể gỡ Mistral AI API Key.',
       });
     }
   });
@@ -2298,147 +1907,6 @@ export function createApiApp(examDatabase = getAdminFirestore): express.Express 
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Không thể gỡ Groq API Key.',
-      });
-    }
-  });
-
-  app.post('/api/admin/provider-keys/bearapi', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const { apiKey, label } = req.body || {};
-      if (typeof apiKey !== 'string' || !apiKey.trim() || (label !== undefined && typeof label !== 'string')) {
-        res.status(400).json({ error: 'Vui lòng nhập BearAPI Key hợp lệ.' });
-        return;
-      }
-      const result = await setBearApiKey({
-        rawKey: apiKey, label, actorUid: user.uid, actorEmail: user.email, idToken: user.idToken,
-      });
-      if (!result.ok) {
-        res.status(400).json({ error: result.error });
-        return;
-      }
-      clearProviderCooldown('bearapi');
-      res.json({ bearStatus: result.status, bearConfigured: isBearConfigured(),
-        providerKeys: await getProviderKeysStatus(user.idToken) });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể lưu BearAPI Key.' });
-    }
-  });
-
-  app.post('/api/admin/provider-keys/bearapi/test', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const { apiKey } = req.body || {};
-      if (apiKey !== undefined && typeof apiKey !== 'string') {
-        res.status(400).json({ error: 'BearAPI Key phải là chuỗi ký tự.' });
-        return;
-      }
-      const result = await testBearApiKey({
-        rawKey: apiKey, actorUid: user.uid, actorEmail: user.email, idToken: user.idToken,
-      });
-      if (result.ok) clearProviderCooldown('bearapi');
-      res.json({ ...result, bearConfigured: isBearConfigured(),
-        providerKeys: await getProviderKeysStatus(user.idToken) });
-    } catch (err) {
-      res.status(500).json({ status: 'Temporary provider error',
-        message: err instanceof Error ? err.message : 'Không thể kiểm tra BearAPI Key.' });
-    }
-  });
-
-  app.delete('/api/admin/provider-keys/bearapi', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const result = await clearBearApiKey({ actorUid: user.uid, actorEmail: user.email, idToken: user.idToken });
-      clearProviderCooldown('bearapi');
-      res.json({ bearStatus: result.status, bearConfigured: isBearConfigured(),
-        providerKeys: await getProviderKeysStatus(user.idToken) });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể gỡ BearAPI Key.' });
-    }
-  });
-
-  app.post('/api/admin/provider-keys/cloudflare', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const { accountId, apiToken, label } = (req.body || {}) as {
-        accountId?: string;
-        apiToken?: string;
-        label?: string;
-      };
-      if (!accountId || typeof accountId !== 'string' || !apiToken || typeof apiToken !== 'string') {
-        res.status(400).json({ error: 'Vui lòng nhập đầy đủ Cloudflare Account ID và API Token.' });
-        return;
-      }
-      const result = await setCloudflareCredentials({
-        accountId,
-        apiToken,
-        label,
-        actorUid: user.uid,
-        actorEmail: user.email,
-        idToken: user.idToken,
-      });
-      if (!result.ok) {
-        res.status(400).json({ error: result.error });
-        return;
-      }
-      clearProviderCooldown('cloudflare');
-      res.json({
-        cloudflareStatus: result.status,
-        providerKeys: await getProviderKeysStatus(user.idToken),
-        cloudflareConfigured: isCloudflareConfigured(),
-      });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Không thể lưu thông tin Cloudflare Workers AI.',
-      });
-    }
-  });
-
-  app.post('/api/admin/provider-keys/cloudflare/test', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const { accountId, apiToken } = (req.body || {}) as {
-        accountId?: string;
-        apiToken?: string;
-      };
-      const result = await testCloudflareCredentials({
-        accountIdOverride: typeof accountId === 'string' ? accountId : undefined,
-        apiTokenOverride: typeof apiToken === 'string' ? apiToken : undefined,
-        actorUid: user.uid,
-        actorEmail: user.email,
-        idToken: user.idToken,
-      });
-      if (result.status === 'Connected') {
-        clearProviderCooldown('cloudflare');
-      }
-      res.json(result);
-    } catch (err) {
-      res.status(500).json({
-        status: 'Temporary provider error',
-        message: err instanceof Error ? err.message : 'Không thể kiểm tra Cloudflare Workers AI.',
-        testedSource: 'none',
-        testedAt: new Date().toISOString(),
-      });
-    }
-  });
-
-  app.delete('/api/admin/provider-keys/cloudflare', requireSuperAdmin, async (req, res) => {
-    const user = req.authUser!;
-    try {
-      const result = await clearCloudflareCredentials({
-        actorUid: user.uid,
-        actorEmail: user.email,
-        idToken: user.idToken,
-      });
-      clearProviderCooldown('cloudflare');
-      res.json({
-        cloudflareStatus: result.status,
-        providerKeys: await getProviderKeysStatus(user.idToken),
-        cloudflareConfigured: isCloudflareConfigured(),
-      });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Không thể gỡ thông tin Cloudflare Workers AI.',
       });
     }
   });

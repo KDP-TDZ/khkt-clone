@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { createLlmFetch } from './llmAttempt.js';
+import { createLlmFetch, hasLlmBudget } from './llmAttempt.js';
 import { resolveActiveGroqApiKey } from './singleKeyService.js';
 
 export const GROQ_API_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
@@ -204,27 +204,20 @@ async function executeGroqRequest(params: {
 }): Promise<{ ok: true; result: GroqCompletionResult } | { ok: false; status: number; errText: string }> {
   const isReasoningOssModel = params.groqModel.toLowerCase().includes('gpt-oss');
 
-  const sendOnce = async (
-    useResponseFormatJson: boolean,
-    includeSeed: boolean,
-    includeReasoningEffort: boolean
-  ) => {
+  // GPT-OSS: use the minimal payload from the successful retry; JSON instructions stay in messages.
+  const sendOnce = async () => {
     const body: Record<string, unknown> = {
       model: params.groqModel,
       messages: params.messages,
       temperature: params.temperature,
-      max_tokens: params.maxTokens,
+      max_tokens: isReasoningOssModel ? Math.max(1024, params.maxTokens) : params.maxTokens,
     };
 
-    if (includeReasoningEffort && isReasoningOssModel) {
-      body.reasoning_effort = 'medium';
-    }
-
-    if (includeSeed && typeof params.seed === 'number' && Number.isFinite(params.seed)) {
+    if (!isReasoningOssModel && typeof params.seed === 'number' && Number.isFinite(params.seed)) {
       body.seed = Math.floor(params.seed);
     }
 
-    if (useResponseFormatJson) {
+    if (!isReasoningOssModel && params.jsonMode && !params.hasImages) {
       body.response_format = { type: 'json_object' };
     }
 
@@ -282,46 +275,7 @@ async function executeGroqRequest(params: {
     };
   };
 
-  // For multimodal image requests, some Groq vision models reject response_format: { type: 'json_object' } with HTTP 400
-  const useStrictJsonHeaderFirst = Boolean(params.jsonMode) && !params.hasImages;
-  const hasSeed = typeof params.seed === 'number' && Number.isFinite(params.seed);
-  let primary = await sendOnce(useStrictJsonHeaderFirst, hasSeed, isReasoningOssModel);
-
-  if (!primary.ok && primary.status === 400) {
-    const lowerErr = primary.errText.toLowerCase();
-    const isDeadModel =
-      lowerErr.includes('model_not_found') ||
-      lowerErr.includes('model_decommissioned') ||
-      lowerErr.includes('does not exist') ||
-      lowerErr.includes('not found');
-    const isTokenLimitError =
-      lowerErr.includes('tokens per minute') ||
-      lowerErr.includes('request too large') ||
-      lowerErr.includes('context_length_exceeded') ||
-      lowerErr.includes('reduce the length');
-
-    if (isTokenLimitError) {
-      return primary;
-    }
-
-    // Safe retry 1: if a specific Groq model rejects reasoning_effort or seed, retry once without them
-    if (!isDeadModel && ((isReasoningOssModel && lowerErr.includes('reasoning')) || (hasSeed && lowerErr.includes('seed')))) {
-      const withoutExtras = await sendOnce(useStrictJsonHeaderFirst, false, false);
-      if (withoutExtras.ok) {
-        return withoutExtras;
-      }
-      primary = withoutExtras;
-    }
-
-    // Safe retry 2: retry without response_format json_object if unsupported by this model
-    if (!primary.ok && !isDeadModel && useStrictJsonHeaderFirst && !primary.errText.toLowerCase().includes('tokens')) {
-      const withoutJsonFormat = await sendOnce(false, false, false);
-      if (withoutJsonFormat.ok) {
-        return withoutJsonFormat;
-      }
-    }
-  }
-  return primary;
+  return sendOnce();
 }
 
 export async function callGroqChatCompletion(params: {
@@ -439,7 +393,8 @@ export async function callGroqChatCompletion(params: {
 
   if (
     !isTokenOverflow &&
-    (firstAttempt.status === 404 || firstAttempt.status === 400 || firstAttempt.status === 503) &&
+    (isModelNotFoundResponse(firstAttempt.status, firstAttempt.errText) || firstAttempt.status === 503) &&
+    hasLlmBudget(params.signal) &&
     allowAutoFallback
   ) {
     const availableModels = await fetchAvailableGroqChatModels(apiKey, params.signal, false);
@@ -471,7 +426,7 @@ export async function callGroqChatCompletion(params: {
       tried.add(lower);
       triedModels.push(cleanCandidate);
       attempts += 1;
-      if (attempts > 1) break;
+      if (attempts > 1 || !hasLlmBudget(params.signal)) break;
 
       const retryAttempt = await executeGroqRequest({
         fetchLlm,
@@ -506,7 +461,7 @@ export async function callGroqChatCompletion(params: {
     throw new Error(`PERMISSION_DENIED (Groq ${status}): Groq API Key không hợp lệ hoặc đã bị thu hồi.`);
   }
   if (isModelNotFoundResponse(status, errText)) {
-    const availableModels = await fetchAvailableGroqChatModels(apiKey, params.signal);
+    const availableModels = hasLlmBudget(params.signal) ? await fetchAvailableGroqChatModels(apiKey, params.signal) : [];
     const sampleHint =
       availableModels.length > 0
         ? ` Các model khả dụng trên tài khoản Groq của bạn: ${availableModels.slice(0, 6).join(', ')}.`

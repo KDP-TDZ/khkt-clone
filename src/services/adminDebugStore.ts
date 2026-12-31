@@ -5,9 +5,7 @@ export type DebugLogCategory = 'api' | 'ai_pipeline' | 'firestore' | 'runtime';
 export interface ServerErrorDebugPayload {
   activeModel?: string;
   configuredProviders?: {
-    mistral: boolean;
     groq: boolean;
-    cloudflare: boolean;
   };
   recentExecutions?: AiExecutionLog[];
   timestamp?: string;

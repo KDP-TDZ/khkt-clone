@@ -190,6 +190,7 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
   const [advancedEnabled, setAdvancedEnabled] = useState(false);
   const [advancedCount, setAdvancedCount] = useState<1 | 2 | 3 | 4 | 5 | 6>(2);
   const [generating, setGenerating] = useState(false);
+  const generationError = 'Chưa thể tạo đề trắc nghiệm. Vui lòng thử lại.';
   const [error, setError] = useState<string | null>(null);
 
   // Active quiz runner state
@@ -301,8 +302,8 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
       setAnswers({});
       setSavedWrongCount(0);
       setFlaggedMap({});
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi tạo đề trắc nghiệm.');
+    } catch {
+      setError(generationError);
     } finally {
       setGenerating(false);
     }
@@ -469,6 +470,12 @@ export const QuizWorkspace: React.FC<QuizWorkspaceProps> = ({
         <div className="rounded-2xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/50 px-4 py-3 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
           <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
           <span>{error}</span>
+          {error === generationError && sourceAnalysis && (
+            <button type="button" onClick={handleGenerateQuiz} disabled={generating || !aiEnabled}
+              className="ml-auto inline-flex shrink-0 items-center gap-1 font-semibold underline disabled:opacity-50">
+              <RotateCcw className="h-3.5 w-3.5" /> Thử lại
+            </button>
+          )}
         </div>
       )}
 

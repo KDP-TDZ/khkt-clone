@@ -319,10 +319,10 @@ test(
   withEnv(
     {
       GROQ_API_KEY: 'gsk_test_strict_1',
-      MISTRAL_API_KEY: 'mistral_test_strict_1',
+      GEMINI_API_KEY: 'gemini_test_strict_1',
     },
     async () => {
-    const cfg = makeTestConfig('groq:openai/gpt-oss-120b', 'mistral:mistral-small-latest');
+    const cfg = makeTestConfig('groq:openai/gpt-oss-120b', 'gemini:gemini-4-hydrogen');
     const calledModels: string[] = [];
 
     await assert.rejects(
@@ -350,10 +350,10 @@ test(
   withEnv(
     {
       GROQ_API_KEY: 'gsk_test_fb_1',
-      MISTRAL_API_KEY: 'mistral_test_fb_1',
+      GEMINI_API_KEY: 'gemini_test_fb_1',
     },
     async () => {
-    const cfg = makeTestConfig('groq:openai/gpt-oss-120b', 'mistral:mistral-small-latest');
+    const cfg = makeTestConfig('groq:openai/gpt-oss-120b', 'gemini:gemini-4-hydrogen');
     let invocations = 0;
 
     const runOnce = () =>
@@ -374,26 +374,26 @@ test(
           return {
             ok: true,
             resolvedModel: modelId,
-            systemFingerprint: 'fp_mistral_small_v1',
+            systemFingerprint: 'fp_hydrogen_v1',
           };
         },
       });
 
     const first = await runOnce();
     assert.equal(first.requestedModel, 'groq:openai/gpt-oss-120b');
-    assert.equal(first.actualModel, 'mistral:mistral-large-latest');
+    assert.equal(first.actualModel, 'gemini:gemini-4-hydrogen');
     assert.equal(first.usedFallback, true);
     assert.equal(first.cached, false);
-    assert.equal(first.systemFingerprint, 'fp_mistral_small_v1');
+    assert.equal(first.systemFingerprint, 'fp_hydrogen_v1');
 
     // Second call hits cache — MUST NOT lie and say modelId === requestedModel or usedFallback === false!
     const second = await runOnce();
     assert.equal(second.cached, true);
     assert.equal(second.requestedModel, 'groq:openai/gpt-oss-120b');
-    assert.equal(second.actualModel, 'mistral:mistral-large-latest');
-    assert.equal(second.modelId, 'mistral:mistral-large-latest');
+    assert.equal(second.actualModel, 'gemini:gemini-4-hydrogen');
+    assert.equal(second.modelId, 'gemini:gemini-4-hydrogen');
     assert.equal(second.usedFallback, true);
-    assert.equal(second.systemFingerprint, 'fp_mistral_small_v1');
+    assert.equal(second.systemFingerprint, 'fp_hydrogen_v1');
     assert.equal(invocations, 2, 'Primary failed once, fallback ran once, cache served second call');
   })
 );
@@ -403,7 +403,7 @@ test(
   withEnv(
     {
       GROQ_API_KEY: 'gsk_test_repeat_10x',
-      MISTRAL_API_KEY: undefined,
+      GEMINI_API_KEY: undefined,
     },
     async () => {
     const cfg = makeTestConfig('groq:openai/gpt-oss-120b', 'groq:openai/gpt-oss-20b');

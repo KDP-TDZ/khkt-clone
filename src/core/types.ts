@@ -192,7 +192,7 @@ export interface FixedRubric {
   totalRequiredWeight: number;
 }
 
-export type AiProviderId = 'gemini' | 'mistral' | 'groq' | 'cloudflare' | 'bearapi';
+export type AiProviderId = 'gemini' | 'groq';
 
 export interface AdaptiveApiPlanAudit {
   textLength: number;
@@ -922,15 +922,8 @@ export interface SingleApiKeyStatus {
   updatedBy?: string;
 }
 
-export interface CloudflareKeyStatus extends SingleApiKeyStatus {
-  maskedAccountId: string;
-}
-
 export interface ProviderKeysStatus {
-  mistral: SingleApiKeyStatus;
   groq: SingleApiKeyStatus;
-  bearapi?: SingleApiKeyStatus;
-  cloudflare: CloudflareKeyStatus;
 }
 
 export interface ColdStartProviderReadiness {
@@ -953,10 +946,7 @@ export interface ColdStartReadinessReport {
   encryptionSecretConfigured: boolean;
   providers: {
     gemini?: ColdStartProviderReadiness;
-    mistral: ColdStartProviderReadiness;
     groq: ColdStartProviderReadiness;
-    bearapi?: ColdStartProviderReadiness;
-    cloudflare: ColdStartProviderReadiness;
   };
   warnings: string[];
   envTemplate: string;

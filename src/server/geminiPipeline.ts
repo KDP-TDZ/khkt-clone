@@ -1,12 +1,7 @@
-import { BEAR_PRIMARY_MODEL, bearEffortForTask, callBearChatCompletion, isBearConfigured, isBearModelId } from './bearProvider.js';
 import crypto from 'node:crypto';
 import {
-  CF_GRADE_MODEL,
-  CF_VISION_MODEL as ADAPTIVE_CF_VISION_MODEL,
   GROQ_GRADE_FALLBACK_MODEL,
   GROQ_SCAN_VISION_MODEL,
-  MISTRAL_GRADE_MODEL,
-  MISTRAL_VISION_MODEL,
   buildAdaptiveGradingClusters,
   buildCompactReadOnlyContext,
   computeAdaptiveApiPlan,
@@ -111,29 +106,18 @@ import {
 } from './modelRouter.js';
 import {
   callGeminiChatCompletion,
+  GEMINI_FAST_MODEL,
   GEMINI_PRIMARY_MODEL,
   GEMINI_VISION_MODEL,
   isGeminiConfigured,
   isGeminiModelId,
 } from './geminiProvider.js';
 import {
-  callMistralChatCompletion,
-  isMistralConfigured,
-  isMistralModelId,
-  MISTRAL_LARGE_MODEL,
-  MISTRAL_PRIMARY_MODEL,
-} from './mistralProvider.js';
-import {
   callGroqChatCompletion,
   GROQ_RESCUE_MODEL_STRONG,
   isGroqConfigured,
   isGroqModelId,
 } from './groqProvider.js';
-import {
-  callCloudflareChatCompletion,
-  isCloudflareConfigured,
-  isCloudflareModelId,
-} from './cloudflareProvider.js';
 import { resolveScopedApiKeyForStage } from './singleKeyService.js';
 
 export function fencePromptData(text: string): string {
@@ -681,17 +665,6 @@ async function generateJsonWithProviderDetailed<T>(params: {
 
   const isStrictAccuracyStage = params.stage === 'CHAM' || params.stage === 'DO';
   const effectiveTemperature = isStrictAccuracyStage ? 0 : (params.temperature ?? 0);
-  if (isBearModelId(params.modelId)) {
-    const resp = await callWithTimeout((signal) => callBearChatCompletion({
-      modelId: params.modelId, prompt: params.prompt, jsonMode: true,
-      jsonSchemaHint: params.groqSchemaHint, maxOutputTokens: params.maxOutputTokens,
-      temperature: effectiveTemperature, seed: params.seed,
-      reasoning_effort: bearEffortForTask(params.stage || params.taskType),
-      signal,
-    }), params.timeoutMs);
-    accumulateRawTokens(params.tokensOut, resp);
-    return { data: parseOutput(resp.text), resolvedModel: resp.resolvedModel, systemFingerprint: resp.systemFingerprint };
-  }
 
   if (isGeminiModelId(params.modelId)) {
     const resp = await callWithTimeout(
@@ -750,61 +723,7 @@ async function generateJsonWithProviderDetailed<T>(params: {
     };
   }
 
-  if (isCloudflareModelId(params.modelId)) {
-    const resp = await callWithTimeout(
-      (signal) =>
-        callCloudflareChatCompletion({
-          modelId: params.modelId,
-          prompt: params.prompt,
-          jsonMode: true,
-          jsonSchemaHint: params.groqSchemaHint,
-          maxOutputTokens: params.maxOutputTokens,
-          temperature: effectiveTemperature,
-          seed: params.seed,
-          strictModelLock: params.strictModelLock,
-          signal,
-        }),
-      params.timeoutMs
-    );
-    accumulateRawTokens(params.tokensOut, resp);
-    return {
-      data: parseOutput(resp.text),
-      resolvedModel: resp.resolvedModel || params.modelId,
-      ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
-    };
-  }
-
-  const mistralModel = isMistralModelId(params.modelId)
-    ? params.modelId
-    : isStrictAccuracyStage
-      ? MISTRAL_LARGE_MODEL
-      : MISTRAL_PRIMARY_MODEL;
-  const apiKeyOverride =
-    params.stage && params.slot
-      ? resolveScopedApiKeyForStage('mistral', params.stage, params.slot) || undefined
-      : undefined;
-  const resp = await callWithTimeout(
-    (signal) =>
-      callMistralChatCompletion({
-        modelId: mistralModel,
-        prompt: params.prompt,
-        jsonMode: true,
-        jsonSchemaHint: params.groqSchemaHint,
-        maxOutputTokens: params.maxOutputTokens,
-        temperature: effectiveTemperature,
-        seed: params.seed,
-        strictModelLock: params.strictModelLock,
-        apiKeyOverride,
-        signal,
-      }),
-    params.timeoutMs
-  );
-  accumulateRawTokens(params.tokensOut, resp);
-  return {
-    data: parseOutput(resp.text),
-    resolvedModel: resp.resolvedModel || mistralModel,
-    ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
-  };
+  throw new Error('UNSUPPORTED_AI_MODEL');
 }
 
 async function generateJsonWithProvider<T>(params: {
@@ -839,15 +758,6 @@ async function generatePlainTextWithProvider(params: {
   slot?: AdaptiveSlotNumber;
   tokensOut: TokenTelemetry;
 }): Promise<string> {
-  if (isBearModelId(params.modelId)) {
-    const resp = await callWithTimeout((signal) => callBearChatCompletion({
-      modelId: params.modelId, prompt: params.prompt, maxOutputTokens: params.maxOutputTokens,
-      reasoning_effort: bearEffortForTask(params.stage || params.taskType),
-      signal,
-    }), params.timeoutMs);
-    accumulateRawTokens(params.tokensOut, resp);
-    return resp.text.trim();
-  }
   if (isGeminiModelId(params.modelId)) {
     const resp = await callWithTimeout(
       (signal) =>
@@ -885,41 +795,7 @@ async function generatePlainTextWithProvider(params: {
     return resp.text.trim();
   }
 
-  if (isCloudflareModelId(params.modelId)) {
-    const resp = await callWithTimeout(
-      (signal) =>
-        callCloudflareChatCompletion({
-          modelId: params.modelId,
-          prompt: params.prompt,
-          jsonMode: false,
-          maxOutputTokens: params.maxOutputTokens,
-          signal,
-        }),
-      params.timeoutMs
-    );
-    accumulateRawTokens(params.tokensOut, resp);
-    return resp.text.trim();
-  }
-
-  const mistralModel = isMistralModelId(params.modelId) ? params.modelId : MISTRAL_PRIMARY_MODEL;
-  const apiKeyOverride =
-    params.stage && params.slot
-      ? resolveScopedApiKeyForStage('mistral', params.stage, params.slot) || undefined
-      : undefined;
-  const resp = await callWithTimeout(
-    (signal) =>
-      callMistralChatCompletion({
-        modelId: mistralModel,
-        prompt: params.prompt,
-        jsonMode: false,
-        maxOutputTokens: params.maxOutputTokens,
-        apiKeyOverride,
-        signal,
-      }),
-    params.timeoutMs
-  );
-  accumulateRawTokens(params.tokensOut, resp);
-  return resp.text.trim();
+  throw new Error('UNSUPPORTED_AI_MODEL');
 }
 
 async function runTaskWithRouter<T>(params: {
@@ -1010,7 +886,7 @@ export class DocumentExtractionService {
   static async extractFromImageBuffers(
     files: Array<{ buffer: Buffer; mimeType: string; originalName: string }>,
     tokensOut: TokenTelemetry,
-    opts?: { config?: SystemAiConfig; idToken?: string; pageOffset?: number; forceMistralOcr?: boolean }
+    opts?: { config?: SystemAiConfig; idToken?: string; pageOffset?: number }
   ): Promise<ExtractedPage[]> {
     const pageOffset = Math.max(0, Number(opts?.pageOffset) || 0);
     const cfg = opts?.config || getAuthoritativeAiConfigSnapshot();
@@ -1029,19 +905,6 @@ export class DocumentExtractionService {
         AiProviderId,
         { name: string; enabled: boolean; run: () => Promise<ParsedOcrPayload> }
       > = {
-        bearapi: {
-          name: 'BearAPI', enabled: isBearConfigured(),
-          run: async () => {
-            const resp = await callWithTimeout((signal) => callBearChatCompletion({
-              modelId: BEAR_PRIMARY_MODEL, prompt: params.prompt,
-              images: [{ mimeType: params.mimeType, base64: params.base64 }],
-              jsonMode: true, jsonSchemaHint: jsonHint, maxOutputTokens: 3500,
-              taskType: 'QUET', signal,
-            }), OCR_FAST_TIMEOUT_MS);
-            accumulateRawTokens(tokensOut, resp);
-            return parseOcrResponsePayload(resp.text);
-          },
-        },
         gemini: {
           name: 'Gemini',
           enabled: isGeminiConfigured(),
@@ -1075,55 +938,6 @@ export class DocumentExtractionService {
               (signal) =>
                 callGroqChatCompletion({
                   modelId: GROQ_SCAN_VISION_MODEL,
-                  prompt: params.prompt,
-                  images: [{ mimeType: params.mimeType, base64: params.base64 }],
-                  jsonMode: true,
-                  jsonSchemaHint: jsonHint,
-                  maxOutputTokens: 3500,
-                  temperature: 0,
-                  seed: DETERMINISTIC_GRADING_SEED,
-                  apiKeyOverride,
-                  signal,
-                }),
-              OCR_FAST_TIMEOUT_MS
-            );
-            accumulateRawTokens(tokensOut, resp);
-            return parseOcrResponsePayload(resp.text || '');
-          },
-        },
-        cloudflare: {
-          name: 'Cloudflare',
-          enabled: isCloudflareConfigured(),
-          run: async () => {
-            const resp = await callWithTimeout(
-              (signal) =>
-                callCloudflareChatCompletion({
-                  modelId: ADAPTIVE_CF_VISION_MODEL,
-                  prompt: params.prompt,
-                  images: [{ mimeType: params.mimeType, base64: params.base64 }],
-                  jsonMode: true,
-                  jsonSchemaHint: jsonHint,
-                  maxOutputTokens: 3500,
-                  temperature: 0,
-                  seed: DETERMINISTIC_GRADING_SEED,
-                  signal,
-                }),
-              OCR_FAST_TIMEOUT_MS
-            );
-            accumulateRawTokens(tokensOut, resp);
-            return parseOcrResponsePayload(resp.text || '');
-          },
-        },
-        mistral: {
-          name: 'Mistral',
-          enabled: isMistralConfigured(),
-          run: async () => {
-            const apiKeyOverride =
-              resolveScopedApiKeyForStage('mistral', 'QUET', params.slot) || undefined;
-            const resp = await callWithTimeout(
-              (signal) =>
-                callMistralChatCompletion({
-                  modelId: MISTRAL_VISION_MODEL,
                   prompt: params.prompt,
                   images: [{ mimeType: params.mimeType, base64: params.base64 }],
                   jsonMode: true,
@@ -1181,7 +995,7 @@ export class DocumentExtractionService {
     };
 
     const geminiActive = isGeminiConfigured() && !isProviderCoolingDown('gemini');
-    // Official trio priority: Gemini -> Mistral -> Groq -> Cloudflare (optional)
+    // Prefer Gemini Vision, then Groq Vision.
     const OCR_IMAGE_CONCURRENCY = 4;
     const pass1Results: Array<{
       file: { buffer: Buffer; mimeType: string; originalName: string };
@@ -1206,28 +1020,13 @@ export class DocumentExtractionService {
             taskType: 'curriculum_extraction',
             config: cfg,
             idToken: opts?.idToken,
-            preferredPrimaryModelId: opts?.forceMistralOcr
-              ? MISTRAL_VISION_MODEL
-              : geminiActive
-                ? GEMINI_VISION_MODEL
-                : isMistralConfigured()
-                  ? MISTRAL_VISION_MODEL
-                  : isGroqConfigured()
-                    ? GROQ_SCAN_VISION_MODEL
-                    : GEMINI_VISION_MODEL,
-            preferredFallbackModelId: opts?.forceMistralOcr
-              ? MISTRAL_VISION_MODEL
-              : isMistralConfigured()
-                ? MISTRAL_VISION_MODEL
-                : isGroqConfigured()
-                  ? GROQ_SCAN_VISION_MODEL
-                  : MISTRAL_VISION_MODEL,
-            strictModelLock: Boolean(opts?.forceMistralOcr),
-            allowGroqRescue: !opts?.forceMistralOcr,
-            allowCrossProviderRescue: !opts?.forceMistralOcr,
+            preferredPrimaryModelId: geminiActive ? GEMINI_VISION_MODEL : GROQ_SCAN_VISION_MODEL,
+            preferredFallbackModelId: geminiActive ? GROQ_SCAN_VISION_MODEL : GEMINI_VISION_MODEL,
+            overallTimeoutMs: OCR_FAST_TIMEOUT_MS * 2,
+            allowCrossProviderRescue: true,
             groqRescueModelId: GROQ_SCAN_VISION_MODEL,
             cacheInput: {
-              ocrKind: opts?.forceMistralOcr ? 'pdf_mistral_ocr_v2_diagram_boxes' : 'image_fast_v7_diagram_boxes',
+              ocrKind: 'image_fast_v7_diagram_boxes',
               mimeType: file.mimeType,
               sha256: contentHash,
             },
@@ -1243,21 +1042,7 @@ export class DocumentExtractionService {
                 '- Nhận diện luôn lớp ("10"|"11"|"12"), môn học THPT, tên chương và tiêu đề bài ghi.',
               ].join('\n');
 
-              const order: AiProviderId[] = opts?.forceMistralOcr
-                ? ['mistral']
-                : isGeminiModelId(modelId)
-                  ? ['gemini', 'mistral', 'groq', 'cloudflare']
-                  : isMistralModelId(modelId)
-                    ? ['mistral', 'gemini', 'groq', 'cloudflare']
-                    : isGroqModelId(modelId)
-                      ? ['groq', 'gemini', 'mistral', 'cloudflare']
-                      : isCloudflareModelId(modelId)
-                        ? ['cloudflare', 'gemini', 'mistral', 'groq']
-                        : ['gemini', 'mistral', 'groq', 'cloudflare'];
-              if (!opts?.forceMistralOcr) {
-                if (isBearModelId(modelId)) order.unshift('bearapi');
-                else order.push('bearapi');
-              }
+              const order: AiProviderId[] = [isGroqModelId(modelId) ? 'groq' : 'gemini'];
 
               return runVisionWithFallback({
                 base64,
@@ -1395,7 +1180,7 @@ export class DocumentExtractionService {
     }
 
     throw new Error(
-      'Tệp PDF này là bản scan ảnh (không có lớp văn bản nhúng). Vui lòng chụp hoặc xuất từng trang sang ảnh JPG/PNG/WEBP (hoặc dùng tệp PDF/DOCX có chữ chọn được) để hệ thống OCR đa mô hình (Groq / Cloudflare / Mistral Vision) quét chính xác hơn.'
+      'Tệp PDF này là bản scan ảnh (không có lớp văn bản nhúng). Vui lòng chụp hoặc xuất từng trang sang ảnh JPG/PNG/WEBP (hoặc dùng tệp PDF/DOCX có chữ chọn được) để hệ thống OCR đa mô hình quét chính xác hơn.'
     );
   }
 
@@ -1484,7 +1269,7 @@ export class SubjectDetectionService {
                 modelId,
                 prompt: scopePrompt,
                 thinkingTier: 'minimal',
-                maxOutputTokens: 280,
+                maxOutputTokens: 1024,
                 timeoutMs: 3_500,
                 tokensOut,
                 fallbackJson: '{}',
@@ -1750,7 +1535,7 @@ export class KnowledgeAnalysisService {
     const usedWebGrounding = false;
     const webGroundingNotice: string | undefined =
       enableWebGrounding === true
-        ? 'Hệ thống kiểm định vận hành trên cụm 3 nhà cung cấp AI độc lập (Mistral AI, Cloudflare Workers AI, Groq) và đối chiếu trực tiếp với kho sách giáo khoa tham chiếu & chuẩn GDPT 2018.'
+        ? 'Hệ thống kiểm định vận hành trên cụm hai nhà cung cấp AI (Gemini, Groq) và đối chiếu trực tiếp với kho sách giáo khoa tham chiếu & chuẩn GDPT 2018.'
         : undefined;
 
     const studentTruncated = formattedStudentBlocks.length > MAX_STUDENT_GRADING_CHARS;
@@ -1856,15 +1641,12 @@ export class KnowledgeAnalysisService {
 
     const rawConfiguredProviders = {
       gemini: isGeminiConfigured(),
-      mistral: isMistralConfigured(),
-      cloudflare: isCloudflareConfigured(),
       groq: isGroqConfigured(),
-      bearapi: isBearConfigured(),
     };
     const sanitizeModelId = (raw: string | undefined): string => {
       const trimmed = (raw || '').trim();
       if (!trimmed) return '';
-      if (isWeakGradingOrVerifyModel(trimmed)) return '';
+      if ((!isGeminiModelId(trimmed) && !isGroqModelId(trimmed)) || isWeakGradingOrVerifyModel(trimmed)) return '';
       return trimmed;
     };
 
@@ -1873,9 +1655,7 @@ export class KnowledgeAnalysisService {
     const rawSlot1Fallback = sanitizeModelId(configuredKnowledgeTask?.fallbackModel);
     const safeOverrideModel = sanitizeModelId(params.oneTimeOverrideModel);
     const safeActiveModel = sanitizeModelId(effectiveConfig.activeModel);
-    const defaultFallbackForTrio = isGroqConfigured()
-      ? GROQ_GRADE_FALLBACK_MODEL
-      : MISTRAL_LARGE_MODEL;
+    const defaultFallbackForTrio = GROQ_GRADE_FALLBACK_MODEL;
     const resolvedPrimaryModel =
       safeOverrideModel ||
       rawSlot1Primary ||
@@ -1941,17 +1721,13 @@ export class KnowledgeAnalysisService {
 
     const healthyConfiguredProviders = {
       gemini: rawConfiguredProviders.gemini && !isProviderCoolingDown('gemini'),
-      mistral: rawConfiguredProviders.mistral && !isProviderCoolingDown('mistral'),
-      cloudflare: false,
       groq: rawConfiguredProviders.groq && !isProviderCoolingDown('groq'),
-      bearapi: rawConfiguredProviders.bearapi && !isProviderCoolingDown('bearapi'),
     };
     const configuredProviders =
       healthyConfiguredProviders.gemini ||
-      healthyConfiguredProviders.mistral ||
-      healthyConfiguredProviders.groq || healthyConfiguredProviders.bearapi
+      healthyConfiguredProviders.groq
         ? healthyConfiguredProviders
-        : { ...rawConfiguredProviders, cloudflare: false };
+        : rawConfiguredProviders;
 
     const runGradeSlot = async (slotParams: {
       promptText: string;
@@ -2034,7 +1810,7 @@ export class KnowledgeAnalysisService {
     // Stage 2 — 3-Tier Cross-Provider Split Grading:
     // - 1 cluster (1 normal page): API 1 only (API 2 not called).
     // - >= 2 clusters (2-4 pages or dense page split by blockId):
-    //   API 1 (e.g. Mistral) and API 2 (distinct provider, e.g. Groq) grade disjoint clusters in parallel waves,
+    //   API 1 (e.g. Gemini) and API 2 (distinct provider, e.g. Groq) grade disjoint clusters in parallel waves,
     //   each receiving targeted SGK chunks + compact read-only whole-document context, with a hard server-side
     //   blockId scope fence and parallel targeted compensation retry within the hard wall-clock budget.
     const gradeStageStartMs = Date.now();
@@ -2128,7 +1904,7 @@ export class KnowledgeAnalysisService {
             alternateModels: { primary: string; fallback: string };
           };
 
-      // Execute clusters in parallel waves of 2 using locked BearAPI GPT-6 Sol
+      // Execute clusters in parallel waves of 2.
       for (let waveStart = 0; waveStart < gradingClusters.length; waveStart += 2) {
         const waveClusters = gradingClusters.slice(waveStart, waveStart + 2);
         const wavePerHopTimeout = waveStart === 0 ? 95_000 : 80_000;
@@ -3034,9 +2810,7 @@ export class QuizGenerationService {
       !hasQuizOneTimeOverride && isGroqConfigured() ? GROQ_RESCUE_MODEL_STRONG : undefined;
     const quizPreferredFallbackModelId =
       !hasQuizOneTimeOverride && isGroqConfigured()
-        ? isMistralConfigured()
-          ? MISTRAL_PRIMARY_MODEL
-          : GEMINI_PRIMARY_MODEL
+        ? GEMINI_FAST_MODEL
         : undefined;
     const runResult = await runQuizGenerationWithTopUp({
       baseTargetCount,
@@ -3123,7 +2897,7 @@ export class QuizGenerationService {
           .filter(Boolean)
           .join('\n');
 
-        // Generous output token budget so reasoning models (Mistral Small, GPT-OSS 120B, Qwen 3.8) never truncate mid-array
+        // Generous output token budget so reasoning models (GPT-OSS 120B, Qwen 3.8) never truncate mid-array
         const quizMaxTokens = Math.min(8192, Math.max(3072, batchTotal * 520));
 
         const { data: parsed, modelId: batchModelUsed } = await runTaskWithRouter<{
@@ -3548,9 +3322,7 @@ export class ExamPipelineService {
       !hasExamQuizOverride && isGroqConfigured() ? GROQ_RESCUE_MODEL_STRONG : undefined;
     const examPreferredFallbackModelId =
       !hasExamQuizOverride && isGroqConfigured()
-        ? isMistralConfigured()
-          ? MISTRAL_PRIMARY_MODEL
-          : GEMINI_PRIMARY_MODEL
+        ? GEMINI_FAST_MODEL
         : undefined;
 
     const { data: parsed } = await runTaskWithRouter<{ questions: RawExamQuestion[] }>({
@@ -3848,6 +3620,8 @@ export class ExamPipelineService {
       cognitiveLevel?: string;
     };
 
+    const hasImages = inlineParts.some((p) => p.inlineData.mimeType.startsWith('image/'));
+    const geminiActive = isGeminiConfigured() && !isProviderCoolingDown('gemini');
     const { data: parsed } = await runTaskWithRouter<{
       detectedTitle?: string;
       questions: RawCopiedQuestion[];
@@ -3857,6 +3631,12 @@ export class ExamPipelineService {
       idToken,
       bypassCache: true,
       allowGroqRescue: true,
+      ...(hasImages ? {
+        preferredPrimaryModelId: geminiActive ? GEMINI_VISION_MODEL : GROQ_SCAN_VISION_MODEL,
+        preferredFallbackModelId: geminiActive ? GROQ_SCAN_VISION_MODEL : GEMINI_VISION_MODEL,
+        groqRescueModelId: GROQ_SCAN_VISION_MODEL,
+        overallTimeoutMs: OCR_FAST_TIMEOUT_MS * 2,
+      } : {}),
       runWithModel: async (modelId) => {
         const hasPdfBinary = inlineParts.some((p) => p.inlineData.mimeType === 'application/pdf');
         if (hasPdfBinary) {
@@ -3891,15 +3671,6 @@ export class ExamPipelineService {
           }>(resp.text || '', '{"questions":[]}');
         }
 
-        if (isBearModelId(modelId)) {
-          const resp = await callWithTimeout((signal) => callBearChatCompletion({
-            modelId, prompt: promptText, images: imageParts,
-            jsonMode: true, jsonSchemaHint: sampleSchemaHint, maxOutputTokens: 6144,
-            taskType: 'curriculum_extraction', signal,
-          }));
-          accumulateRawTokens(tokensOut, resp);
-          return safeParseModelJson<{ detectedTitle?: string; questions: RawCopiedQuestion[] }>(resp.text, '{"questions":[]}');
-        }
         if (isGroqModelId(modelId)) {
           const resp = await callWithTimeout((signal) =>
             callGroqChatCompletion({
@@ -3919,41 +3690,7 @@ export class ExamPipelineService {
           }>(resp.text || '', '{"questions":[]}');
         }
 
-        if (isCloudflareModelId(modelId)) {
-          const resp = await callWithTimeout((signal) =>
-            callCloudflareChatCompletion({
-              modelId: imageParts.length > 0 ? ADAPTIVE_CF_VISION_MODEL : modelId,
-              prompt: promptText,
-              images: imageParts.length > 0 ? imageParts : undefined,
-              jsonMode: true,
-              jsonSchemaHint: sampleSchemaHint,
-              maxOutputTokens: 6144,
-              signal,
-            })
-          );
-          accumulateRawTokens(tokensOut, resp);
-          return safeParseModelJson<{
-            detectedTitle?: string;
-            questions: RawCopiedQuestion[];
-          }>(resp.text || '', '{"questions":[]}');
-        }
-
-        const resp = await callWithTimeout((signal) =>
-          callMistralChatCompletion({
-            modelId: imageParts.length > 0 ? MISTRAL_VISION_MODEL : isMistralModelId(modelId) ? modelId : MISTRAL_PRIMARY_MODEL,
-            prompt: promptText,
-            images: imageParts.length > 0 ? imageParts : undefined,
-            jsonMode: true,
-            jsonSchemaHint: sampleSchemaHint,
-            maxOutputTokens: 6144,
-            signal,
-          })
-        );
-        accumulateRawTokens(tokensOut, resp);
-        return safeParseModelJson<{
-          detectedTitle?: string;
-          questions: RawCopiedQuestion[];
-        }>(resp.text || '', '{"questions":[]}');
+        throw new Error('UNSUPPORTED_AI_MODEL');
       },
     });
 

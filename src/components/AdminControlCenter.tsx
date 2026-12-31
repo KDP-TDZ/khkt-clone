@@ -1,3 +1,4 @@
+import { DEFAULT_TASK_MODELS, MODEL_CATALOG, TASK_MODELS_SCHEMA_VERSION, UNIFIED_PRIMARY_MODEL } from '../server/modelDefaults';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -74,7 +75,6 @@ import {
   type AiTaskType,
   type ApiUsageDaily,
   type AuditLogEntry,
-  type CloudflareKeyStatus,
   type CognitiveLevel,
   type ColdStartReadinessReport,
   type ExamBlueprint,
@@ -91,7 +91,6 @@ import {
   type RateLimitConfig,
   type ReferenceBook,
   type ReferenceChunk,
-  type SingleApiKeyStatus,
   type SourceLicenseStatus,
   type SubjectId,
   type SystemAiConfig,
@@ -145,31 +144,14 @@ type AdminTab =
 interface ModelCatalogItem {
   modelId: string;
   displayName: string;
-  provider?: 'mistral' | 'groq' | 'cloudflare';
+  provider?: 'gemini' | 'groq';
   tier: string;
   strengths: string;
   supportsMultimodal?: boolean;
 }
 
 const FALLBACK_MODEL_CATALOG: ModelCatalogItem[] = [
-  {
-    modelId: 'mistral:mistral-small-latest',
-    displayName: 'Mistral AI · Mistral Small Latest (Ưu tiên #1 · Chấm chính Free)',
-    provider: 'mistral',
-    tier: 'free',
-    strengths:
-      'Ưu tiên số 1 cho chấm điểm, kiểm định kiến thức, sinh đề & hỗ trợ Vision OCR dự phòng trên Mistral Free Tier.',
-    supportsMultimodal: true,
-  },
-  {
-    modelId: 'mistral:ministral-8b-latest',
-    displayName: 'Mistral AI · Ministral 8B Fast (Đối soát & Tác vụ nhanh Free)',
-    provider: 'mistral',
-    tier: 'free',
-    strengths:
-      'Tốc độ cao, chi phí thấp — tối ưu cho kiểm tra chéo (Verify), phân loại môn học & tạo flashcard.',
-    supportsMultimodal: false,
-  },
+  ...MODEL_CATALOG.filter((model) => model.provider === 'gemini'),
   {
     modelId: 'groq:qwen/qwen3.8-27b',
     displayName: 'Groq · Qwen 3.8 27B Vision (Ưu tiên #1 OCR & Đối soát Free)',
@@ -195,33 +177,6 @@ const FALLBACK_MODEL_CATALOG: ModelCatalogItem[] = [
     tier: 'free',
     strengths:
       'Siêu nhanh (~1.000 tok/s), miễn phí — ưu tiên cho bước Đối soát (Verify) chéo nhà cung cấp & tác vụ nhẹ.',
-    supportsMultimodal: false,
-  },
-  {
-    modelId: 'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-    displayName: 'Cloudflare · Llama 3.3 70B FP8 Fast (Chấm song song Phần 2 Free)',
-    provider: 'cloudflare',
-    tier: 'free',
-    strengths:
-      'Miễn phí (10.000 Neurons/ngày trên Cloudflare Edge) — chạy song song Phần 2 khi văn bản dài & làm tầng dự phòng độc lập.',
-    supportsMultimodal: false,
-  },
-  {
-    modelId: 'cf:@cf/qwen/qwen3.8-27b',
-    displayName: 'Cloudflare · Qwen 3.8 27B Vision (Quét tinh chỉnh Bước 2 Free)',
-    provider: 'cloudflare',
-    tier: 'free',
-    strengths:
-      'Đa phương thức trên Cloudflare Edge — chạy Quét tinh chỉnh (Scan Pass 2) cho tài liệu dài & dự phòng Vision OCR.',
-    supportsMultimodal: true,
-  },
-  {
-    modelId: 'cf:@cf/meta/llama-3.1-8b-instruct-fast',
-    displayName: 'Cloudflare · Llama 3.1 8B Fast (Đối soát dự phòng tiết kiệm Free)',
-    provider: 'cloudflare',
-    tier: 'free',
-    strengths:
-      'Miễn phí, tiêu tốn cực ít Neuron trên Cloudflare Edge — đối soát dự phòng, phân loại môn & flashcard.',
     supportsMultimodal: false,
   },
 ];
@@ -281,7 +236,6 @@ export const AdminControlCenter: React.FC = () => {
     visitsByIp: Array<{ ip: string; visits: number; lastSeenAt: string }>;
   } | null>(null);
 
-  const [singleKeyStatus, setSingleKeyStatus] = useState<SingleApiKeyStatus | null>(null);
   const [providerKeys, setProviderKeys] = useState<ProviderKeysStatus | null>(null);
   const [coldStartReadiness, setColdStartReadiness] = useState<ColdStartReadinessReport | null>(null);
   const [copiedEnvTemplate, setCopiedEnvTemplate] = useState(false);
@@ -289,9 +243,7 @@ export const AdminControlCenter: React.FC = () => {
   const [executionLogs, setExecutionLogs] = useState<AiExecutionLog[]>([]);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalogItem[]>(FALLBACK_MODEL_CATALOG);
   const [geminiConfigured, setGeminiConfigured] = useState<boolean>(false);
-  const [mistralConfigured, setMistralConfigured] = useState<boolean>(false);
   const [groqConfigured, setGroqConfigured] = useState<boolean>(false);
-  const [cloudflareConfigured, setCloudflareConfigured] = useState<boolean>(false);
 
   const [books, setBooks] = useState<ReferenceBook[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -311,7 +263,7 @@ export const AdminControlCenter: React.FC = () => {
   const [announcementActive, setAnnouncementActive] = useState(false);
   const [savingAnnouncement, setSavingAnnouncement] = useState(false);
   const [disabledReason, setDisabledReason] = useState('');
-  const [activeModel, setActiveModel] = useState('mistral:mistral-small-latest');
+  const [activeModel, setActiveModel] = useState(UNIFIED_PRIMARY_MODEL);
   const [unifiedFallbackModel, setUnifiedFallbackModel] = useState('groq:openai/gpt-oss-120b');
   const [unifiedEnableFallback, setUnifiedEnableFallback] = useState(true);
   const [adaptiveThresholdInput, setAdaptiveThresholdInput] = useState<number>(1500);
@@ -331,13 +283,6 @@ export const AdminControlCenter: React.FC = () => {
     latencyMs?: number;
   } | null>(null);
 
-  // API Key & Allowed Origins state (Mistral AI)
-  const [newKeyLabel, setNewKeyLabel] = useState('Mistral AI Free API Key');
-  const [newRawKey, setNewRawKey] = useState('');
-  const [savingKey, setSavingKey] = useState(false);
-  const [testingKey, setTestingKey] = useState(false);
-  const [testResult, setTestResult] = useState<{ status: string; message: string; testedSource: string } | null>(null);
-
   // Groq Cloud Key state (Admin in-web)
   const [groqKeyLabel, setGroqKeyLabel] = useState('Groq Cloud Free API Key');
   const [groqRawKey, setGroqRawKey] = useState('');
@@ -348,22 +293,6 @@ export const AdminControlCenter: React.FC = () => {
     message: string;
     testedSource: string;
     availableModels?: string[];
-  } | null>(null);
-
-  const [bearRawKey, setBearRawKey] = useState('');
-  const [bearKeyAction, setBearKeyAction] = useState<'save' | 'test' | 'delete' | null>(null);
-  const [bearTestResult, setBearTestResult] = useState<{ status: string; message: string } | null>(null);
-
-  // Cloudflare Workers AI credentials state (Admin in-web)
-  const [cfKeyLabel, setCfKeyLabel] = useState('Cloudflare Workers AI Free');
-  const [cfAccountIdInput, setCfAccountIdInput] = useState('');
-  const [cfApiTokenInput, setCfApiTokenInput] = useState('');
-  const [savingCfKey, setSavingCfKey] = useState(false);
-  const [testingCfKey, setTestingCfKey] = useState(false);
-  const [cfTestResult, setCfTestResult] = useState<{
-    status: string;
-    message: string;
-    testedSource: string;
   } | null>(null);
 
   const [newOriginInput, setNewOriginInput] = useState('');
@@ -571,7 +500,7 @@ export const AdminControlCenter: React.FC = () => {
       }
       setMaintenanceMessage(data.config?.maintenanceMessage || '');
       setDisabledReason(data.config?.disabledReason || '');
-      const loadedPrimary = data.config?.activeModel || 'mistral:mistral-small-latest';
+      const loadedPrimary = data.config?.activeModel || UNIFIED_PRIMARY_MODEL;
       setActiveModel(loadedPrimary);
       if (typeof data.config?.adaptiveLongTextThresholdChars === 'number') {
         setAdaptiveThresholdInput(data.config.adaptiveLongTextThresholdChars);
@@ -593,14 +522,11 @@ export const AdminControlCenter: React.FC = () => {
       }
       setUsageStats(data.usageStats);
       setAuditLogs(data.auditLogs || []);
-      setSingleKeyStatus(data.singleKeyStatus || data.providerKeys?.mistral || null);
       setProviderKeys(data.providerKeys || null);
       setVisitorStats(data.visitorStats || null);
       setColdStartReadiness(data.coldStartReadiness || null);
       setGeminiConfigured(Boolean(data.geminiConfigured || data.coldStartReadiness?.providers?.gemini?.configuredNow));
-      setMistralConfigured(Boolean(data.mistralConfigured || data.providerKeys?.mistral?.configured));
       setGroqConfigured(Boolean(data.groqConfigured || data.providerKeys?.groq?.configured));
-      setCloudflareConfigured(Boolean(data.cloudflareConfigured || data.providerKeys?.cloudflare?.configured));
       setExecutionLogs(data.executionLogs || []);
       if (Array.isArray(data.modelCatalog) && data.modelCatalog.length > 0) {
         setModelCatalog(data.modelCatalog);
@@ -668,7 +594,12 @@ export const AdminControlCenter: React.FC = () => {
       if (typeof data.config?.adaptiveLongTextThresholdChars === 'number') {
         setAdaptiveThresholdInput(data.config.adaptiveLongTextThresholdChars);
       }
-      if (data.config?.taskModels) setTaskModelsDraft(data.config.taskModels);
+      if (data.config?.taskModels) {
+        setTaskModelsDraft(data.config.taskModels);
+        const grading = data.config.taskModels.knowledge_analysis;
+        if (grading?.fallbackModel) setUnifiedFallbackModel(grading.fallbackModel);
+        if (typeof grading?.enableFallback === 'boolean') setUnifiedEnableFallback(grading.enableFallback);
+      }
       if (data.config?.rateLimitConfig) {
         setLimits(data.config.rateLimitConfig);
         setLimitDrafts(rateLimitConfigToDrafts(data.config.rateLimitConfig));
@@ -775,7 +706,7 @@ export const AdminControlCenter: React.FC = () => {
         fallbackModel: fallbackModelId,
         enableFallback: enableFb,
         oneTimeOverrideModel: null,
-        promptVersion: 'v4.2_3provider',
+        promptVersion: TASK_MODELS_SCHEMA_VERSION,
       };
     }
     setActiveModel(primaryModelId);
@@ -849,36 +780,6 @@ export const AdminControlCenter: React.FC = () => {
     }
   };
 
-  const handleSaveSingleKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingKey(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await authorizedFetch('/api/admin/provider-keys/mistral', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: newKeyLabel, apiKey: newRawKey }),
-      });
-      const data = await parseApiResponse<any>(res, 'Không thể lưu Mistral API key.');
-      if (data.providerKeys) setProviderKeys(data.providerKeys);
-      const mistralStatus = data.mistralStatus || data.singleKeyStatus || data.providerKeys?.mistral;
-      if (mistralStatus) setSingleKeyStatus(mistralStatus);
-      setMistralConfigured(Boolean(data.mistralConfigured ?? mistralStatus?.configured));
-      if (data.coldStartReadiness) setColdStartReadiness(data.coldStartReadiness);
-      setNewRawKey('');
-      setTestResult(null);
-      setNotice(
-        `Đã lưu & kích hoạt ngay Mistral AI API Key (${mistralStatus?.maskedKey || 'đã mã hóa'}). Để chạy 24/7 khi máy chủ tự ngủ/reset lúc Admin ngoại tuyến, hãy đặt thêm MISTRAL_API_KEY trong biến môi trường Vercel/Render.`
-      );
-      await loadAllAdminData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi lưu Mistral API key.');
-    } finally {
-      setSavingKey(false);
-    }
-  };
-
   const handleCopyEnvTemplate = async () => {
     const template = coldStartReadiness?.envTemplate;
     if (!template) return;
@@ -889,79 +790,6 @@ export const AdminControlCenter: React.FC = () => {
     } catch {
       setShowDeployGuide(true);
       setNotice('Không thể tự động sao chép vào clipboard. Hãy sao chép trực tiếp từ khung mẫu bên dưới.');
-    }
-  };
-
-  const handleTestKey = async (rawKeyOverride?: string) => {
-    setTestingKey(true);
-    setError(null);
-    try {
-      const res = await authorizedFetch('/api/admin/provider-keys/mistral/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(rawKeyOverride ? { apiKey: rawKeyOverride } : {}),
-      });
-      const data = await parseApiResponse<any>(res, 'Không thể kiểm tra Mistral API key.');
-      setTestResult(data);
-      if (data.providerKeys) setProviderKeys(data.providerKeys);
-      const mistralStatus = data.keyStatus || data.mistralStatus || data.providerKeys?.mistral;
-      if (mistralStatus) setSingleKeyStatus(mistralStatus);
-      if (rawKeyOverride && data.status === 'Connected') {
-        setNewRawKey('');
-        setNotice(data.message || 'Đã thử nghiệm thành công và tự động kích hoạt Mistral AI Key.');
-      }
-      await loadAllAdminData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi kiểm tra Mistral API key.');
-    } finally {
-      setTestingKey(false);
-    }
-  };
-
-  const handleClearAdminKey = async () => {
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await authorizedFetch('/api/admin/provider-keys/mistral', { method: 'DELETE' });
-      const data = await parseApiResponse<any>(res, 'Không thể xóa Mistral API key quản trị.');
-      if (data.providerKeys) setProviderKeys(data.providerKeys);
-      setSingleKeyStatus(data.mistralStatus || data.singleKeyStatus || null);
-      setTestResult(null);
-      setNotice('Đã gỡ Mistral AI key cấu hình trong Admin UI (hệ thống quay về biến MISTRAL_API_KEY của máy chủ nếu có).');
-      await loadAllAdminData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi xóa Mistral API key.');
-    }
-  };
-
-  const handleBearKeyAction = async (action: 'save' | 'test' | 'delete', useInput = false) => {
-    if (action === 'delete' && !window.confirm('Gỡ BearAPI Key quản trị? Hệ thống sẽ dùng BEAR_API_KEY nếu có.')) return;
-    setBearKeyAction(action);
-    setError('');
-    setNotice('');
-    try {
-      const res = await authorizedFetch(`/api/admin/provider-keys/bearapi${action === 'test' ? '/test' : ''}`, {
-        method: action === 'delete' ? 'DELETE' : 'POST',
-        ...(action === 'delete' ? {} : {
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ apiKey: action === 'save' || useInput ? bearRawKey : undefined }),
-        }),
-      });
-      const data = await parseApiResponse<any>(res, 'Không thể cập nhật BearAPI Key.');
-      if (data.providerKeys) setProviderKeys(data.providerKeys);
-      if (action === 'test') {
-        setBearTestResult(data);
-        if (data.ok && useInput) setBearRawKey('');
-      } else {
-        setBearTestResult(null);
-        setBearRawKey('');
-        setNotice(action === 'save' ? 'Đã lưu và kích hoạt BearAPI Key.' : 'Đã gỡ BearAPI Key Admin; dùng BEAR_API_KEY nếu có.');
-      }
-      await loadAllAdminData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể cập nhật BearAPI Key.');
-    } finally {
-      setBearKeyAction(null);
     }
   };
 
@@ -1008,24 +836,7 @@ export const AdminControlCenter: React.FC = () => {
           prev
             ? { ...prev, groq: data.keyStatus }
             : {
-                mistral: {
-                  configured: false,
-                  source: 'none',
-                  maskedKey: '',
-                  label: '',
-                  hasEnvFallbackKey: false,
-                  lastTestStatus: 'Untested',
-                },
                 groq: data.keyStatus,
-                cloudflare: {
-                  configured: false,
-                  source: 'none',
-                  maskedAccountId: '',
-                  maskedKey: '',
-                  label: '',
-                  hasEnvFallbackKey: false,
-                  lastTestStatus: 'Untested',
-                } as CloudflareKeyStatus,
               }
         );
       }
@@ -1055,108 +866,6 @@ export const AdminControlCenter: React.FC = () => {
       await loadAllAdminData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi gỡ Groq API Key.');
-    }
-  };
-
-  const handleSaveCloudflareKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingCfKey(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await authorizedFetch('/api/admin/provider-keys/cloudflare', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          label: cfKeyLabel,
-          accountId: cfAccountIdInput,
-          apiToken: cfApiTokenInput,
-        }),
-      });
-      const data = await parseApiResponse<any>(res, 'Không thể lưu thông tin Cloudflare Workers AI.');
-      if (data.providerKeys) setProviderKeys(data.providerKeys);
-      setCloudflareConfigured(Boolean(data.cloudflareConfigured ?? data.cloudflareStatus?.configured));
-      setCfAccountIdInput('');
-      setCfApiTokenInput('');
-      setCfTestResult(null);
-      setNotice(
-        'Đã lưu & kích hoạt ngay Cloudflare Workers AI. Để chạy 24/7 khi Vercel/Render reset lúc Admin ngoại tuyến, hãy đặt thêm CLOUDFLARE_ACCOUNT_ID và CLOUDFLARE_API_TOKEN trong biến môi trường máy chủ.'
-      );
-      await loadAllAdminData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi lưu thông tin Cloudflare.');
-    } finally {
-      setSavingCfKey(false);
-    }
-  };
-
-  const handleTestCloudflareKey = async (accountIdOverride?: string, apiTokenOverride?: string) => {
-    setTestingCfKey(true);
-    setError(null);
-    try {
-      const res = await authorizedFetch('/api/admin/provider-keys/cloudflare/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          accountIdOverride || apiTokenOverride
-            ? { accountId: accountIdOverride, apiToken: apiTokenOverride }
-            : {}
-        ),
-      });
-      const data = await parseApiResponse<any>(res, 'Không thể kiểm tra Cloudflare Workers AI.');
-      setCfTestResult(data);
-      if (data.keyStatus) {
-        setProviderKeys((prev) =>
-          prev
-            ? { ...prev, cloudflare: data.keyStatus }
-            : {
-                mistral: {
-                  configured: false,
-                  source: 'none',
-                  maskedKey: '',
-                  label: '',
-                  hasEnvFallbackKey: false,
-                  lastTestStatus: 'Untested',
-                },
-                groq: {
-                  configured: false,
-                  source: 'none',
-                  maskedKey: '',
-                  label: '',
-                  hasEnvFallbackKey: false,
-                  lastTestStatus: 'Untested',
-                },
-                cloudflare: data.keyStatus,
-              }
-        );
-      }
-      if ((accountIdOverride || apiTokenOverride) && data.status === 'Connected') {
-        setCfAccountIdInput('');
-        setCfApiTokenInput('');
-        setCloudflareConfigured(true);
-        setNotice(data.message || 'Đã thử nghiệm thành công và tự động kích hoạt Cloudflare Workers AI cho Kiểm định.');
-      }
-      await loadAllAdminData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi kiểm tra Cloudflare Workers AI.');
-    } finally {
-      setTestingCfKey(false);
-    }
-  };
-
-  const handleClearCloudflareKey = async () => {
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await authorizedFetch('/api/admin/provider-keys/cloudflare', { method: 'DELETE' });
-      const data = await parseApiResponse<any>(res, 'Không thể gỡ thông tin Cloudflare quản trị.');
-      if (data.providerKeys) setProviderKeys(data.providerKeys);
-      setCloudflareConfigured(Boolean(data.cloudflareConfigured));
-      setCfTestResult(null);
-      setNotice('Đã gỡ thông tin Cloudflare trong Admin UI (quay về biến môi trường máy chủ nếu có).');
-      await loadAllAdminData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi gỡ thông tin Cloudflare.');
     }
   };
 
@@ -2461,7 +2170,7 @@ export const AdminControlCenter: React.FC = () => {
                           enabled: !config.enabled,
                           maintenanceMessage,
                           disabledReason,
-                          activeModel,
+                          activeModel: undefined,
                         })
                       }
                     >
@@ -2497,7 +2206,7 @@ export const AdminControlCenter: React.FC = () => {
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                          AI chính dùng chung toàn hệ thống (Mistral · Groq · Cloudflare)
+                          AI chính dùng chung toàn hệ thống (Gemini và Groq)
                         </label>
                         <select
                           value={activeModel}
@@ -2531,7 +2240,7 @@ export const AdminControlCenter: React.FC = () => {
                         handlePatchAiConfig({
                           maintenanceMessage,
                           disabledReason,
-                          activeModel,
+                          activeModel: undefined,
                         })
                       }
                     >
@@ -2642,7 +2351,7 @@ export const AdminControlCenter: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 2: MODEL ROUTER (3-PROVIDER FREE STACK: MISTRAL · CLOUDFLARE · GROQ) */}
+          {/* TAB 2: MODEL ROUTER */}
           {tab === 'models' && taskModelsDraft && (
             <div className="space-y-6">
               <GlassSurface className="rounded-3xl p-6 space-y-5">
@@ -2652,7 +2361,7 @@ export const AdminControlCenter: React.FC = () => {
                       Điều phối AI Chính hãng &amp; Ngưỡng thích ứng
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                      Chuỗi điều phối chuẩn: <code className="font-mono">Google Gemini</code> → <code className="font-mono">Mistral AI</code> → <code className="font-mono">Groq</code> → <code className="font-mono">Cloudflare</code> (tùy chọn khi có key). Kiểm định &amp; OCR ưu tiên Gemini 4 Hydrogen, tự động dự phòng chéo khi quá tải.
+                      Kiểm định và OCR ưu tiên Gemini 4 Hydrogen. Groq đối soát và xử lý tác vụ nhanh.
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -2711,7 +2420,7 @@ export const AdminControlCenter: React.FC = () => {
                 <div className="rounded-2xl border border-[#E6ECF5] dark:border-[#1E293B] bg-[#F1F5FA]/80 dark:bg-[#0D1628] px-4 py-4 text-xs text-[#172033] dark:text-[#E6EFFC] space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="font-semibold">
-                      Cấu hình AI chính hãng &amp; Dự phòng tự động · Gemini → Mistral → Groq → Cloudflare
+                      Cấu hình Gemini và Groq
                     </p>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span
@@ -2727,19 +2436,6 @@ export const AdminControlCenter: React.FC = () => {
                       </span>
                       <span
                         className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-semibold ${
-                          mistralConfigured
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
-                        }`}
-                      >
-                        {mistralConfigured
-                          ? providerKeys?.mistral?.source === 'admin'
-                            ? 'Mistral AI: Đã bật (Key Admin)'
-                            : 'Mistral AI: Đã bật (MISTRAL_API_KEY)'
-                          : 'Mistral AI: Chưa cấu hình Key'}
-                      </span>
-                      <span
-                        className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-semibold ${
                           groqConfigured
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
                             : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
@@ -2750,19 +2446,6 @@ export const AdminControlCenter: React.FC = () => {
                             ? 'Groq Cloud: Đã bật (Key Admin)'
                             : 'Groq Cloud: Đã bật (GROQ_API_KEY)'
                           : 'Groq Cloud: Chưa cấu hình Key'}
-                      </span>
-                      <span
-                        className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-semibold ${
-                          cloudflareConfigured
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
-                        }`}
-                      >
-                        {cloudflareConfigured
-                          ? providerKeys?.cloudflare?.source === 'admin'
-                            ? 'Cloudflare AI: Đã bật (Key Admin)'
-                            : 'Cloudflare AI: Đã bật (Env máy chủ)'
-                          : 'Cloudflare AI: Chưa cấu hình Key'}
                       </span>
                       <button
                         type="button"
@@ -2836,49 +2519,18 @@ export const AdminControlCenter: React.FC = () => {
                     <button
                       type="button"
                       disabled={savingConfig}
-                      onClick={() =>
-                        handleApplyUnifiedAi(
-                          'mistral:mistral-small-latest',
-                          'groq:openai/gpt-oss-120b',
-                          true
-                        )
-                      }
-                      className="px-3 py-1.5 rounded-xl bg-[#2563EB] text-white text-[11px] font-semibold hover:bg-[#1746A2] transition-colors cursor-pointer"
+                      onClick={() => handlePatchAiConfig(
+                        { activeModel: UNIFIED_PRIMARY_MODEL, taskModels: DEFAULT_TASK_MODELS },
+                        'Đã áp dụng mặc định theo từng tác vụ.'
+                      )}
+                      className="text-xs font-semibold text-sky-700 dark:text-sky-300 underline"
                     >
-                      Khuyên dùng · Mistral Small + Dự phòng Groq GPT-OSS 120B
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingConfig}
-                      onClick={() =>
-                        handleApplyUnifiedAi(
-                          'groq:openai/gpt-oss-120b',
-                          'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-                          true
-                        )
-                      }
-                      className="px-3 py-1.5 rounded-xl glass-control text-[11px] font-semibold cursor-pointer"
-                    >
-                      Groq GPT-OSS 120B + Dự phòng Cloudflare Llama 70B
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingConfig}
-                      onClick={() =>
-                        handleApplyUnifiedAi(
-                          'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-                          'mistral:mistral-small-latest',
-                          true
-                        )
-                      }
-                      className="px-3 py-1.5 rounded-xl glass-control text-[11px] font-semibold cursor-pointer"
-                    >
-                      Cloudflare Llama 3.3 70B + Dự phòng Mistral Small
+                      Mặc định theo từng tác vụ
                     </button>
                   </div>
 
                   <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Pipeline 3-Provider tự động điều phối: <strong>Quét OCR</strong> dùng Groq Vision (<code className="font-mono text-[11px]">qwen/qwen3.8-27b</code>) + tinh chỉnh Cloudflare/Mistral Vision cho bài dài; <strong>Chấm điểm</strong> dùng Mistral Small + Cloudflare Llama 70B song song; <strong>Đối soát chéo</strong> luôn chạy nhà cung cấp khác (Groq GPT-OSS 20B / Ministral 8B / Cloudflare 8B) để tối ưu chất lượng và tránh chạm giới hạn 429.
+                    OCR dự phòng bằng Groq Qwen Vision. Chấm điểm và đối soát dùng Gemini 4 Hydrogen và Groq GPT-OSS 120B.
                   </p>
                 </div>
 
@@ -2913,15 +2565,9 @@ export const AdminControlCenter: React.FC = () => {
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                           {(Object.keys(AI_TASK_LABELS) as AiTaskType[]).map((taskKey) => {
-                            const row = taskModelsDraft[taskKey] || {
-                              defaultModel: 'mistral:mistral-small-latest',
-                              fallbackModel: 'groq:openai/gpt-oss-120b',
-                              enableFallback: true,
-                              oneTimeOverrideModel: null,
-                              promptVersion: 'v4.2_3provider',
-                            };
+                            const row = taskModelsDraft[taskKey] || DEFAULT_TASK_MODELS[taskKey];
                             const overrideDraft =
-                              overrideSelection[taskKey] ?? row.oneTimeOverrideModel ?? 'mistral:mistral-small-latest';
+                              overrideSelection[taskKey] ?? row.oneTimeOverrideModel ?? row.defaultModel;
                             return (
                               <tr key={taskKey} className="align-middle">
                                 <td className="py-3 pr-3">
@@ -3207,10 +2853,7 @@ export const AdminControlCenter: React.FC = () => {
                       </thead>
                       <tbody className="divide-y divide-slate-200/50 dark:divide-slate-800/70">
                         {[
-                          coldStartReadiness.providers.mistral,
                           coldStartReadiness.providers.groq,
-                          ...(coldStartReadiness.providers.bearapi ? [coldStartReadiness.providers.bearapi] : []),
-                          coldStartReadiness.providers.cloudflare,
                         ].filter(Boolean).map((item) => {
                           const isActiveProvider = coldStartReadiness.activeProvider === item.provider;
                           return (
@@ -3300,8 +2943,8 @@ export const AdminControlCenter: React.FC = () => {
                           <strong>Environment → Add Environment Variable</strong> (trên Render).
                         </li>
                         <li>
-                          Thêm ít nhất khóa AI chính (<code className="font-mono">MISTRAL_API_KEY</code>,{' '}
-                          <code className="font-mono">GROQ_API_KEY</code> hoặc cặp Cloudflare Workers AI) cùng 1 chuỗi bí mật ngẫu nhiên 32+ ký tự cho{' '}
+                          Thêm ít nhất một khóa AI (<code className="font-mono">GEMINI_API_KEY</code> hoặc{' '}
+                          <code className="font-mono">GROQ_API_KEY</code>) cùng 1 chuỗi bí mật ngẫu nhiên 32+ ký tự cho{' '}
                           <code className="font-mono">KEY_ENCRYPTION_SECRET</code>.
                         </li>
                         <li>
@@ -3315,177 +2958,6 @@ export const AdminControlCenter: React.FC = () => {
                   )}
                 </GlassSurface>
               )}
-
-              {/* MISTRAL AI FREE KEY (IN-WEB SUPER ADMIN) */}
-              <GlassSurface className="rounded-3xl p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display text-base font-bold text-[#16243E] dark:text-[#E6EFFC]">
-                      API Key Mistral AI Free (Chấm chính, Kiểm định &amp; Vision dự phòng)
-                    </h2>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                      Ghi đè nhanh ngay lập tức trong phiên chạy (lưu mã hóa AES-256-GCM trên <code className="font-mono">adminSecrets/mistral</code>). Để bền vững 24/7 khi Vercel/Render reset lúc Admin ngoại tuyến, hãy đặt thêm biến <code className="font-mono">MISTRAL_API_KEY</code> trên máy chủ.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <WaterRippleButton
-                      size="sm"
-                      variant="secondary"
-                      disabled={testingKey || !(providerKeys?.mistral?.configured ?? singleKeyStatus?.configured)}
-                      onClick={() => handleTestKey()}
-                    >
-                      {testingKey ? 'Đang kiểm tra...' : 'Test Mistral Key đang dùng'}
-                    </WaterRippleButton>
-                    {(providerKeys?.mistral?.source ?? singleKeyStatus?.source) === 'admin' && (
-                      <button
-                        type="button"
-                        onClick={handleClearAdminKey}
-                        className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-100 cursor-pointer"
-                      >
-                        Gỡ Mistral Key Admin
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="glass-panel-subtle rounded-2xl p-4 text-xs grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <p className="text-slate-500 dark:text-slate-400">Trạng thái hiện tại</p>
-                    <p
-                      className={`font-semibold mt-0.5 ${
-                        (providerKeys?.mistral?.configured ?? singleKeyStatus?.configured)
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-rose-700 dark:text-rose-400'
-                      }`}
-                    >
-                      {(providerKeys?.mistral?.configured ?? singleKeyStatus?.configured)
-                        ? (providerKeys?.mistral?.source ?? singleKeyStatus?.source) === 'admin'
-                          ? 'Đang dùng Key của Quản trị viên'
-                          : 'Đang dùng biến MISTRAL_API_KEY của máy chủ'
-                        : 'Chưa có Mistral API Key'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500 dark:text-slate-400">Mã nhận diện (đã che)</p>
-                    <p className="font-mono font-semibold mt-0.5">
-                      {providerKeys?.mistral?.maskedKey || singleKeyStatus?.maskedKey || '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500 dark:text-slate-400">Kiểm tra gần nhất</p>
-                    <p className="font-semibold mt-0.5">
-                      {providerKeys?.mistral?.lastTestStatus || singleKeyStatus?.lastTestStatus || 'Untested'}
-                    </p>
-                  </div>
-                </div>
-
-                {testResult && (
-                  <div
-                    className={`rounded-xl border p-3.5 text-xs ${
-                      testResult.status === 'Connected'
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
-                        : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
-                    }`}
-                  >
-                    <strong>Kết quả kiểm tra ({testResult.status}):</strong> {testResult.message}
-                  </div>
-                )}
-
-                <form onSubmit={handleSaveSingleKey} className="space-y-4 pt-2 border-t border-sky-200/60 dark:border-slate-700/70">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Tên gợi nhớ (tùy chọn)
-                      </label>
-                      <input
-                        type="text"
-                        value={newKeyLabel}
-                        onChange={(e) => setNewKeyLabel(e.target.value)}
-                        placeholder="Ví dụ: Mistral AI Free Production"
-                        className={INPUT_CLASS}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Mistral AI API Key mới
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        value={newRawKey}
-                        onChange={(e) => setNewRawKey(e.target.value)}
-                        placeholder="Dán Mistral API Key từ console.mistral.ai..."
-                        className={`${INPUT_CLASS} font-mono`}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3">
-                    <WaterRippleButton type="submit" disabled={savingKey}>
-                      {savingKey ? 'Đang lưu...' : 'Lưu & Áp dụng ngay lập tức'}
-                    </WaterRippleButton>
-                    <button
-                      type="button"
-                      disabled={testingKey || !newRawKey.trim()}
-                      onClick={() => handleTestKey(newRawKey)}
-                      className="px-4 py-2 rounded-xl glass-control text-xs font-semibold disabled:opacity-45 cursor-pointer"
-                    >
-                      Thử nghiệm key đang nhập
-                    </button>
-                  </div>
-                </form>
-              </GlassSurface>
-
-              {/* BEARAPI KEY (IN-WEB SUPER ADMIN) */}
-              <GlassSurface className="rounded-3xl p-6 space-y-4">
-                <div>
-                  <h2 className="font-display text-base font-bold text-[#16243E] dark:text-[#E6EFFC]">BearAPI Key</h2>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                    Chỉ cần API key; model và mức suy luận được chọn tự động. Khóa Admin được mã hóa AES-256-GCM tại <code className="font-mono">adminSecrets/bearapi</code> khi có <code className="font-mono">KEY_ENCRYPTION_SECRET</code>; nếu chưa có, khóa chỉ lưu trong RAM.
-                    Đặt <code className="font-mono">BEAR_API_KEY</code> trên máy chủ để dự phòng khi khởi động lại.
-                  </p>
-                </div>
-                <div className="glass-panel-subtle rounded-2xl p-4 text-xs grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div><p className="text-slate-500 dark:text-slate-400">Trạng thái / nguồn</p>
-                    <p className="font-semibold mt-0.5">{providerKeys?.bearapi?.configured
-                      ? providerKeys.bearapi.source === 'admin' ? 'Đang dùng Key Admin' : 'Đang dùng BEAR_API_KEY'
-                      : 'Chưa cấu hình'}</p></div>
-                  <div><p className="text-slate-500 dark:text-slate-400">Mã nhận diện (đã che)</p>
-                    <p className="font-mono font-semibold mt-0.5">{providerKeys?.bearapi?.maskedKey || '—'}</p></div>
-                  <div><p className="text-slate-500 dark:text-slate-400">Kiểm tra gần nhất</p>
-                    <p className="font-semibold mt-0.5">{providerKeys?.bearapi?.lastTestStatus || 'Untested'}</p></div>
-                </div>
-                {(bearTestResult || providerKeys?.bearapi?.lastTestMessage) && (
-                  <p role="status" className="glass-panel-subtle rounded-xl p-3 text-xs">
-                    {bearTestResult ? `${bearTestResult.status}: ${bearTestResult.message}` : providerKeys?.bearapi?.lastTestMessage}
-                  </p>
-                )}
-                <form onSubmit={(e) => { e.preventDefault(); void handleBearKeyAction('save'); }} className="space-y-3">
-                  <label htmlFor="bear-api-key" className="block text-xs font-medium text-slate-700 dark:text-slate-300">BearAPI Key mới</label>
-                  <input id="bear-api-key" type="password" autoComplete="new-password" required
-                    value={bearRawKey} onChange={(e) => setBearRawKey(e.target.value)}
-                    placeholder="Dán BearAPI key" className={`${INPUT_CLASS} font-mono`} disabled={bearKeyAction !== null} />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <WaterRippleButton type="submit" size="sm" disabled={bearKeyAction !== null || !bearRawKey.trim()}>
-                      {bearKeyAction === 'save' ? 'Đang lưu...' : 'Lưu & áp dụng ngay'}
-                    </WaterRippleButton>
-                    <WaterRippleButton type="button" size="sm" variant="secondary"
-                      disabled={bearKeyAction !== null || !bearRawKey.trim()} onClick={() => void handleBearKeyAction('test', true)}>
-                      Thử key đang nhập
-                    </WaterRippleButton>
-                    <WaterRippleButton type="button" size="sm" variant="secondary"
-                      disabled={bearKeyAction !== null || !providerKeys?.bearapi?.configured} onClick={() => void handleBearKeyAction('test')}>
-                      {bearKeyAction === 'test' ? 'Đang kiểm tra...' : 'Test key đang dùng'}
-                    </WaterRippleButton>
-                    {providerKeys?.bearapi?.source === 'admin' && (
-                      <button type="button" disabled={bearKeyAction !== null} onClick={() => void handleBearKeyAction('delete')}
-                        className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold disabled:opacity-45 cursor-pointer">
-                        {bearKeyAction === 'delete' ? 'Đang gỡ...' : 'Gỡ Key Admin'}
-                      </button>
-                    )}
-                  </div>
-                </form>
-              </GlassSurface>
 
               {/* GROQ CLOUD FREE KEY (IN-WEB SUPER ADMIN) */}
               <GlassSurface className="rounded-3xl p-6 space-y-4">
@@ -3609,141 +3081,6 @@ export const AdminControlCenter: React.FC = () => {
                       className="px-4 py-2 rounded-xl glass-control text-xs font-semibold disabled:opacity-45 cursor-pointer"
                     >
                       Thử nghiệm Groq Key đang nhập
-                    </button>
-                  </div>
-                </form>
-              </GlassSurface>
-
-              {/* CLOUDFLARE WORKERS AI CREDENTIALS (IN-WEB SUPER ADMIN) */}
-              <GlassSurface className="rounded-3xl p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display text-base font-bold text-[#16243E] dark:text-[#E6EFFC]">
-                      Cloudflare Workers AI Free (Account ID &amp; API Token — Tầng dự phòng thứ 3)
-                    </h2>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                      Dùng để thử nghiệm hoặc ghi đè nhanh (lưu mã hóa trên <code className="font-mono">adminSecrets/cloudflare</code> cho Super Admin). Để tầng dự phòng này tự sống lại <strong>24/7 khi Vercel/Render reset</strong>, hãy đặt thêm <code className="font-mono">CLOUDFLARE_ACCOUNT_ID</code> và <code className="font-mono">CLOUDFLARE_API_TOKEN</code> trên máy chủ.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <WaterRippleButton
-                      size="sm"
-                      variant="secondary"
-                      disabled={testingCfKey || !providerKeys?.cloudflare?.configured}
-                      onClick={() => handleTestCloudflareKey()}
-                    >
-                      {testingCfKey ? 'Đang kiểm tra...' : 'Test Cloudflare đang dùng'}
-                    </WaterRippleButton>
-                    {providerKeys?.cloudflare?.source === 'admin' && (
-                      <button
-                        type="button"
-                        onClick={handleClearCloudflareKey}
-                        className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-100 cursor-pointer"
-                      >
-                        Gỡ Cloudflare Key Admin
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="glass-panel-subtle rounded-2xl p-4 text-xs grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <p className="text-slate-500 dark:text-slate-400">Trạng thái hiện tại</p>
-                    <p
-                      className={`font-semibold mt-0.5 ${
-                        providerKeys?.cloudflare?.configured
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-amber-700 dark:text-amber-400'
-                      }`}
-                    >
-                      {providerKeys?.cloudflare?.configured
-                        ? providerKeys.cloudflare.source === 'admin'
-                          ? 'Đang dùng Cloudflare Key của Quản trị viên'
-                          : 'Đang dùng biến CLOUDFLARE_* của máy chủ'
-                        : 'Chưa cấu hình Cloudflare AI'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500 dark:text-slate-400">Account ID / API Token (đã che)</p>
-                    <p className="font-mono font-semibold mt-0.5">
-                      {providerKeys?.cloudflare?.configured
-                        ? `${providerKeys.cloudflare.maskedAccountId || '—'} · ${providerKeys.cloudflare.maskedKey || '—'}`
-                        : '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500 dark:text-slate-400">Kiểm tra gần nhất</p>
-                    <p className="font-semibold mt-0.5">
-                      {providerKeys?.cloudflare?.lastTestStatus || 'Untested'}
-                    </p>
-                  </div>
-                </div>
-
-                {cfTestResult && (
-                  <div
-                    className={`rounded-xl border p-3.5 text-xs ${
-                      cfTestResult.status === 'Connected'
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
-                        : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
-                    }`}
-                  >
-                    <strong>Kết quả kiểm tra Cloudflare ({cfTestResult.status}):</strong> {cfTestResult.message}
-                  </div>
-                )}
-
-                <form onSubmit={handleSaveCloudflareKey} className="space-y-4 pt-2 border-t border-sky-200/60 dark:border-slate-700/70">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Tên gợi nhớ (tùy chọn)
-                      </label>
-                      <input
-                        type="text"
-                        value={cfKeyLabel}
-                        onChange={(e) => setCfKeyLabel(e.target.value)}
-                        placeholder="Ví dụ: Cloudflare Workers AI"
-                        className={INPUT_CLASS}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Cloudflare Account ID
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={cfAccountIdInput}
-                        onChange={(e) => setCfAccountIdInput(e.target.value)}
-                        placeholder="32 ký tự hex trong Cloudflare Dashboard"
-                        className={`${INPUT_CLASS} font-mono`}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Cloudflare API Token (Workers AI)
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        value={cfApiTokenInput}
-                        onChange={(e) => setCfApiTokenInput(e.target.value)}
-                        placeholder="Dán Workers AI API Token vào đây"
-                        className={`${INPUT_CLASS} font-mono`}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3">
-                    <WaterRippleButton type="submit" disabled={savingCfKey}>
-                      {savingCfKey ? 'Đang lưu...' : 'Lưu Cloudflare & Áp dụng ngay'}
-                    </WaterRippleButton>
-                    <button
-                      type="button"
-                      disabled={testingCfKey || !cfAccountIdInput.trim() || !cfApiTokenInput.trim()}
-                      onClick={() => handleTestCloudflareKey(cfAccountIdInput, cfApiTokenInput)}
-                      className="px-4 py-2 rounded-xl glass-control text-xs font-semibold disabled:opacity-45 cursor-pointer"
-                    >
-                      Thử nghiệm Cloudflare đang nhập
                     </button>
                   </div>
                 </form>

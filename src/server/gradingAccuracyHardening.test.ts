@@ -9,7 +9,7 @@ import { executeGeminiChatCompletion } from './geminiProvider.js';
 import { sanitizeStrongModelForTask } from './modelRouter.js';
 import {
   GROQ_GRADE_FALLBACK_MODEL,
-  MISTRAL_VERIFY_MODEL,
+  GEMINI_STRONG_VERIFY_MODEL,
   selectCrossProviderVerifierModel,
 } from '../core/adaptiveApiPlan.js';
 
@@ -75,7 +75,7 @@ test('Does not skip runVerifySlice when all claims are CORRECT and coverageItems
   assert.equal(decisionMissing.shouldRun, true);
   assert.equal(decisionMissing.allClaimsCorrectWithCoverageGap, true);
 
-  // Cross-provider verifier selection when Gemini graded -> Groq 120B first, Mistral Large fallback
+  // Cross-provider verifier selection when Gemini graded -> Groq 120B first, Hydrogen fallback
   const verifierChoice = selectCrossProviderVerifierModel({
     gradedByProvider: 'gemini',
     gradedByProviders: ['gemini'],
@@ -83,13 +83,11 @@ test('Does not skip runVerifySlice when all claims are CORRECT and coverageItems
     configuredProviders: {
       gemini: true,
       groq: true,
-      mistral: true,
-      cloudflare: true,
     },
   });
   assert.equal(verifierChoice.primaryProvider, 'groq');
   assert.equal(verifierChoice.primaryModel, GROQ_GRADE_FALLBACK_MODEL);
-  assert.equal(verifierChoice.fallbackModel, MISTRAL_VERIFY_MODEL);
+  assert.equal(verifierChoice.fallbackModel, GEMINI_STRONG_VERIFY_MODEL);
 });
 
 test('Strong-model guard upgrades weak models and blocks flash-lite fallback with 429 single-retry backoff', async () => {
@@ -102,8 +100,8 @@ test('Strong-model guard upgrades weak models and blocks flash-lite fallback wit
     'groq:openai/gpt-oss-120b'
   );
   assert.equal(
-    sanitizeStrongModelForTask('knowledge_analysis', 'mistral:mistral-small-latest'),
-    'mistral:mistral-large-latest'
+    sanitizeStrongModelForTask('knowledge_analysis', 'gemini:gemini-3.1-flash-lite'),
+    'gemini:gemini-4-hydrogen'
   );
 
   const originalFetch = globalThis.fetch;

@@ -11,8 +11,11 @@ import {
   type RoutedAttemptTrace,
 } from './modelRouter.js';
 import type { SystemAiConfig } from '../core/types.js';
+import { getAuthoritativeAiConfigSnapshot, mergeTaskModels, updateAuthoritativeAiConfig } from './aiGuardService.js';
+import { llmDeadline, MIN_HOP_MS } from './llmAttempt.js';
+import { DocumentExtractionService } from './geminiPipeline.js';
 
-function createBaseConfig(primary = 'mistral:mistral-small-latest', fallback = 'groq:openai/gpt-oss-120b'): SystemAiConfig {
+function createBaseConfig(primary = 'gemini:gemini-4-hydrogen', fallback = 'groq:openai/gpt-oss-120b'): SystemAiConfig {
   const taskModels = { ...DEFAULT_TASK_MODELS };
   for (const key of Object.keys(taskModels) as Array<keyof typeof taskModels>) {
     taskModels[key] = {
@@ -45,44 +48,111 @@ function createBaseConfig(primary = 'mistral:mistral-small-latest', fallback = '
   };
 }
 
-test('classifyProviderFailure detects Mistral HTTP 402 subscription errors for billing cooldown', () => {
+test('legacy unified routes and retired providers reset to task defaults without mutating saved settings', () => {
+  const saved = createBaseConfig('gemini:gemini-3.6-flash').taskModels;
+  assert.equal(Object.keys(saved).length, 11);
+  for (const task of Object.values(saved)) task.promptVersion = 'v8.1_gemini4_hydrogen';
+  assert.deepEqual(mergeTaskModels(DEFAULT_TASK_MODELS, saved, true), DEFAULT_TASK_MODELS);
+  assert.equal(saved.claim_validation.defaultModel, 'gemini:gemini-3.6-flash');
+
+  for (const id of ['mistral:mistral-small-latest', 'bear:legacy', 'cf:@cf/legacy']) {
+    for (const field of ['defaultModel', 'fallbackModel', 'oneTimeOverrideModel']) {
+      const current = { ...DEFAULT_TASK_MODELS, claim_validation: {
+        ...DEFAULT_TASK_MODELS.claim_validation, [field]: id, enableFallback: false,
+      } };
+      assert.deepEqual(mergeTaskModels(DEFAULT_TASK_MODELS, current, true), DEFAULT_TASK_MODELS);
+    }
+  }
+  const custom = { ...DEFAULT_TASK_MODELS, quiz_generation: {
+    ...DEFAULT_TASK_MODELS.quiz_generation, defaultModel: 'gemini:gemini-3.6-flash',
+  } };
+  assert.deepEqual(mergeTaskModels(DEFAULT_TASK_MODELS, custom, true), custom);
+});
+
+test('a maintenance patch from an older admin client preserves the per-task routes', async () => {
+  const before = getAuthoritativeAiConfigSnapshot();
+  const updated = await updateAuthoritativeAiConfig({
+    activeModel: before.activeModel, maintenanceMessage: before.maintenanceMessage, enabled: before.enabled,
+  }, 'test', 'admin@example.test', '');
+  assert.deepEqual(updated.taskModels, before.taskModels);
+  assert.equal(updated.taskModels.claim_validation.defaultModel, 'groq:openai/gpt-oss-120b');
+});
+
+test('Hydrogen timeout reserves a Groq hop; an exhausted deadline skips retry and fallback', async (t) => {
+  const { GEMINI_API_KEY, GROQ_API_KEY } = process.env;
+  process.env.GEMINI_API_KEY = 'test_gemini_budget';
+  process.env.GROQ_API_KEY = 'gsk_test_budget';
+  clearProviderCooldown();
+  t.after(() => {
+    if (GEMINI_API_KEY === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = GEMINI_API_KEY;
+    if (GROQ_API_KEY === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = GROQ_API_KEY;
+    clearProviderCooldown();
+  });
+  const opts = { taskType: 'knowledge_analysis' as const, config: createBaseConfig(),
+    bypassCache: true, overallTimeoutMs: 4_000 };
+  const calls: string[] = [];
+  const result = await executeRoutedAiTask({ ...opts, runWithModel: async (model) => {
+    calls.push(model);
+    const hop = llmDeadline.getStore()!;
+    if (model.startsWith('gemini:')) {
+      return new Promise<never>((_, reject) => {
+        hop.signal.addEventListener('abort', () => reject(new Error('timed out')), { once: true });
+      });
+    }
+    assert.ok(hop.deadline - Date.now() >= MIN_HOP_MS);
+    return { ok: true };
+  } });
+  assert.equal(result.usedFallback, true);
+  assert.deepEqual(calls, ['gemini:gemini-4-hydrogen', 'groq:openai/gpt-oss-120b']);
+
+  const start = Date.now();
+  const clock = t.mock.method(Date, 'now', () => start);
+  const exhausted: string[] = [];
+  await assert.rejects(executeRoutedAiTask({ ...opts, taskType: 'subject_classification',
+    config: { ...opts.config, taskModels: DEFAULT_TASK_MODELS }, primary429RetryBackoffMs: 10,
+    runWithModel: async (model) => {
+      exhausted.push(model);
+      clock.mock.mockImplementation(() => start + opts.overallTimeoutMs - 178);
+      throw new Error('429 RESOURCE_EXHAUSTED');
+    },
+  }));
+  assert.deepEqual(exhausted, ['groq:openai/gpt-oss-20b']);
+});
+
+test('classifyProviderFailure detects Gemini HTTP 402 subscription errors for billing cooldown', () => {
   const c1 = classifyProviderFailure(
-    new Error('Mistral 402 MISTRAL_BILLING_REQUIRED (mistral-small-latest): You need a subscription to access this API.')
+    new Error('Gemini 402 PROVIDER_BILLING_REQUIRED (gemini-4-hydrogen): You need a subscription to access this API.')
   );
-  assert.equal(c1.code, 'MISTRAL_BILLING_REQUIRED');
+  assert.equal(c1.code, 'PROVIDER_BILLING_REQUIRED');
   assert.equal(c1.shouldCooldown, true);
   assert.equal(c1.cooldownStatus, 'billing_blocked');
 
   const c2 = classifyProviderFailure(
-    new Error('Mistral HTTP 402 (mistral-small-latest): You need a subscription to access this API.')
+    new Error('Gemini HTTP 402 (gemini-4-hydrogen): You need a subscription to access this API.')
   );
-  assert.equal(c2.code, 'MISTRAL_BILLING_REQUIRED');
+  assert.equal(c2.code, 'PROVIDER_BILLING_REQUIRED');
   assert.equal(c2.shouldCooldown, true);
 
-  const c3 = classifyProviderFailure(new Error('Mistral 429 RESOURCE_EXHAUSTED (mistral-small-latest): rate limit'));
+  const c3 = classifyProviderFailure(new Error('Gemini 429 RESOURCE_EXHAUSTED (gemini-4-hydrogen): rate limit'));
   assert.equal(c3.code, 'PROVIDER_QUOTA_EXCEEDED');
   assert.equal(c3.shouldCooldown, false);
 });
 
-test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly, and Quiz falls back from Groq to Gemini 3.6 Flash', async () => {
+test('Hydrogen fails over to Groq 120B for text and Qwen for images; quiz uses Flash Lite without Groq', async (t) => {
   const prevGemini = process.env.GEMINI_API_KEY;
-  const prevMistral = process.env.MISTRAL_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
-  const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
 
   process.env.GEMINI_API_KEY = 'gemini_unit_test_key_123456';
-  process.env.MISTRAL_API_KEY = 'mistral_free_key_123456';
   process.env.GROQ_API_KEY = 'gsk_free_key_123456';
-  delete process.env.CLOUDFLARE_ACCOUNT_ID;
-  delete process.env.CLOUDFLARE_API_TOKEN;
 
   clearProviderCooldown();
   clearAiResponseCache();
 
   try {
-    // 1) Kiểm định (knowledge_analysis): Gemini -> Groq 120B / Mistral Large strong-only failover
-    const cfg = createBaseConfig('gemini:gemini-3.8-flash', 'groq:openai/gpt-oss-120b');
+    // Knowledge analysis: Hydrogen -> Groq 120B.
+    const cfg = createBaseConfig('gemini:gemini-4-hydrogen', 'groq:openai/gpt-oss-120b');
     const calledGrade: string[] = [];
 
     const gradeRes = await executeRoutedAiTask({
@@ -91,23 +161,35 @@ test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly, and Quiz fal
       bypassCache: true,
       runWithModel: async (modelId) => {
         calledGrade.push(modelId);
-        if (modelId === 'gemini:gemini-3.8-flash') {
-          throw new Error('503 UNAVAILABLE (Gemini gemini-3.8-flash): Gemini trả về phản hồi rỗng.');
-        }
-        if (modelId === 'groq:openai/gpt-oss-120b') {
-          throw new Error('Groq 429 RESOURCE_EXHAUSTED (openai/gpt-oss-120b): busy');
+        if (modelId === 'gemini:gemini-4-hydrogen') {
+          throw new Error('503 UNAVAILABLE (Gemini gemini-4-hydrogen): Gemini trả về phản hồi rỗng.');
         }
         return { ok: true, used: modelId };
       },
     });
 
     assert.equal(gradeRes.usedFallback, true);
-    assert.equal(gradeRes.actualModel, 'mistral:mistral-large-latest');
+    assert.equal(gradeRes.actualModel, 'groq:openai/gpt-oss-120b');
     assert.deepEqual(calledGrade, [
-      'gemini:gemini-3.8-flash',
+      'gemini:gemini-4-hydrogen',
       'groq:openai/gpt-oss-120b',
-      'mistral:mistral-large-latest',
     ]);
+
+    const visionModels: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+      const { model } = JSON.parse(String(init?.body));
+      visionModels.push(model);
+      if (model === 'gemini-4-hydrogen') return new Response('unavailable', { status: 503 });
+      const content = JSON.stringify({ rawText: 'Sample text for OCR', ocrConfidence: 0.95 });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+    });
+    const pages = await DocumentExtractionService.extractFromImageBuffers(
+      [{ buffer: Buffer.from('mock image'), mimeType: 'image/png', originalName: 'page.png' }],
+      { promptTokens: 0, candidateTokens: 0, totalTokens: 0 },
+      { config: { ...cfg, taskModels: DEFAULT_TASK_MODELS } }
+    );
+    assert.deepEqual(visionModels, ['gemini-4-hydrogen', 'qwen/qwen3.8-27b']);
+    assert.equal(pages[0].rawText, 'Sample text for OCR');
 
     // 2) Quiz generation: uses Groq first when configured
     const hybridCfg: SystemAiConfig = {
@@ -127,9 +209,8 @@ test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly, and Quiz fal
     assert.equal(quizFreeRes.actualModel.startsWith('groq:'), true);
     assert.equal(calledQuizFree.length, 1);
 
-    // 3) When GROQ_API_KEY is unset, Quiz falls back cleanly to gemini:gemini-3.6-flash
+    // 3) When GROQ_API_KEY is unset, Quiz falls back cleanly to gemini:gemini-3.1-flash-lite
     delete process.env.GROQ_API_KEY;
-    delete process.env.MISTRAL_API_KEY;
     const calledQuizGeminiFallback: string[] = [];
     const quizFallbackRes = await executeRoutedAiTask({
       taskType: 'quiz_generation',
@@ -140,42 +221,30 @@ test('Official trio (Gemini -> Mistral -> Groq) fails over cleanly, and Quiz fal
         return { ok: true, used: modelId };
       },
     });
-    assert.equal(quizFallbackRes.actualModel, 'gemini:gemini-3.6-flash');
-    assert.deepEqual(calledQuizGeminiFallback, ['gemini:gemini-3.6-flash']);
+    assert.equal(quizFallbackRes.actualModel, 'gemini:gemini-3.1-flash-lite');
+    assert.deepEqual(calledQuizGeminiFallback, ['gemini:gemini-3.1-flash-lite']);
 
     const snap = getProviderHealthSnapshot();
     assert.equal(snap.gemini.configured, true);
-    assert.equal(snap.mistral.configured, false);
+    assert.deepEqual(Object.keys(snap).sort(), ['gemini', 'groq']);
     assert.equal(snap.groq.configured, false);
-    assert.equal(snap.cloudflare.configured, false);
   } finally {
     clearProviderCooldown();
     clearAiResponseCache();
     if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemini;
-    if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
-    else process.env.MISTRAL_API_KEY = prevMistral;
     if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
     else process.env.GROQ_API_KEY = prevGroq;
-    if (prevCfAcc === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
-    else process.env.CLOUDFLARE_ACCOUNT_ID = prevCfAcc;
-    if (prevCfTok === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
-    else process.env.CLOUDFLARE_API_TOKEN = prevCfTok;
   }
 });
 
-test('Mistral 402 auto-fails over to Groq, cools down Mistral, and bypasses Mistral until reset', async () => {
+test('Gemini 402 auto-fails over to Groq, cools down Gemini, and bypasses Gemini until reset', async () => {
   const prevGemini = process.env.GEMINI_API_KEY;
-  const prevMistral = process.env.MISTRAL_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
-  const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
 
   delete process.env.GEMINI_API_KEY;
-  process.env.MISTRAL_API_KEY = 'mistral_test_key_for_unit_test_123456';
+  process.env.GEMINI_API_KEY = 'gemini_test_key_for_unit_test_123456';
   process.env.GROQ_API_KEY = 'gsk_test_key_for_unit_test_1234567890';
-  delete process.env.CLOUDFLARE_ACCOUNT_ID;
-  delete process.env.CLOUDFLARE_API_TOKEN;
 
   clearProviderCooldown();
   clearAiResponseCache();
@@ -192,7 +261,7 @@ test('Mistral 402 auto-fails over to Groq, cools down Mistral, and bypasses Mist
         calledModelsRun1.push(modelId);
         if (!modelId.startsWith('groq:')) {
           throw new Error(
-            'Mistral 402 MISTRAL_BILLING_REQUIRED (mistral-small-latest): You need a subscription to access this API.'
+            'Gemini 402 PROVIDER_BILLING_REQUIRED (gemini-4-hydrogen): You need a subscription to access this API.'
           );
         }
         return { ok: true, used: modelId };
@@ -202,12 +271,12 @@ test('Mistral 402 auto-fails over to Groq, cools down Mistral, and bypasses Mist
     assert.equal(firstResult.usedFallback, true);
     assert.ok(firstResult.actualModel.startsWith('groq:'));
     assert.equal(calledModelsRun1.length, 2);
-    assert.equal(isProviderCoolingDown('mistral'), true);
+    assert.equal(isProviderCoolingDown('gemini'), true);
     const snapshot = getProviderHealthSnapshot();
-    assert.equal(snapshot.mistral.status, 'billing_blocked');
+    assert.equal(snapshot.gemini.status, 'billing_blocked');
     assert.equal(snapshot.groq.status, 'healthy');
 
-    // Second request must route directly to Groq without calling Mistral again
+    // Second request must route directly to Groq without calling Gemini again
     const calledModelsRun2: string[] = [];
     const secondResult = await executeRoutedAiTask({
       taskType: 'knowledge_analysis',
@@ -223,9 +292,9 @@ test('Mistral 402 auto-fails over to Groq, cools down Mistral, and bypasses Mist
     assert.ok(calledModelsRun2[0].startsWith('groq:'));
     assert.ok(secondResult.actualModel.startsWith('groq:'));
 
-    // After Admin resets provider health, Mistral is eligible again
-    clearProviderCooldown('mistral');
-    assert.equal(isProviderCoolingDown('mistral'), false);
+    // After Admin resets provider health, Gemini is eligible again
+    clearProviderCooldown('gemini');
+    assert.equal(isProviderCoolingDown('gemini'), false);
     const calledModelsRun3: string[] = [];
     await executeRoutedAiTask({
       taskType: 'knowledge_analysis',
@@ -236,35 +305,24 @@ test('Mistral 402 auto-fails over to Groq, cools down Mistral, and bypasses Mist
         return { ok: true, used: modelId };
       },
     });
-    assert.equal(calledModelsRun3[0], 'mistral:mistral-large-latest');
+    assert.equal(calledModelsRun3[0], 'gemini:gemini-4-hydrogen');
   } finally {
     clearProviderCooldown();
     clearAiResponseCache();
     if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemini;
-    if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
-    else process.env.MISTRAL_API_KEY = prevMistral;
     if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
     else process.env.GROQ_API_KEY = prevGroq;
-    if (prevCfAcc === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
-    else process.env.CLOUDFLARE_ACCOUNT_ID = prevCfAcc;
-    if (prevCfTok === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
-    else process.env.CLOUDFLARE_API_TOKEN = prevCfTok;
   }
 });
 
 test('executeRoutedAiTask attaches multi-hop attemptTrace when all configured providers fail', async () => {
   const prevGemini = process.env.GEMINI_API_KEY;
-  const prevMistral = process.env.MISTRAL_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
-  const prevCfAcc = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
 
   delete process.env.GEMINI_API_KEY;
-  process.env.MISTRAL_API_KEY = 'mistral_test_key_for_unit_test_123456';
+  process.env.GEMINI_API_KEY = 'gemini_test_key_for_unit_test_123456';
   process.env.GROQ_API_KEY = 'gsk_test_key_for_unit_test_1234567890';
-  delete process.env.CLOUDFLARE_ACCOUNT_ID;
-  delete process.env.CLOUDFLARE_API_TOKEN;
 
   clearProviderCooldown();
   clearAiResponseCache();
@@ -282,7 +340,7 @@ test('executeRoutedAiTask attaches multi-hop attemptTrace when all configured pr
             throw new Error('Groq 401 API_KEY_INVALID (openai/gpt-oss-120b): Invalid API Key');
           }
           throw new Error(
-            'Mistral 402 MISTRAL_BILLING_REQUIRED (mistral-small-latest): You need a subscription to access this API.'
+            'Gemini 402 PROVIDER_BILLING_REQUIRED (gemini-4-hydrogen): You need a subscription to access this API.'
           );
         },
       });
@@ -293,8 +351,8 @@ test('executeRoutedAiTask attaches multi-hop attemptTrace when all configured pr
     assert.ok(caught);
     assert.ok(Array.isArray(caught.attemptTrace));
     assert.equal(caught.attemptTrace.length, 2);
-    assert.equal(caught.attemptTrace[0].provider, 'mistral');
-    assert.equal(caught.attemptTrace[0].errorCode, 'MISTRAL_BILLING_REQUIRED');
+    assert.equal(caught.attemptTrace[0].provider, 'gemini');
+    assert.equal(caught.attemptTrace[0].errorCode, 'PROVIDER_BILLING_REQUIRED');
     assert.equal(caught.attemptTrace[1].provider, 'groq');
     assert.equal(caught.attemptTrace[1].errorCode, 'PROVIDER_AUTH_ERROR');
   } finally {
@@ -302,13 +360,7 @@ test('executeRoutedAiTask attaches multi-hop attemptTrace when all configured pr
     clearAiResponseCache();
     if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemini;
-    if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY;
-    else process.env.MISTRAL_API_KEY = prevMistral;
     if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
     else process.env.GROQ_API_KEY = prevGroq;
-    if (prevCfAcc === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
-    else process.env.CLOUDFLARE_ACCOUNT_ID = prevCfAcc;
-    if (prevCfTok === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
-    else process.env.CLOUDFLARE_API_TOKEN = prevCfTok;
   }
 });

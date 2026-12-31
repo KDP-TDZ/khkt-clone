@@ -5,15 +5,6 @@ export const ADAPTIVE_LONG_TEXT_CHAR_THRESHOLD = ADAPTIVE_LONG_TEXT_WORD_THRESHO
 export const MIN_ADAPTIVE_THRESHOLD_CHARS = 300;
 export const MAX_ADAPTIVE_THRESHOLD_CHARS = 20000;
 
-export const MISTRAL_GRADE_MODEL = 'mistral:mistral-large-latest';
-export const MISTRAL_VERIFY_MODEL = 'mistral:mistral-large-latest';
-export const MISTRAL_VISION_MODEL = 'mistral:mistral-small-latest';
-
-export const CF_GRADE_MODEL = 'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-export const CF_VERIFY_MODEL = 'cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-export const CF_VERIFY_LIGHT_MODEL = 'cf:@cf/meta/llama-3.1-8b-instruct-fast';
-export const CF_VISION_MODEL = 'cf:@cf/qwen/qwen3.8-27b';
-
 export const GEMINI_STRONG_VERIFY_MODEL = 'gemini:gemini-4-hydrogen';
 
 export const GROQ_SCAN_VISION_MODEL = 'groq:qwen/qwen3.8-27b';
@@ -24,9 +15,6 @@ export const GROQ_GRADE_FALLBACK_MODEL = 'groq:openai/gpt-oss-120b';
 const WEAK_GRADING_MODEL_PATTERNS = [
   /flash-lite/i,
   /gpt-oss-20b/i,
-  /mistral-small/i,
-  /ministral-8b/i,
-  /ministral-3b/i,
   /llama-3\.1-8b/i,
   /qwen3\.8-27b/i,
   /qwen3-32b/i,
@@ -39,7 +27,6 @@ const WEAK_GRADING_MODEL_PATTERNS = [
 export function isWeakGradingOrVerifyModel(modelId: string | null | undefined): boolean {
   const clean = String(modelId || '').trim().toLowerCase();
   if (!clean) return false;
-  if (clean.startsWith('cf:') || clean.startsWith('@cf/')) return true;
   return WEAK_GRADING_MODEL_PATTERNS.some((re) => re.test(clean));
 }
 
@@ -73,10 +60,7 @@ export interface AdaptiveTextPageLike {
 
 export interface ConfiguredProvidersMap {
   gemini?: boolean;
-  bearapi?: boolean;
-  mistral: boolean;
   groq: boolean;
-  cloudflare: boolean;
 }
 
 export interface CoverageMergeCandidate {
@@ -694,14 +678,11 @@ export function selectSecondGraderModel(params: {
 }): { primaryModel: string; fallbackModel: string; primaryProvider: AiProviderId } {
   const { slot1Provider, configuredProviders } = params;
   const modelForGraderProvider = (p: AiProviderId): string => {
-    if (p === 'bearapi') return 'bear:gemini-4-neon';
     if (p === 'gemini') return GEMINI_STRONG_VERIFY_MODEL;
-    if (p === 'cloudflare') return CF_GRADE_MODEL;
-    if (p === 'groq') return GROQ_GRADE_FALLBACK_MODEL;
-    return MISTRAL_GRADE_MODEL;
+    return GROQ_GRADE_FALLBACK_MODEL;
   };
 
-  const preferredOrder: AiProviderId[] = ['groq', 'cloudflare', 'mistral', 'gemini', 'bearapi'];
+  const preferredOrder: AiProviderId[] = ['groq', 'gemini'];
   const crossConfigured = preferredOrder.filter(
     (p) => p !== slot1Provider && configuredProviders[p]
   );
@@ -736,23 +717,17 @@ export function selectSecondGraderModel(params: {
  */
 export function detectProviderIdFromModel(modelId: string): AiProviderId {
   const clean = String(modelId || '').trim().toLowerCase();
-  if (/^(bear|bearapi):/.test(clean)) return 'bearapi';
   if (clean.startsWith('gemini:') || clean.startsWith('gemini-')) {
     return 'gemini';
   }
   if (clean.startsWith('groq:')) return 'groq';
-  if (clean.startsWith('cf:') || clean.startsWith('cloudflare:') || clean.startsWith('@cf/')) {
-    return 'cloudflare';
-  }
-  return 'mistral';
+  return 'gemini';
 }
 
 /**
  * Select the primary and fallback Verification models enforcing:
  * 1. NEVER reuse the provider that graded this part whenever >= 2 providers are configured.
- * 2. In parallel 2-API verification, Slot 1 and Slot 2 avoid hitting the exact same Groq 8K-TPM
- *    model bucket (Slot 1 prefers `groq:openai/gpt-oss-20b`; Slot 2 prefers `groq:qwen/qwen3.8-27b`
- *    or `mistral:ministral-8b-latest`).
+ * 2. Use only strong models for both verification slots.
  */
 export function selectCrossProviderVerifierModel(params: {
   gradedByProvider: AiProviderId;
@@ -768,24 +743,18 @@ export function selectCrossProviderVerifierModel(params: {
     ...(Array.isArray(gradedByProviders) ? gradedByProviders : []),
   ]);
 
-  // Strong-only verifier pool: Groq (gpt-oss-120b) -> Mistral (mistral-large-latest) -> Gemini (strong)
-  // Cloudflare and lightweight models (gpt-oss-20b, mistral-small, ministral-8b, flash-lite) are strictly excluded.
-  const preferredOrder: AiProviderId[] = ['groq', 'mistral', 'gemini', 'bearapi'];
+  const preferredOrder: AiProviderId[] = ['groq', 'gemini'];
 
   const isStrongConfigured = (p: AiProviderId): boolean => {
-    if (p === 'bearapi') return Boolean(configuredProviders.bearapi);
     if (p === 'gemini') return Boolean(configuredProviders.gemini);
     if (p === 'groq') return Boolean(configuredProviders.groq);
-    if (p === 'mistral') return Boolean(configuredProviders.mistral);
     return false;
   };
 
   const configuredList = preferredOrder.filter((p) => isStrongConfigured(p));
 
   const modelForProvider = (p: AiProviderId): string => {
-    if (p === 'bearapi') return 'bear:gemini-4-neon';
     if (p === 'groq') return GROQ_VERIFY_SLOT1_MODEL; // groq:openai/gpt-oss-120b
-    if (p === 'mistral') return MISTRAL_VERIFY_MODEL; // mistral:mistral-large-latest
     return GEMINI_STRONG_VERIFY_MODEL; // gemini:gemini-4-hydrogen
   };
 
@@ -824,7 +793,7 @@ export function selectCrossProviderVerifierModel(params: {
 
   // Only 1 strong provider (the grading provider itself) or 0 configured
   const sole = configuredList[0] || preferredOrder.find((p) => !excludedSet.has(p)) || 'groq';
-  const fallbackP = preferredOrder.find((p) => p !== sole) || 'mistral';
+  const fallbackP = preferredOrder.find((p) => p !== sole) || 'gemini';
   return {
     primaryModel: modelForProvider(sole),
     fallbackModel: modelForProvider(fallbackP),
@@ -834,14 +803,13 @@ export function selectCrossProviderVerifierModel(params: {
 
 /**
  * Resolve scoped stage/slot API keys from environment variables with strict priority:
- * 1. Exact provider + stage + slot: `<PROVIDER>_KEY_<STAGE>_<SLOT>` (e.g. `GROQ_KEY_QUET_1`, `MISTRAL_KEY_CHAM_1`)
+ * 1. Exact provider + stage + slot: `GROQ_KEY_QUET_1`
  * 2. Short stage + slot alias: `KEY_<STAGE>_<SLOT>` (e.g. `KEY_QUET_1`, `KEY_CHAM_1`, `KEY_DO_1`)
- *    (Safeguard: never send a Groq `gsk_` key to Mistral via the short alias.)
- * 3. Numbered provider key: `<PROVIDER>_API_KEY_<SLOT>` (e.g. `GROQ_API_KEY_1`, `MISTRAL_API_KEY_2`)
+ * 3. Numbered provider key: `GROQ_API_KEY_1`
  * 4. Default provider key (`defaultKey` or `<PROVIDER>_API_KEY`)
  */
 export function resolveScopedStageApiKey(params: {
-  provider: 'groq' | 'mistral';
+  provider: 'groq';
   stage: AdaptiveStageCode;
   slot: AdaptiveSlotNumber;
   env?: Record<string, string | undefined>;
@@ -849,7 +817,7 @@ export function resolveScopedStageApiKey(params: {
 }): string | null {
   const { provider, stage, slot, defaultKey } = params;
   const env = params.env || (typeof process !== 'undefined' ? process.env : {});
-  const prefix = provider === 'groq' ? 'GROQ' : 'MISTRAL';
+  const prefix = provider.toUpperCase();
 
   const pick = (name: string): string | null => {
     const val = env[name]?.trim();
@@ -863,10 +831,7 @@ export function resolveScopedStageApiKey(params: {
   // 2. Short stage + slot alias
   const shortAlias = pick(`KEY_${stage}_${slot}`);
   if (shortAlias) {
-    const looksLikeGroqKey = shortAlias.startsWith('gsk_');
-    if (!(provider === 'mistral' && looksLikeGroqKey)) {
-      return shortAlias;
-    }
+    return shortAlias;
   }
 
   // 3. Numbered provider key

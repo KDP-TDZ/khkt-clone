@@ -1,11 +1,11 @@
-import { createLlmFetch } from './llmAttempt.js';
+import { createLlmFetch, hasLlmBudget } from './llmAttempt.js';
 import { extractJsonStringFromModelOutput } from './groqProvider.js';
 
 export const GEMINI_API_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
 
 export const GEMINI_PRIMARY_MODEL = 'gemini:gemini-4-hydrogen';
-export const GEMINI_FAST_MODEL = 'gemini:gemini-3.6-flash';
+export const GEMINI_FAST_MODEL = 'gemini:gemini-3.1-flash-lite';
 export const GEMINI_VISION_MODEL = 'gemini:gemini-4-hydrogen';
 
 export const GEMINI_INTERNAL_FALLBACK_MODELS = [
@@ -207,8 +207,8 @@ export async function executeGeminiChatCompletion(
     try {
       response = await doFetch(baseBody);
       // Retry once without optional fields if the endpoint rejects them on HTTP 400.
-      if (response.res.status === 400 && (baseBody.response_format || baseBody.reasoning_effort)) {
-        const lowerErr = (await response.res.text()).toLowerCase();
+      if (response.res.status === 400 && hasLlmBudget(params.signal) && (baseBody.response_format || baseBody.reasoning_effort)) {
+        const lowerErr = (await response.res.clone().text()).toLowerCase();
         const fallbackBody = { ...baseBody };
         if (lowerErr.includes('reasoning')) {
           delete fallbackBody.reasoning_effort;
@@ -216,7 +216,7 @@ export async function executeGeminiChatCompletion(
         if (lowerErr.includes('response_format') || lowerErr.includes('json_object') || !lowerErr.includes('reasoning')) {
           delete fallbackBody.response_format;
         }
-        response = await doFetch(fallbackBody);
+        if (hasLlmBudget(params.signal)) response = await doFetch(fallbackBody);
       }
     } catch (err) {
       if (!(err instanceof SyntaxError)) throw err;
@@ -412,13 +412,13 @@ export async function executeGeminiChatCompletion(
       !outcome.ok &&
       outcome.status === 429 &&
       retry429BackoffMs > 0 &&
-      !params.signal?.aborted
+      hasLlmBudget(params.signal, retry429BackoffMs)
     ) {
       console.warn(
         `[GeminiProvider] Model ${candidate} hit 429; waiting ${retry429BackoffMs}ms before retrying once`
       );
       await sleepAbortable(retry429BackoffMs);
-      if (!params.signal?.aborted) {
+      if (hasLlmBudget(params.signal)) {
         outcome = await attemptSingleModel(candidate);
       }
     }
@@ -433,7 +433,7 @@ export async function executeGeminiChatCompletion(
     }
 
     const canSlideToNext =
-      i < candidateModels.length - 1 &&
+      i < candidateModels.length - 1 && hasLlmBudget(params.signal) &&
       (outcome.status === 429 || outcome.status === 404);
     if (!canSlideToNext) {
       return outcome;

@@ -11,32 +11,16 @@ import {
   stripGroqPrefix,
 } from './groqProvider.js';
 import {
-  buildCloudflareChatEndpoint,
-  isCloudflareModelId,
-  stripCloudflarePrefix,
-} from './cloudflareProvider.js';
-import {
-  isMistralModelId,
-  stripMistralPrefix,
-} from './mistralProvider.js';
-import {
   decryptSecretPayload,
   encryptSecretPayload,
-  maskCloudflareIdentifier,
+  maskApiKey,
   validateApiKeyInput,
-  validateCloudflareAccountId,
-  validateCloudflareToken,
 } from './singleKeyService.js';
-import { DEFAULT_TASK_MODELS, MODEL_CATALOG, UNIFIED_VERIFY_MODEL } from './modelDefaults.js';
+import { DEFAULT_TASK_MODELS, MODEL_CATALOG, TASK_MODELS_SCHEMA_VERSION } from './modelDefaults.js';
 import { executeGeminiChatCompletion } from './geminiProvider.js';
-import { llmAttempts } from './llmAttempt.js';
+import { llmAttempts, llmDeadline } from './llmAttempt.js';
 
-test('isMistralModelId, isGroqModelId, isCloudflareModelId, and prefix strippers handle 3-provider IDs cleanly', () => {
-  assert.equal(isMistralModelId('mistral:mistral-small-latest'), true);
-  assert.equal(isMistralModelId('MISTRAL:ministral-8b-latest'), true);
-  assert.equal(isMistralModelId('groq:openai/gpt-oss-120b'), false);
-  assert.equal(stripMistralPrefix('mistral:mistral-small-latest'), 'mistral-small-latest');
-
+test('Groq model IDs, vision support and prefix stripping', () => {
   assert.equal(isGroqModelId('groq:openai/gpt-oss-120b'), true);
   assert.equal(isGroqModelId('GROQ:openai/gpt-oss-20b'), true);
   assert.equal(isGroqModelId('mistral:mistral-small-latest'), false);
@@ -45,14 +29,6 @@ test('isMistralModelId, isGroqModelId, isCloudflareModelId, and prefix strippers
   assert.equal(isGroqVisionModelId('groq:meta-llama/llama-4-scout-17b-16e-instruct'), true);
   assert.equal(isGroqVisionModelId('groq:openai/gpt-oss-120b'), false);
 
-  assert.equal(isCloudflareModelId('cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast'), true);
-  assert.equal(isCloudflareModelId('CF:@cf/meta/llama-3.1-8b-instruct-fast'), true);
-  assert.equal(isCloudflareModelId('mistral:mistral-small-latest'), false);
-  assert.equal(
-    stripCloudflarePrefix('cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
-    '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
-  );
-  assert.match(buildCloudflareChatEndpoint('acc_123'), /accounts\/acc_123\/ai\/v1\/chat\/completions/);
 });
 
 test('normalizeGroqModelId upgrades retired/legacy Groq IDs and preserves active models', () => {
@@ -97,40 +73,26 @@ test('extractJsonStringFromModelOutput strips markdown fences and surrounding pr
   assert.equal(extractJsonStringFromModelOutput(''), '{}');
 });
 
-test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps optional Cloudflare entries', () => {
+test('Catalog and task defaults only use Gemini and Groq', () => {
   assert.equal(MODEL_CATALOG[0].provider, 'gemini');
   assert.equal(MODEL_CATALOG[0].modelId, 'gemini:gemini-4-hydrogen');
   const ids = MODEL_CATALOG.map((m) => m.modelId);
   assert.ok(ids.includes('gemini:gemini-4-hydrogen'));
   assert.ok(ids.includes('gemini:gemini-3.6-flash'));
-  assert.ok(ids.includes('mistral:mistral-small-latest'));
-  assert.ok(ids.includes('mistral:ministral-8b-latest'));
+  assert.ok(ids.includes('gemini:gemini-3.1-flash-lite'));
+  assert.deepEqual([...new Set(MODEL_CATALOG.map((m) => m.provider))].sort(), ['gemini', 'groq']);
+  assert.ok(ids.every((id) => /^(gemini|groq):/.test(id)));
   assert.ok(ids.includes('groq:openai/gpt-oss-120b'));
   assert.ok(ids.includes('groq:qwen/qwen3.8-27b'));
   assert.ok(ids.includes('groq:openai/gpt-oss-20b'));
-  assert.ok(ids.includes('cf:@cf/meta/llama-3.3-70b-instruct-fp8-fast'));
-  assert.ok(ids.includes('cf:@cf/qwen/qwen3.8-27b'));
-  assert.ok(ids.includes('cf:@cf/meta/llama-3.1-8b-instruct-fast'));
-
-  // Vision models exist on Gemini, Mistral, Groq, Cloudflare
   assert.equal(
     MODEL_CATALOG.find((m) => m.modelId === 'gemini:gemini-4-hydrogen')?.supportsMultimodal,
-    true
-  );
-  assert.equal(
-    MODEL_CATALOG.find((m) => m.modelId === 'mistral:mistral-small-latest')?.supportsMultimodal,
     true
   );
   assert.equal(
     MODEL_CATALOG.find((m) => m.modelId === 'groq:qwen/qwen3.8-27b')?.supportsMultimodal,
     true
   );
-  assert.equal(
-    MODEL_CATALOG.find((m) => m.modelId === 'cf:@cf/qwen/qwen3.8-27b')?.supportsMultimodal,
-    true
-  );
-
-  // Core Kiểm định & OCR tasks default to Gemini 4 Hydrogen -> Gemini 3.6 Flash
   const primaryVerificationTasks = [
     'curriculum_extraction',
     'knowledge_analysis',
@@ -138,14 +100,14 @@ test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps 
   ] as const;
   for (const t of primaryVerificationTasks) {
     assert.equal(DEFAULT_TASK_MODELS[t].defaultModel, 'gemini:gemini-4-hydrogen');
-    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'gemini:gemini-3.6-flash');
-    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.1_gemini4_hydrogen');
+    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'groq:openai/gpt-oss-120b');
+    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, TASK_MODELS_SCHEMA_VERSION);
     assert.equal(DEFAULT_TASK_MODELS[t].enableFallback, true);
   }
-  assert.equal(DEFAULT_TASK_MODELS.claim_validation.defaultModel, UNIFIED_VERIFY_MODEL);
-  assert.equal(DEFAULT_TASK_MODELS.claim_validation.fallbackModel, 'gemini:gemini-3.6-flash');
+  assert.equal(DEFAULT_TASK_MODELS.claim_validation.defaultModel, 'groq:openai/gpt-oss-120b');
+  assert.equal(DEFAULT_TASK_MODELS.claim_validation.fallbackModel, 'gemini:gemini-4-hydrogen');
 
-  // Quiz & fast tasks default to Groq -> Gemini 3.6 Flash
+  // Quiz and fast tasks use Groq -> Flash Lite.
   const auxiliaryTasks = [
     'subject_classification',
     'quiz_blueprint',
@@ -157,8 +119,8 @@ test('MODEL_CATALOG prioritizes official Gemini + Mistral + Groq trio and keeps 
   ] as const;
   for (const t of auxiliaryTasks) {
     assert.equal(DEFAULT_TASK_MODELS[t].defaultModel.startsWith('groq:'), true);
-    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'gemini:gemini-3.6-flash');
-    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, 'v8.1_gemini4_hydrogen');
+    assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'gemini:gemini-3.1-flash-lite');
+    assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, TASK_MODELS_SCHEMA_VERSION);
     assert.equal(DEFAULT_TASK_MODELS[t].enableFallback, true);
   }
 });
@@ -193,6 +155,61 @@ test('LLM attempts count HTTP retries and provider switches without logging requ
   ]);
 });
 
+test('GPT-OSS sends a compatible first request for both sizes, even with JSON and seed requested', async (t) => {
+  const requests = t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    if ('response_format' in body || 'reasoning_effort' in body || 'seed' in body) {
+      return Response.json({ error: { code: 'unsupported_parameter' } }, { status: 400 });
+    }
+    assert.match(body.messages[0].content, /JSON/);
+    if (body.model.endsWith('20b')) assert.ok(body.max_tokens >= 1024);
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{}' } }] });
+  });
+  for (const size of ['20b', '120b']) {
+    await callGroqChatCompletion({ modelId: `groq:openai/gpt-oss-${size}`, apiKeyOverride: 'test',
+      prompt: 'test', seed: 1, jsonMode: true, maxOutputTokens: 280 });
+  }
+  assert.equal(requests.mock.callCount(), 2);
+});
+
+test('Groq does not retry invalid requests and logs only allowlisted codes or invalid_json', async (t) => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const responses = [
+    Response.json({ error: { code: 'invalid_parameter', param: 'temperature', message: 'private body' } }, { status: 400 }),
+    Response.json({ error: { code: 'private key', param: 'private prompt' } }, { status: 400 }),
+    new Response('private malformed JSON'),
+  ];
+  const requests = t.mock.method(globalThis, 'fetch', async () => responses.shift()!);
+  const run = () => callGroqChatCompletion({ modelId: 'groq:openai/gpt-oss-20b',
+    apiKeyOverride: 'private key', prompt: 'private prompt', jsonMode: true });
+  await assert.rejects(run(), /400/);
+  await assert.rejects(run(), /400/);
+  await assert.rejects(run(), SyntaxError);
+  assert.equal(requests.mock.callCount(), 3);
+  const rows = logs.mock.calls.map((call) => call.arguments[1]);
+  assert.equal(rows[0].errorCode, 'invalid_parameter');
+  assert.equal(rows[0].errorParam, 'temperature');
+  assert.equal(rows[1].errorCode, undefined);
+  assert.equal(rows[1].errorParam, undefined);
+  assert.equal(rows[2].status, 'invalid_json');
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+});
+
+test('Gemini skips the 429 retry and internal model switch with only 178 ms left', async (t) => {
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const requests = t.mock.method(globalThis, 'fetch', async () => {
+    now = start + 1822;
+    return Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 });
+  });
+  const result = await llmDeadline.run({ deadline: start + 2000, signal: new AbortController().signal }, () =>
+    executeGeminiChatCompletion({ modelId: 'gemini:gemini-4-hydrogen', prompt: 'test',
+      apiKeyOverride: 'test', retry429BackoffMs: 1 }));
+  assert.equal(result.ok, false);
+  assert.equal(requests.mock.callCount(), 1);
+});
+
 test('Groq and Gemini reject length-limited JSON even when it looks complete', async () => {
   const originalFetch = globalThis.fetch;
   const params = { prompt: 'test', apiKeyOverride: 'test', jsonMode: true, strictModelLock: true };
@@ -203,7 +220,7 @@ test('Groq and Gemini reject length-limited JSON even when it looks complete', a
   };
   try {
     await assert.rejects(callGroqChatCompletion({ ...params, modelId: 'groq:openai/gpt-oss-120b' }), /truncated/i);
-    assert.equal(body.reasoning_effort, 'medium');
+    assert.equal(body.reasoning_effort, undefined);
     const result = await executeGeminiChatCompletion({
       ...params, modelId: 'gemini:gemini-4-hydrogen', maxOutputTokens: 4096, documentChars: 20_000,
     });
@@ -259,8 +276,7 @@ test('executeGeminiChatCompletion strips gemini: prefix and sends clean OpenAI-c
 
 test('provider secret encryption, validation, and Firestore maskedIdentifier constraints hold', () => {
   const samplePayload = JSON.stringify({
-    accountId: '0123456789abcdef0123456789abcdef',
-    apiToken: 'cf_test_token_1234567890abcdef',
+    apiKey: 'gsk_test_token_1234567890abcdef',
   });
   const enc = encryptSecretPayload(samplePayload);
   assert.ok(enc.ciphertext.length >= 16 && enc.ciphertext.length <= 1024);
@@ -268,21 +284,12 @@ test('provider secret encryption, validation, and Firestore maskedIdentifier con
   assert.ok(enc.authTag.length >= 16 && enc.authTag.length <= 64);
   assert.equal(decryptSecretPayload(enc), samplePayload);
 
-  const masked = maskCloudflareIdentifier(
-    '0123456789abcdef0123456789abcdef',
-    'cf_test_token_1234567890abcdef'
-  );
+  const masked = maskApiKey('gsk_test_token_1234567890abcdef');
   assert.ok(masked.length > 0 && masked.length <= 40);
 
   assert.equal(validateApiKeyInput('gsk_1234567890abcdefghij').valid, true);
   assert.equal(validateApiKeyInput('short').valid, false);
   assert.equal(validateApiKeyInput('gsk_1234567890 abcdefghij').valid, false);
 
-  assert.equal(validateCloudflareAccountId('0123456789abcdef0123456789abcdef').valid, true);
-  assert.equal(validateCloudflareAccountId('../etc/passwd123456').valid, false);
-  assert.equal(validateCloudflareAccountId('short').valid, false);
-
-  assert.equal(validateCloudflareToken('cf_token_1234567890').valid, true);
-  assert.equal(validateCloudflareToken('bad token with spaces 12345').valid, false);
 });
 

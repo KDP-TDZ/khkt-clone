@@ -17,7 +17,7 @@ import {
   TASK_MODELS_SCHEMA_VERSION,
   UNIFIED_PRIMARY_MODEL,
 } from './modelDefaults.js';
-import { clearAiResponseCache, normalizeSupportedModelId } from './modelRouter.js';
+import { clearAiResponseCache, normalizeSupportedModelId, resolveModelForTask } from './modelRouter.js';
 import {
   ADAPTIVE_LONG_TEXT_CHAR_THRESHOLD,
   clampAdaptiveThresholdChars,
@@ -158,7 +158,7 @@ function getOrCreateDailyUsage(date = todayDateKey()): ApiUsageDaily {
   return fresh;
 }
 
-function mergeTaskModels(
+export function mergeTaskModels(
   base: Record<AiTaskType, TaskModelConfig>,
   patch?: Partial<Record<AiTaskType, Partial<TaskModelConfig>>>,
   upgradeLegacyPreV42 = false
@@ -170,7 +170,9 @@ function mergeTaskModels(
       upgradeLegacyPreV42 &&
       (!incomingPatch?.promptVersion || incomingPatch.promptVersion !== TASK_MODELS_SCHEMA_VERSION);
 
-    if (isLegacyPreV50) {
+    const unsupported = [incomingPatch?.defaultModel, incomingPatch?.fallbackModel, incomingPatch?.oneTimeOverrideModel]
+      .some((id) => id != null && id !== '' && (typeof id !== 'string' || !/^(gemini|groq):\S+$/i.test(id.trim())));
+    if (isLegacyPreV50 || unsupported) {
       merged[taskKey] = {
         ...DEFAULT_TASK_MODELS[taskKey],
       };
@@ -196,6 +198,7 @@ function mergeTaskModels(
 }
 
 let lastRemoteConfigSyncAt = 0;
+let lastLoggedRoutes = '';
 const CONFIG_SYNC_TTL_MS = 15_000;
 const pendingConsumedOverrides = new Set<AiTaskType>();
 
@@ -293,6 +296,17 @@ export async function loadAuthoritativeAiConfig(
       }
     } catch {
       // Fall back to current authoritative server state if Firestore not yet initialized
+    }
+  }
+  if (idToken || !lastLoggedRoutes) {
+    const routes = (Object.keys(DEFAULT_TASK_MODELS) as AiTaskType[]).map((task) => {
+      const { modelId, fallbackModelId, enableFallback } = resolveModelForTask(task, authoritativeAiConfig);
+      return [task, modelId, enableFallback ? fallbackModelId : null];
+    });
+    const signature = JSON.stringify(routes);
+    if (signature !== lastLoggedRoutes) {
+      lastLoggedRoutes = signature;
+      console.info('[ai-routes]', { schema: TASK_MODELS_SCHEMA_VERSION, routes });
     }
   }
   return authoritativeAiConfig;
@@ -426,7 +440,9 @@ export async function updateAuthoritativeAiConfig(
     ? mergeTaskModels(authoritativeAiConfig.taskModels, patch.taskModels)
     : { ...authoritativeAiConfig.taskModels };
 
-  if (patch.activeModel && !patch.taskModels) {
+  // Older admin clients also send activeModel on maintenance-only updates.
+  if (patch.activeModel && !patch.taskModels && patch.maintenanceMessage === undefined &&
+      patch.enabled === undefined && patch.disabledReason === undefined) {
     const normalizedActive = normalizeSupportedModelId(patch.activeModel.trim());
     const propagated = {} as Record<AiTaskType, TaskModelConfig>;
     for (const taskKey of Object.keys(DEFAULT_TASK_MODELS) as AiTaskType[]) {
