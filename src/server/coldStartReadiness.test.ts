@@ -170,7 +170,7 @@ test('executeRoutedAiTask routes across Gemini and Groq', async () => {
       },
     });
 
-    assert.equal(gradeRes.modelId, 'gemini:gemini-4-hydrogen');
+    assert.equal(gradeRes.modelId, 'gemini:gemini-3.1-flash-lite');
     assert.equal(quizRes.modelId.startsWith('groq:'), true);
   } finally {
     if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;

@@ -13,7 +13,7 @@ import {
 import type { SystemAiConfig } from '../core/types.js';
 import { getAuthoritativeAiConfigSnapshot, mergeTaskModels, updateAuthoritativeAiConfig } from './aiGuardService.js';
 import { llmDeadline, MIN_HOP_MS } from './llmAttempt.js';
-import { DocumentExtractionService } from './geminiPipeline.js';
+import { DocumentExtractionService, KnowledgeAnalysisService } from './geminiPipeline.js';
 
 function createBaseConfig(primary = 'gemini:gemini-4-hydrogen', fallback = 'groq:openai/gpt-oss-120b'): SystemAiConfig {
   const taskModels = { ...DEFAULT_TASK_MODELS };
@@ -67,6 +67,22 @@ test('legacy unified routes and retired providers reset to task defaults without
     ...DEFAULT_TASK_MODELS.quiz_generation, defaultModel: 'gemini:gemini-3.6-flash',
   } };
   assert.deepEqual(mergeTaskModels(DEFAULT_TASK_MODELS, custom, true), custom);
+});
+
+test('v10 task routes reset to v11; manual Hydrogen remains selectable on v11', () => {
+  const saved = structuredClone(DEFAULT_TASK_MODELS);
+  for (const task of Object.values(saved)) task.promptVersion = 'v10_task_routes_by_task';
+  const hydrogen = 'gemini:gemini-4-hydrogen';
+  saved.curriculum_extraction.defaultModel = hydrogen;
+  saved.knowledge_analysis.defaultModel = hydrogen;
+  saved.completeness_analysis.defaultModel = hydrogen;
+  saved.claim_validation.fallbackModel = hydrogen;
+  const migrated = mergeTaskModels(DEFAULT_TASK_MODELS, saved, true);
+  assert.deepEqual(migrated, DEFAULT_TASK_MODELS);
+  for (const task of Object.values(migrated)) assert.equal(task.promptVersion, 'v11_task_routes_by_task');
+  assert.equal(saved.knowledge_analysis.defaultModel, hydrogen);
+  migrated.knowledge_analysis.defaultModel = hydrogen;
+  assert.deepEqual(mergeTaskModels(DEFAULT_TASK_MODELS, migrated, true), migrated);
 });
 
 test('a maintenance patch from an older admin client preserves the per-task routes', async () => {
@@ -140,7 +156,42 @@ test('classifyProviderFailure detects Gemini HTTP 402 subscription errors for bi
   assert.equal(c3.shouldCooldown, false);
 });
 
-test('Hydrogen fails over to Groq 120B for text and Qwen for images; quiz uses Flash Lite without Groq', async (t) => {
+test('CHAM sends Flash Lite and DO falls back from Groq 120B to Flash Lite', async (t) => {
+  const env = process.env;
+  process.env = { ...env, GEMINI_API_KEY: 'test_gemini', GROQ_API_KEY: 'gsk_test', AI_VERIFY_MODE: 'on' };
+  clearAiResponseCache();
+  clearProviderCooldown();
+  t.after(() => {
+    process.env = env;
+    clearAiResponseCache();
+    clearProviderCooldown();
+  });
+
+  const rawText = 'The sum of two and three is five.';
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const { model } = JSON.parse(String(init?.body));
+    calls.push(model);
+    if (model === 'openai/gpt-oss-120b') return new Response('unavailable', { status: 503 });
+    const content = JSON.stringify(calls.length === 1 ? {
+      claims: [{ blockId: 'p1_b1', sourcePage: 1, sourceText: rawText, evaluationStatus: 'CORRECT' }],
+      coverageItems: [],
+    } : { adjustments: [] });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  });
+
+  const { gradingAudit } = await KnowledgeAnalysisService.runFullVerification({
+    pages: [{ pageNumber: 1, rawText, blocks: [], ocrAverageConfidence: 1 }],
+    grade: '10', subject: 'toan', textbookReferenceId: '', textbookTitle: '',
+    selectedChapters: [], scope: '', referenceChunks: [], enableWebGrounding: false,
+    tokensOut: { promptTokens: 0, candidateTokens: 0, totalTokens: 0 },
+  });
+  assert.deepEqual(calls, ['gemini-3.1-flash-lite', 'openai/gpt-oss-120b', 'gemini-3.1-flash-lite']);
+  assert.deepEqual(gradingAudit.adaptiveApiPlan?.gradeModels, ['gemini:gemini-3.1-flash-lite']);
+  assert.deepEqual(gradingAudit.adaptiveApiPlan?.verifyModels, ['gemini:gemini-3.1-flash-lite']);
+});
+
+test('Manual Hydrogen fails over to Groq 120B; default OCR uses Lite then Qwen; quiz uses Lite without Groq', async (t) => {
   const prevGemini = process.env.GEMINI_API_KEY;
   const prevGroq = process.env.GROQ_API_KEY;
 
@@ -179,7 +230,7 @@ test('Hydrogen fails over to Groq 120B for text and Qwen for images; quiz uses F
     t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
       const { model } = JSON.parse(String(init?.body));
       visionModels.push(model);
-      if (model === 'gemini-4-hydrogen') return new Response('unavailable', { status: 503 });
+      if (model === 'gemini-3.1-flash-lite') return new Response('unavailable', { status: 503 });
       const content = JSON.stringify({ rawText: 'Sample text for OCR', ocrConfidence: 0.95 });
       return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
     });
@@ -188,7 +239,7 @@ test('Hydrogen fails over to Groq 120B for text and Qwen for images; quiz uses F
       { promptTokens: 0, candidateTokens: 0, totalTokens: 0 },
       { config: { ...cfg, taskModels: DEFAULT_TASK_MODELS } }
     );
-    assert.deepEqual(visionModels, ['gemini-4-hydrogen', 'qwen/qwen3.8-27b']);
+    assert.deepEqual(visionModels, ['gemini-3.1-flash-lite', 'qwen/qwen3.8-27b']);
     assert.equal(pages[0].rawText, 'Sample text for OCR');
 
     // 2) Quiz generation: uses Groq first when configured

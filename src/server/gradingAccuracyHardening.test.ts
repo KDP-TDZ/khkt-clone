@@ -5,7 +5,11 @@ import {
   normalizeClaimEvaluationStatus,
   shouldRunIndependentVerifier,
 } from './geminiPipeline.js';
-import { executeGeminiChatCompletion } from './geminiProvider.js';
+import {
+  executeGeminiChatCompletion,
+  GEMINI_INTERNAL_FALLBACK_MODELS,
+  GEMINI_STRONG_INTERNAL_FALLBACK_MODELS,
+} from './geminiProvider.js';
 import { sanitizeStrongModelForTask } from './modelRouter.js';
 import {
   GROQ_GRADE_FALLBACK_MODEL,
@@ -75,7 +79,7 @@ test('Does not skip runVerifySlice when all claims are CORRECT and coverageItems
   assert.equal(decisionMissing.shouldRun, true);
   assert.equal(decisionMissing.allClaimsCorrectWithCoverageGap, true);
 
-  // Cross-provider verifier selection when Gemini graded -> Groq 120B first, Hydrogen fallback
+  // Cross-provider verifier selection when Gemini graded -> Groq 120B first, Flash Lite fallback
   const verifierChoice = selectCrossProviderVerifierModel({
     gradedByProvider: 'gemini',
     gradedByProviders: ['gemini'],
@@ -90,10 +94,10 @@ test('Does not skip runVerifySlice when all claims are CORRECT and coverageItems
   assert.equal(verifierChoice.fallbackModel, GEMINI_STRONG_VERIFY_MODEL);
 });
 
-test('Strong-model guard upgrades weak models and blocks flash-lite fallback with 429 single-retry backoff', async () => {
+test('Grading preserves requested Gemini Lite models, upgrades Groq 20B and retries 429 once', async () => {
   assert.equal(
     sanitizeStrongModelForTask('knowledge_analysis', 'gemini:gemini-2.5-flash-lite'),
-    'gemini:gemini-4-hydrogen'
+    'gemini:gemini-2.5-flash-lite'
   );
   assert.equal(
     sanitizeStrongModelForTask('claim_validation', 'groq:openai/gpt-oss-20b'),
@@ -101,7 +105,7 @@ test('Strong-model guard upgrades weak models and blocks flash-lite fallback wit
   );
   assert.equal(
     sanitizeStrongModelForTask('knowledge_analysis', 'gemini:gemini-3.1-flash-lite'),
-    'gemini:gemini-4-hydrogen'
+    'gemini:gemini-3.1-flash-lite'
   );
 
   const originalFetch = globalThis.fetch;
@@ -130,12 +134,23 @@ test('Strong-model guard upgrades weak models and blocks flash-lite fallback wit
     assert.deepEqual(calledModels, [
       'gemini-4-hydrogen',
       'gemini-4-hydrogen',
-      'gemini-3.8-flash',
     ]);
     assert.equal(
       calledModels.some((m) => m.includes('flash-lite')),
       false
     );
+    assert.deepEqual(GEMINI_STRONG_INTERNAL_FALLBACK_MODELS, []);
+    assert.deepEqual(GEMINI_INTERNAL_FALLBACK_MODELS, ['gemini-3.5-flash-lite']);
+    const lite = {
+      modelId: 'gemini:gemini-3.1-flash-lite', prompt: 'test',
+      apiKeyOverride: 'test_gemini_key_123456', maxOutputTokens: 512,
+    };
+    assert.equal((await executeGeminiChatCompletion({ ...lite, disallowLiteFallback: true })).ok, false);
+    assert.deepEqual(calledModels.slice(2), ['gemini-3.1-flash-lite']);
+    assert.equal((await executeGeminiChatCompletion({ ...lite, retry429BackoffMs: 15 })).ok, false);
+    assert.deepEqual(calledModels.slice(3), [
+      'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite',
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
   }

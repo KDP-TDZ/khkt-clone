@@ -1,23 +1,19 @@
 import { createLlmFetch, hasLlmBudget } from './llmAttempt.js';
 import { extractJsonStringFromModelOutput } from './groqProvider.js';
+import { UNIFIED_PRIMARY_MODEL } from './modelDefaults.js';
 
 export const GEMINI_API_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
 
-export const GEMINI_PRIMARY_MODEL = 'gemini:gemini-4-hydrogen';
+export const GEMINI_PRIMARY_MODEL = UNIFIED_PRIMARY_MODEL;
 export const GEMINI_FAST_MODEL = 'gemini:gemini-3.1-flash-lite';
-export const GEMINI_VISION_MODEL = 'gemini:gemini-4-hydrogen';
+export const GEMINI_VISION_MODEL = GEMINI_PRIMARY_MODEL;
 
 export const GEMINI_INTERNAL_FALLBACK_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
 ] as const;
 
-export const GEMINI_STRONG_INTERNAL_FALLBACK_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
-] as const;
+export const GEMINI_STRONG_INTERNAL_FALLBACK_MODELS = [] as const;
 
 export function isGeminiLiteModel(modelId: string | null | undefined): boolean {
   return /flash-lite/i.test(String(modelId || ''));
@@ -149,14 +145,7 @@ export async function executeGeminiChatCompletion(
     };
   }
 
-  const rawModelInput =
-    stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL)
-      .replace(/^gemini:/i, '')
-      .trim() || 'gemini-4-hydrogen';
-  const rawModel =
-    params.disallowLiteFallback && isGeminiLiteModel(rawModelInput)
-      ? 'gemini-4-hydrogen'
-      : rawModelInput;
+  const rawModel = stripGeminiPrefix(params.modelId) || stripGeminiPrefix(GEMINI_PRIMARY_MODEL);
   const messages: Array<{
     role: 'system' | 'user';
     content: string | Array<Record<string, unknown>>;

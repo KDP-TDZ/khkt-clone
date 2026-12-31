@@ -5,7 +5,7 @@ export const ADAPTIVE_LONG_TEXT_CHAR_THRESHOLD = ADAPTIVE_LONG_TEXT_WORD_THRESHO
 export const MIN_ADAPTIVE_THRESHOLD_CHARS = 300;
 export const MAX_ADAPTIVE_THRESHOLD_CHARS = 20000;
 
-export const GEMINI_STRONG_VERIFY_MODEL = 'gemini:gemini-4-hydrogen';
+export const GEMINI_STRONG_VERIFY_MODEL = 'gemini:gemini-3.1-flash-lite';
 
 export const GROQ_SCAN_VISION_MODEL = 'groq:qwen/qwen3.8-27b';
 export const GROQ_VERIFY_SLOT1_MODEL = 'groq:openai/gpt-oss-120b';
@@ -13,7 +13,6 @@ export const GROQ_VERIFY_SLOT2_MODEL = 'groq:openai/gpt-oss-120b';
 export const GROQ_GRADE_FALLBACK_MODEL = 'groq:openai/gpt-oss-120b';
 
 const WEAK_GRADING_MODEL_PATTERNS = [
-  /flash-lite/i,
   /gpt-oss-20b/i,
   /llama-3\.1-8b/i,
   /qwen3\.8-27b/i,
@@ -755,7 +754,7 @@ export function selectCrossProviderVerifierModel(params: {
 
   const modelForProvider = (p: AiProviderId): string => {
     if (p === 'groq') return GROQ_VERIFY_SLOT1_MODEL; // groq:openai/gpt-oss-120b
-    return GEMINI_STRONG_VERIFY_MODEL; // gemini:gemini-4-hydrogen
+    return GEMINI_STRONG_VERIFY_MODEL;
   };
 
   // Step 1: Strictly exclude ALL grading providers if an independent configured strong provider exists

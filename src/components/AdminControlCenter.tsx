@@ -2361,7 +2361,7 @@ export const AdminControlCenter: React.FC = () => {
                       Điều phối AI Chính hãng &amp; Ngưỡng thích ứng
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                      Kiểm định và OCR ưu tiên Gemini 4 Hydrogen. Groq đối soát và xử lý tác vụ nhanh.
+                      Kiểm định và OCR ưu tiên Gemini 3.1 Flash Lite. Groq đối soát và xử lý tác vụ nhanh.
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -2530,7 +2530,7 @@ export const AdminControlCenter: React.FC = () => {
                   </div>
 
                   <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                    OCR dự phòng bằng Groq Qwen Vision. Chấm điểm và đối soát dùng Gemini 4 Hydrogen và Groq GPT-OSS 120B.
+                    OCR dự phòng bằng Groq Qwen Vision. Chấm điểm và đối soát dùng Gemini 3.1 Flash Lite và Groq GPT-OSS 120B.
                   </p>
                 </div>
 

@@ -13,10 +13,10 @@ export interface ModelCatalogItem {
 export const MODEL_CATALOG: ModelCatalogItem[] = [
   {
     modelId: 'gemini:gemini-4-hydrogen',
-    displayName: 'Google Gemini · Gemini 4 Hydrogen (Mặc định · Kiểm định & OCR)',
+    displayName: 'Google Gemini · Gemini 4 Hydrogen (Thủ công · Chậm · Miễn phí 20 yêu cầu/ngày)',
     provider: 'gemini',
     tier: 'free',
-    strengths: 'Model chính cho kiểm định, phân tích độ bao phủ và OCR.',
+    strengths: 'Phản hồi chậm. Hạn mức miễn phí: 20 yêu cầu/ngày.',
     supportsMultimodal: true,
     supportsGoogleSearch: false,
   },
@@ -31,10 +31,10 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
   },
   {
     modelId: 'gemini:gemini-3.1-flash-lite',
-    displayName: 'Google Gemini · Gemini 3.1 Flash Lite (Nhanh · Dự phòng)',
+    displayName: 'Google Gemini · Gemini 3.1 Flash Lite (Mặc định · Kiểm định & OCR)',
     provider: 'gemini',
     tier: 'free',
-    strengths: 'Model nhanh cho phân loại, phản hồi và các hop dự phòng ngắn.',
+    strengths: 'Model nhanh cho kiểm định, phân tích độ bao phủ, OCR và dự phòng.',
     supportsMultimodal: true,
     supportsGoogleSearch: false,
   },
@@ -67,10 +67,10 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
   },
 ];
 
-export const UNIFIED_PRIMARY_MODEL = 'gemini:gemini-4-hydrogen';
+export const UNIFIED_PRIMARY_MODEL = 'gemini:gemini-3.1-flash-lite';
 export const UNIFIED_FALLBACK_MODEL = 'gemini:gemini-3.1-flash-lite';
 export const UNIFIED_FAST_MODEL = 'gemini:gemini-3.1-flash-lite';
-export const TASK_MODELS_SCHEMA_VERSION = 'v10_task_routes_by_task';
+export const TASK_MODELS_SCHEMA_VERSION = 'v11_task_routes_by_task';
 
 const config = (defaultModel: string, fallbackModel: string): TaskModelConfig => ({
   defaultModel,
@@ -83,9 +83,9 @@ const config = (defaultModel: string, fallbackModel: string): TaskModelConfig =>
 export const DEFAULT_TASK_MODELS: Record<AiTaskType, TaskModelConfig> = {
   subject_classification: config('groq:openai/gpt-oss-20b', UNIFIED_FAST_MODEL),
   curriculum_extraction: config(UNIFIED_PRIMARY_MODEL, 'groq:openai/gpt-oss-120b'),
-  knowledge_analysis: config('gemini:gemini-4-hydrogen', 'groq:openai/gpt-oss-120b'),
-  completeness_analysis: config('gemini:gemini-4-hydrogen', 'groq:openai/gpt-oss-120b'),
-  claim_validation: config('groq:openai/gpt-oss-120b', 'gemini:gemini-4-hydrogen'),
+  knowledge_analysis: config(UNIFIED_PRIMARY_MODEL, 'groq:openai/gpt-oss-120b'),
+  completeness_analysis: config(UNIFIED_PRIMARY_MODEL, 'groq:openai/gpt-oss-120b'),
+  claim_validation: config('groq:openai/gpt-oss-120b', UNIFIED_PRIMARY_MODEL),
   quiz_blueprint: config('groq:openai/gpt-oss-120b', UNIFIED_FAST_MODEL),
   quiz_generation: config('groq:openai/gpt-oss-120b', UNIFIED_FAST_MODEL),
   quiz_validation: config('groq:openai/gpt-oss-20b', UNIFIED_FAST_MODEL),

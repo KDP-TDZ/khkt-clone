@@ -320,7 +320,7 @@ describe('adaptiveApiPlan — cross-provider verification & strong-only model se
       configuredProviders: allStrong,
     });
     assert.equal(vDualGroqGemini.primaryProvider, 'gemini');
-    assert.equal(vDualGroqGemini.primaryModel, 'gemini:gemini-4-hydrogen');
+    assert.equal(vDualGroqGemini.primaryModel, 'gemini:gemini-3.1-flash-lite');
   });
 });
 

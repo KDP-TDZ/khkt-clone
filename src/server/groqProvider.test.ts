@@ -17,7 +17,7 @@ import {
   validateApiKeyInput,
 } from './singleKeyService.js';
 import { DEFAULT_TASK_MODELS, MODEL_CATALOG, TASK_MODELS_SCHEMA_VERSION } from './modelDefaults.js';
-import { executeGeminiChatCompletion } from './geminiProvider.js';
+import { executeGeminiChatCompletion, GEMINI_PRIMARY_MODEL, GEMINI_VISION_MODEL } from './geminiProvider.js';
 import { llmAttempts, llmDeadline } from './llmAttempt.js';
 
 test('Groq model IDs, vision support and prefix stripping', () => {
@@ -76,6 +76,11 @@ test('extractJsonStringFromModelOutput strips markdown fences and surrounding pr
 test('Catalog and task defaults only use Gemini and Groq', () => {
   assert.equal(MODEL_CATALOG[0].provider, 'gemini');
   assert.equal(MODEL_CATALOG[0].modelId, 'gemini:gemini-4-hydrogen');
+  assert.doesNotMatch(MODEL_CATALOG[0].displayName, /Mặc định/);
+  assert.match(MODEL_CATALOG[0].strengths, /chậm.*20 yêu cầu\/ngày/i);
+  assert.equal(GEMINI_PRIMARY_MODEL, 'gemini:gemini-3.1-flash-lite');
+  assert.equal(GEMINI_VISION_MODEL, GEMINI_PRIMARY_MODEL);
+  assert.equal(MODEL_CATALOG.find((m) => m.modelId === GEMINI_VISION_MODEL)?.supportsMultimodal, true);
   const ids = MODEL_CATALOG.map((m) => m.modelId);
   assert.ok(ids.includes('gemini:gemini-4-hydrogen'));
   assert.ok(ids.includes('gemini:gemini-3.6-flash'));
@@ -99,13 +104,14 @@ test('Catalog and task defaults only use Gemini and Groq', () => {
     'completeness_analysis',
   ] as const;
   for (const t of primaryVerificationTasks) {
-    assert.equal(DEFAULT_TASK_MODELS[t].defaultModel, 'gemini:gemini-4-hydrogen');
+    assert.equal(DEFAULT_TASK_MODELS[t].defaultModel, 'gemini:gemini-3.1-flash-lite');
     assert.equal(DEFAULT_TASK_MODELS[t].fallbackModel, 'groq:openai/gpt-oss-120b');
     assert.equal(DEFAULT_TASK_MODELS[t].promptVersion, TASK_MODELS_SCHEMA_VERSION);
     assert.equal(DEFAULT_TASK_MODELS[t].enableFallback, true);
   }
   assert.equal(DEFAULT_TASK_MODELS.claim_validation.defaultModel, 'groq:openai/gpt-oss-120b');
-  assert.equal(DEFAULT_TASK_MODELS.claim_validation.fallbackModel, 'gemini:gemini-4-hydrogen');
+  assert.equal(DEFAULT_TASK_MODELS.claim_validation.fallbackModel, 'gemini:gemini-3.1-flash-lite');
+  assert.equal(DEFAULT_TASK_MODELS.claim_validation.enableFallback, true);
 
   // Quiz and fast tasks use Groq -> Flash Lite.
   const auxiliaryTasks = [

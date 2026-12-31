@@ -1129,10 +1129,10 @@ import crypto5 from "node:crypto";
 var MODEL_CATALOG = [
   {
     modelId: "gemini:gemini-4-hydrogen",
-    displayName: "Google Gemini \xB7 Gemini 4 Hydrogen (M\u1EB7c \u0111\u1ECBnh \xB7 Ki\u1EC3m \u0111\u1ECBnh & OCR)",
+    displayName: "Google Gemini \xB7 Gemini 4 Hydrogen (Th\u1EE7 c\xF4ng \xB7 Ch\u1EADm \xB7 Mi\u1EC5n ph\xED 20 y\xEAu c\u1EA7u/ng\xE0y)",
     provider: "gemini",
     tier: "free",
-    strengths: "Model ch\xEDnh cho ki\u1EC3m \u0111\u1ECBnh, ph\xE2n t\xEDch \u0111\u1ED9 bao ph\u1EE7 v\xE0 OCR.",
+    strengths: "Ph\u1EA3n h\u1ED3i ch\u1EADm. H\u1EA1n m\u1EE9c mi\u1EC5n ph\xED: 20 y\xEAu c\u1EA7u/ng\xE0y.",
     supportsMultimodal: true,
     supportsGoogleSearch: false
   },
@@ -1147,10 +1147,10 @@ var MODEL_CATALOG = [
   },
   {
     modelId: "gemini:gemini-3.1-flash-lite",
-    displayName: "Google Gemini \xB7 Gemini 3.1 Flash Lite (Nhanh \xB7 D\u1EF1 ph\xF2ng)",
+    displayName: "Google Gemini \xB7 Gemini 3.1 Flash Lite (M\u1EB7c \u0111\u1ECBnh \xB7 Ki\u1EC3m \u0111\u1ECBnh & OCR)",
     provider: "gemini",
     tier: "free",
-    strengths: "Model nhanh cho ph\xE2n lo\u1EA1i, ph\u1EA3n h\u1ED3i v\xE0 c\xE1c hop d\u1EF1 ph\xF2ng ng\u1EAFn.",
+    strengths: "Model nhanh cho ki\u1EC3m \u0111\u1ECBnh, ph\xE2n t\xEDch \u0111\u1ED9 bao ph\u1EE7, OCR v\xE0 d\u1EF1 ph\xF2ng.",
     supportsMultimodal: true,
     supportsGoogleSearch: false
   },
@@ -1182,9 +1182,9 @@ var MODEL_CATALOG = [
     supportsGoogleSearch: false
   }
 ];
-var UNIFIED_PRIMARY_MODEL = "gemini:gemini-4-hydrogen";
+var UNIFIED_PRIMARY_MODEL = "gemini:gemini-3.1-flash-lite";
 var UNIFIED_FAST_MODEL = "gemini:gemini-3.1-flash-lite";
-var TASK_MODELS_SCHEMA_VERSION = "v10_task_routes_by_task";
+var TASK_MODELS_SCHEMA_VERSION = "v11_task_routes_by_task";
 var config = (defaultModel, fallbackModel) => ({
   defaultModel,
   fallbackModel,
@@ -1195,9 +1195,9 @@ var config = (defaultModel, fallbackModel) => ({
 var DEFAULT_TASK_MODELS = {
   subject_classification: config("groq:openai/gpt-oss-20b", UNIFIED_FAST_MODEL),
   curriculum_extraction: config(UNIFIED_PRIMARY_MODEL, "groq:openai/gpt-oss-120b"),
-  knowledge_analysis: config("gemini:gemini-4-hydrogen", "groq:openai/gpt-oss-120b"),
-  completeness_analysis: config("gemini:gemini-4-hydrogen", "groq:openai/gpt-oss-120b"),
-  claim_validation: config("groq:openai/gpt-oss-120b", "gemini:gemini-4-hydrogen"),
+  knowledge_analysis: config(UNIFIED_PRIMARY_MODEL, "groq:openai/gpt-oss-120b"),
+  completeness_analysis: config(UNIFIED_PRIMARY_MODEL, "groq:openai/gpt-oss-120b"),
+  claim_validation: config("groq:openai/gpt-oss-120b", UNIFIED_PRIMARY_MODEL),
   quiz_blueprint: config("groq:openai/gpt-oss-120b", UNIFIED_FAST_MODEL),
   quiz_generation: config("groq:openai/gpt-oss-120b", UNIFIED_FAST_MODEL),
   quiz_validation: config("groq:openai/gpt-oss-20b", UNIFIED_FAST_MODEL),
@@ -1382,12 +1382,11 @@ var ADAPTIVE_LONG_TEXT_WORD_THRESHOLD = 1500;
 var ADAPTIVE_LONG_TEXT_CHAR_THRESHOLD = ADAPTIVE_LONG_TEXT_WORD_THRESHOLD;
 var MIN_ADAPTIVE_THRESHOLD_CHARS = 300;
 var MAX_ADAPTIVE_THRESHOLD_CHARS = 2e4;
-var GEMINI_STRONG_VERIFY_MODEL = "gemini:gemini-4-hydrogen";
+var GEMINI_STRONG_VERIFY_MODEL = "gemini:gemini-3.1-flash-lite";
 var GROQ_SCAN_VISION_MODEL = "groq:qwen/qwen3.8-27b";
 var GROQ_VERIFY_SLOT1_MODEL = "groq:openai/gpt-oss-120b";
 var GROQ_GRADE_FALLBACK_MODEL = "groq:openai/gpt-oss-120b";
 var WEAK_GRADING_MODEL_PATTERNS = [
-  /flash-lite/i,
   /gpt-oss-20b/i,
   /llama-3\.1-8b/i,
   /qwen3\.8-27b/i,
@@ -3094,18 +3093,13 @@ ${params.prompt}` : params.prompt;
 
 // src/server/geminiProvider.ts
 var GEMINI_API_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-var GEMINI_PRIMARY_MODEL = "gemini:gemini-4-hydrogen";
+var GEMINI_PRIMARY_MODEL = UNIFIED_PRIMARY_MODEL;
 var GEMINI_FAST_MODEL = "gemini:gemini-3.1-flash-lite";
-var GEMINI_VISION_MODEL = "gemini:gemini-4-hydrogen";
+var GEMINI_VISION_MODEL = GEMINI_PRIMARY_MODEL;
 var GEMINI_INTERNAL_FALLBACK_MODELS = [
-  "gemini-4-hydrogen",
-  "gemini-3.8-flash",
   "gemini-3.5-flash-lite"
 ];
-var GEMINI_STRONG_INTERNAL_FALLBACK_MODELS = [
-  "gemini-4-hydrogen",
-  "gemini-3.8-flash"
-];
+var GEMINI_STRONG_INTERNAL_FALLBACK_MODELS = [];
 function isGeminiLiteModel(modelId) {
   return /flash-lite/i.test(String(modelId || ""));
 }
@@ -3174,8 +3168,7 @@ async function executeGeminiChatCompletion(params) {
       error: "GEMINI_API_KEY_UNCONFIGURED: M\xE1y ch\u1EE7 ch\u01B0a c\u1EA5u h\xECnh bi\u1EBFn m\xF4i tr\u01B0\u1EDDng GEMINI_API_KEY."
     };
   }
-  const rawModelInput = stripGeminiPrefix(params.modelId || GEMINI_PRIMARY_MODEL).replace(/^gemini:/i, "").trim() || "gemini-4-hydrogen";
-  const rawModel = params.disallowLiteFallback && isGeminiLiteModel(rawModelInput) ? "gemini-4-hydrogen" : rawModelInput;
+  const rawModel = stripGeminiPrefix(params.modelId) || stripGeminiPrefix(GEMINI_PRIMARY_MODEL);
   const messages = [];
   if (params.systemInstruction && params.systemInstruction.trim()) {
     messages.push({ role: "system", content: params.systemInstruction.trim() });
