@@ -10363,11 +10363,13 @@ ${blocksStr}`;
     );
     const computedOcrTextHash = crypto7.createHash("sha256").update(fullText, "utf8").digest("hex").slice(0, 24);
     const ocrTextHash = computedOcrTextHash;
+    const retrieveStartMs = Date.now();
     const retrievedHits = retrieveRelevantChunks(fullText, referenceChunks, {
       referenceId: textbookReferenceId || void 0,
       selectedChapters: selectedChapters.length > 0 ? selectedChapters : void 0,
       topK: 16
     });
+    const documentRetrieveMs = Date.now() - retrieveStartMs;
     const retrievedChunks = retrievedHits.map((h) => h.chunk);
     const sortedChunkIds = retrievedChunks.map((c) => c.chunkId).sort();
     const fixedRubric = buildFixedRubricFromChunks({
@@ -10576,6 +10578,7 @@ ${fencePromptData(readOnlyContext)}
     };
     const maxGradeOutputTokens = formattedStudentBlocks.length <= 2800 && fixedRubric.criteria.length <= 10 ? 3072 : 4096;
     const gradeStageStartMs = Date.now();
+    let clusterRetrieveMs = 0;
     let primaryRoutedResult;
     let rawEval;
     let anyGradeUsedFallback = false;
@@ -10590,11 +10593,13 @@ ${fencePromptData(readOnlyContext)}
       const buildClusterPrompt = (targetBlocks, label) => {
         const assignedBlockIds = targetBlocks.map((b) => b.blockId);
         const clusterText = targetBlocks.map((b) => b.text).join("\n");
+        const clusterRetrieveStartMs = Date.now();
         const clusterHits = referenceChunks.length > 0 ? retrieveRelevantChunks(clusterText, referenceChunks, {
           referenceId: textbookReferenceId || void 0,
           selectedChapters: selectedChapters.length > 0 ? selectedChapters : void 0,
           topK: 5
         }) : [];
+        clusterRetrieveMs += Date.now() - clusterRetrieveStartMs;
         const effectiveHits = clusterHits.length > 0 ? clusterHits : retrievedHits.slice(0, 5);
         const clusterTextbookSlice = effectiveHits.length > 0 ? effectiveHits.map(
           (h) => `[chunkId=${h.chunk.chunkId} | Trang ${h.chunk.pageNumber} | ${h.chunk.chapter} - ${h.chunk.lesson} | ${h.chunk.sectionTitle}]
@@ -11127,6 +11132,14 @@ ${fencePromptData(textbookSlice.slice(0, 1500))}` : ""
     );
     const totalServerMs = Math.max(0, Date.now() - analysisStartMs);
     const prepMs = Math.max(0, totalServerMs - gradeDurationMs - verifyDurationMs);
+    console.log("[analyze-timing]", {
+      ocrMs: null,
+      // OCR runs in /extract or in the browser before /analyze.
+      retrieveMs: documentRetrieveMs + clusterRetrieveMs,
+      llmMs: gradeDurationMs - clusterRetrieveMs,
+      verifyMs: verifyDurationMs,
+      totalMs: totalServerMs
+    });
     const gradingAudit = {
       requestedModel: primaryRoutedResult.requestedModel,
       actualModel: modelUsed,
@@ -13051,6 +13064,7 @@ function createApiApp(examDatabase = getAdminFirestore) {
       const presetGrade = bodyParams.presetGrade === "11" || bodyParams.presetGrade === "12" ? bodyParams.presetGrade : "10";
       const rawPresetSubject = (bodyParams.presetSubject || "").trim();
       const presetSubject = rawPresetSubject && rawPresetSubject in SUBJECT_LABELS ? rawPresetSubject : "khac";
+      const ocrStartedAtMs = Date.now();
       const documentPages = /* @__PURE__ */ new Map();
       let totalPages = pageOffset;
       for (const file of uploadedFiles) {
@@ -13131,6 +13145,7 @@ function createApiApp(examDatabase = getAdminFirestore) {
         }
       }
       await flushPendingImages();
+      const ocrMs = Date.now() - ocrStartedAtMs;
       if (pages.length + pageOffset > guard.config.rateLimitConfig.maximumPagesPerAnalysis) {
         rollbackAiRequestGuard(user.uid, "ocr");
         res.status(400).json({
@@ -13184,6 +13199,13 @@ function createApiApp(examDatabase = getAdminFirestore) {
         totalTokens: tokens.totalTokens
       });
       void persistUsageSnapshot(user.idToken, user.isSuperAdmin, user.uid);
+      console.log("[analyze-timing]", {
+        ocrMs,
+        retrieveMs: null,
+        llmMs: null,
+        verifyMs: null,
+        totalMs: Date.now() - extractStartedAtMs
+      });
       res.json({ pages, scopeSuggestion, unreadablePages, tokenUsage: tokens });
     } catch (err) {
       if (guardPassed) {
@@ -13303,7 +13325,7 @@ function createApiApp(examDatabase = getAdminFirestore) {
       if (!hasOneTimeOverride) {
         const canonicalCached = getIdempotentResult(canonicalAnalyzeCacheKey);
         if (canonicalCached) {
-          rollbackAiRequestGuard(user.uid, job);
+          if (job) rollbackAiRequestGuard(user.uid, job);
           if (scopedUserIdempotencyKey) {
             setIdempotentResult(scopedUserIdempotencyKey, canonicalCached);
           }
@@ -13334,7 +13356,7 @@ function createApiApp(examDatabase = getAdminFirestore) {
         adaptiveAudit && adaptiveAudit.gradeApiCount === 2 && (adaptiveAudit.gradeModels?.length ?? 0) < 2
       );
       const incompleteAnalysis = wasDegradedDualGrading || result.verificationIncomplete === true;
-      if (incompleteAnalysis) refundDailyAnalysis(job);
+      if (incompleteAnalysis && job) refundDailyAnalysis(job);
       if (scopedUserIdempotencyKey && !incompleteAnalysis) {
         setIdempotentResult(scopedUserIdempotencyKey, payload);
       }
