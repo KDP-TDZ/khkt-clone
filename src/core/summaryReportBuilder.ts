@@ -133,6 +133,7 @@ export const COVERAGE_STATUS_VI_LABELS: Record<CoverageStatus, string> = {
   COVERED: 'Đã bao phủ',
   PARTIALLY_COVERED: 'Bao phủ một phần',
   MISSING: 'Còn thiếu',
+  UNASSESSED: 'Chưa đủ dữ liệu chấm',
   OUT_OF_SCOPE: 'Ngoài phạm vi',
 };
 
@@ -446,10 +447,14 @@ export function formatSummaryReportAsTxt(report: VerificationSummaryReport): str
       report.coverageItems.forEach((cov) => {
         const pageStr = cov.referencePage ? ` · SGK Tr. ${cov.referencePage}` : '';
         lines.push(`  ${cov.index}. [${cov.statusLabel}] ${cov.concept} (${cov.chapter}${pageStr})`);
-        if (cov.status !== 'COVERED' && cov.suggestedAddition) {
+        if ((cov.status === 'MISSING' || cov.status === 'PARTIALLY_COVERED') && cov.suggestedAddition) {
           lines.push(`     Cần bổ sung: ${cov.suggestedAddition}`);
         }
-        if (report.includeStudentCorrections && cov.status !== 'COVERED' && cov.studentFixText) {
+        if (
+          report.includeStudentCorrections &&
+          (cov.status === 'MISSING' || cov.status === 'PARTIALLY_COVERED') &&
+          cov.studentFixText
+        ) {
           lines.push(`     Ghi chú tự bổ sung: ${cov.studentFixText}`);
         }
       });

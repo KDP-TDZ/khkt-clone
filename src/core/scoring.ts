@@ -294,6 +294,7 @@ export function computeClaimScoreSummary(
  * - COVERED = 1.0
  * - PARTIALLY_COVERED = 0.5
  * - MISSING = 0
+ * - UNASSESSED = excluded (the grading cluster did not complete; not a student blank)
  * - OUT_OF_SCOPE excluded
  * Returns null if no reference scope / coverage items exist.
  */
@@ -330,7 +331,7 @@ export function calculateCompletenessScore(
   let coveredCount = 0;
 
   for (const item of coverageItems) {
-    if (item.status === 'OUT_OF_SCOPE') continue;
+    if (item.status === 'OUT_OF_SCOPE' || item.status === 'UNASSESSED') continue;
     totalRequiredWeight += 1;
 
     if (item.status === 'COVERED') {

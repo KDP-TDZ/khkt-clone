@@ -124,7 +124,7 @@ import {
   isGroqModelId,
 } from './groqProvider.js';
 import { resolveScopedApiKeyForStage } from './singleKeyService.js';
-import { ClusterLengthError, type GradingAttempt } from './llmAttempt.js';
+import { ClusterLengthError, MAX_BACKOFF_MS, type GradingAttempt } from './llmAttempt.js';
 
 export function fencePromptData(text: string): string {
   const data = text.replace(/<(?=\s*\/?\s*untrusted_data\b)/gi, '&lt;');
@@ -282,6 +282,101 @@ export interface RawKnowledgeEvalResult {
   suggestions?: Array<{ priority: number; title: string; description: string }>;
 }
 
+export type KnowledgeEvalJsonRejectionCode = 'invalid_json' | 'missing_claims' | 'empty_claims';
+
+export class KnowledgeEvalJsonError extends Error {
+  readonly rejectionCode: KnowledgeEvalJsonRejectionCode;
+
+  constructor(code: KnowledgeEvalJsonRejectionCode, message: string) {
+    super(`GRADING_JSON_INVALID [${code}]: ${message}`);
+    this.name = 'KnowledgeEvalJsonError';
+    this.rejectionCode = code;
+  }
+}
+
+export function getKnowledgeEvalJsonRejectionCode(
+  err: unknown
+): KnowledgeEvalJsonRejectionCode {
+  if (err instanceof KnowledgeEvalJsonError) return err.rejectionCode;
+  const match = String(err instanceof Error ? err.message : err).match(
+    /\[(invalid_json|missing_claims|empty_claims)\]/
+  );
+  return (match?.[1] as KnowledgeEvalJsonRejectionCode | undefined) || 'invalid_json';
+}
+
+function parseJsonObjectCandidate(candidate: string): Record<string, unknown> | null {
+  for (const attempt of [candidate, normalizeJsonEscapeAndControlChars(candidate)]) {
+    try {
+      const parsed: unknown = JSON.parse(attempt);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Try the repaired candidate below.
+    }
+  }
+  return null;
+}
+
+function readBalancedJsonObject(source: string, start: number): { value: string; end: number } | null {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < source.length; i += 1) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return { value: source.slice(start, i + 1), end: i + 1 };
+    }
+  }
+  return null;
+}
+
+function isUsableKnowledgeClaim(claim: unknown): claim is NonNullable<RawKnowledgeEvalResult['claims']>[number] {
+  return Boolean(
+    claim &&
+      typeof claim === 'object' &&
+      !Array.isArray(claim) &&
+      typeof (claim as { sourceText?: unknown }).sourceText === 'string' &&
+      (claim as { sourceText: string }).sourceText.trim() &&
+      typeof (claim as { evaluationStatus?: unknown }).evaluationStatus === 'string'
+  );
+}
+
+/** Recovers complete claim objects from a truncated claims array without accepting raw text. */
+function salvagePartialKnowledgeEvalJson(rawText: string): RawKnowledgeEvalResult | null {
+  const cleaned = (rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const claimsMatch = /["']claims["']\s*:\s*\[/i.exec(cleaned);
+  if (!claimsMatch || claimsMatch.index === undefined) return null;
+
+  const claimsStart = claimsMatch.index + claimsMatch[0].length;
+  const claims: NonNullable<RawKnowledgeEvalResult['claims']> = [];
+  let cursor = claimsStart;
+  while (cursor < cleaned.length) {
+    while (cursor < cleaned.length && /[\s,]/.test(cleaned[cursor])) cursor += 1;
+    const nextObject = cleaned.indexOf('{', cursor);
+    if (nextObject < 0) break;
+    const balanced = readBalancedJsonObject(cleaned, nextObject);
+    if (!balanced) break;
+    const parsed = parseJsonObjectCandidate(balanced.value);
+    if (isUsableKnowledgeClaim(parsed)) claims.push(parsed);
+    cursor = balanced.end;
+  }
+
+  return claims.length > 0 ? { claims } : null;
+}
+
 /**
  * Strictly parses and validates KnowledgeAnalysis JSON output.
  * Never silently falls back to empty `{ claims: [], coverageItems: [] }` when the model output
@@ -289,47 +384,47 @@ export interface RawKnowledgeEvalResult {
  */
 export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledgeEvalResult {
   const trimmed = (rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-  if (!trimmed || trimmed === '{}') {
-    throw new Error(
-      'GRADING_JSON_INVALID: Mô hình AI trả về phản hồi rỗng khi kiểm định kiến thức. Vui lòng thử chấm lại.'
+  if (!trimmed) {
+    throw new KnowledgeEvalJsonError(
+      'invalid_json',
+      'Mô hình AI trả về phản hồi rỗng khi kiểm định kiến thức. Vui lòng thử chấm lại.'
     );
   }
 
   const candidate = repairJsonLikeText(trimmed);
-  let parsed: unknown = null;
-  let lastParseErr: unknown = null;
-
-  for (const attempt of [candidate, normalizeJsonEscapeAndControlChars(candidate)]) {
-    try {
-      parsed = JSON.parse(attempt);
-      lastParseErr = null;
-      break;
-    } catch (err) {
-      lastParseErr = err;
-    }
-  }
-
-  if (lastParseErr || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    const detail = lastParseErr instanceof Error ? lastParseErr.message : 'Cấu trúc JSON không hợp lệ';
-    throw new Error(
-      `GRADING_JSON_INVALID: Phản hồi chấm điểm từ AI bị cắt cụt hoặc sai định dạng JSON (${detail.slice(0, 120)}). Hệ thống không trả kết quả rỗng giả — vui lòng thử lại.`
+  let parsed = parseJsonObjectCandidate(candidate);
+  if (!parsed) {
+    const salvaged = salvagePartialKnowledgeEvalJson(trimmed);
+    if (salvaged) return salvaged;
+    throw new KnowledgeEvalJsonError(
+      'invalid_json',
+      'Phản hồi chấm điểm từ AI bị cắt cụt hoặc sai định dạng JSON. Hệ thống không trả kết quả rỗng giả — vui lòng thử lại.'
     );
   }
 
-  const obj = parsed as Record<string, unknown>;
-  if (!Array.isArray(obj.claims)) {
-    throw new Error(
-      'GRADING_JSON_INVALID: Phản hồi kiểm định thiếu mảng mệnh đề (claims). Vui lòng thử chấm lại.'
+  if (!Array.isArray(parsed.claims)) {
+    throw new KnowledgeEvalJsonError(
+      'missing_claims',
+      'Phản hồi kiểm định thiếu mảng mệnh đề (claims). Vui lòng chấm lại.'
+    );
+  }
+  const usableClaims = parsed.claims.filter(isUsableKnowledgeClaim);
+  if (usableClaims.length === 0) {
+    throw new KnowledgeEvalJsonError(
+      'empty_claims',
+      'Phản hồi kiểm định có mảng claims rỗng. Vui lòng chấm lại.'
+    );
+  }
+  parsed.claims = usableClaims;
+
+  if (parsed.coverageItems !== undefined && !Array.isArray(parsed.coverageItems)) {
+    throw new KnowledgeEvalJsonError(
+      'invalid_json',
+      'Trường coverageItems trong phản hồi kiểm định không đúng định dạng mảng.'
     );
   }
 
-  if (obj.coverageItems !== undefined && !Array.isArray(obj.coverageItems)) {
-    throw new Error(
-      'GRADING_JSON_INVALID: Trường coverageItems trong phản hồi kiểm định không đúng định dạng mảng.'
-    );
-  }
-
-  return obj as RawKnowledgeEvalResult;
+  return parsed as RawKnowledgeEvalResult;
 }
 
 const VALID_CLAIM_STATUSES = new Set<ClaimStatus>([
@@ -699,8 +794,20 @@ async function generateJsonWithProviderDetailed<T>(params: {
       params.timeoutMs
     );
     accumulateRawTokens(params.tokensOut, resp);
+    let parsed: T;
+    try {
+      parsed = parseOutput(resp.text);
+    } catch (err) {
+      if (err instanceof KnowledgeEvalJsonError) {
+        // HTTP 200 content is intentionally not logged; only the allowlisted rejection code is safe.
+        console.warn('[ai-json-rejection]', {
+          code: getKnowledgeEvalJsonRejectionCode(err),
+        });
+      }
+      throw err;
+    }
     return {
-      data: parseOutput(resp.text),
+      data: parsed,
       resolvedModel: resp.resolvedModel || params.modelId,
       ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
     };
@@ -724,13 +831,26 @@ async function generateJsonWithProviderDetailed<T>(params: {
           strictModelLock: params.strictModelLock,
           disableModelAutoFallback: isStrictAccuracyStage,
           apiKeyOverride,
+          retry429MaxBackoffMs: isStrictAccuracyStage ? MAX_BACKOFF_MS : undefined,
           signal,
         }),
       params.timeoutMs
     );
     accumulateRawTokens(params.tokensOut, resp);
+    let parsed: T;
+    try {
+      parsed = parseOutput(resp.text);
+    } catch (err) {
+      if (err instanceof KnowledgeEvalJsonError) {
+        // HTTP 200 content is intentionally not logged; only the allowlisted rejection code is safe.
+        console.warn('[ai-json-rejection]', {
+          code: getKnowledgeEvalJsonRejectionCode(err),
+        });
+      }
+      throw err;
+    }
     return {
-      data: parseOutput(resp.text),
+      data: parsed,
       resolvedModel: resp.resolvedModel || params.modelId,
       ...(resp.systemFingerprint ? { systemFingerprint: resp.systemFingerprint } : {}),
     };
@@ -859,7 +979,8 @@ export interface InlineScopeSuggestion {
   suggestedTitle: string;
 }
 
-const OCR_FAST_TIMEOUT_MS = 22_000;
+export const OCR_FAST_TIMEOUT_MS = 8_000;
+export const LITE_GRADING_HOP_TIMEOUT_MS = 8_000;
 
 function buildExtractedBlocksFromRawText(
   rawText: string,
@@ -1741,8 +1862,10 @@ export class KnowledgeAnalysisService {
       slot: AdaptiveSlotNumber;
       partKey: string;
       maxOutputTokens: number;
+      deadlineMs?: number;
     }) => {
-      const overallTimeoutMs = Math.min(34_000, remainingBudgetMs(8_000));
+      const remainingJobMs = slotParams.deadlineMs ? slotParams.deadlineMs - Date.now() : Infinity;
+      const overallTimeoutMs = Math.min(34_000, remainingBudgetMs(8_000), remainingJobMs);
       if (overallTimeoutMs < 2_500) throw new Error('AI_TIMEOUT: Hết thời gian chấm cụm.');
       return runTaskWithRouter<ProviderJsonResult<RawKnowledgeEvalResult>>({
         taskType: 'knowledge_analysis',
@@ -1781,7 +1904,7 @@ export class KnowledgeAnalysisService {
             prompt: slotParams.promptText,
             thinkingTier: 'low',
             maxOutputTokens: slotParams.maxOutputTokens,
-            timeoutMs: isGeminiLiteModel(modelId) ? 14_500 : 20_000,
+            timeoutMs: isGeminiLiteModel(modelId) ? LITE_GRADING_HOP_TIMEOUT_MS : 20_000,
             temperature: 0,
             seed: DETERMINISTIC_GRADING_SEED,
             strictModelLock: effectiveStrictModelLock,
@@ -1800,6 +1923,10 @@ export class KnowledgeAnalysisService {
     const gradeStageStartMs = Date.now();
     let clusterRetrieveMs = 0;
     const incompleteClusters: string[] = [];
+    const unassessedBlockIds = new Set<string>();
+    const markClusterUnassessed = (job: { blocks: GradingClusterBlock[] }) => {
+      for (const block of job.blocks) unassessedBlockIds.add(block.blockId);
+    };
     const emptySections = sections.filter((s) => !s.hasContent);
     const isEmptyHeading = (text: string) => emptySections.some((s) => s.heading === text.trim());
     const blockMap = new Map(pages.flatMap((p) => p.blocks.map((b) => [b.blockId, b] as const)));
@@ -1844,6 +1971,25 @@ export class KnowledgeAnalysisService {
         clusterTextbookSlice,
       });
     };
+    const buildLiteRecoveryPrompt = (
+      targetBlocks: GradingClusterBlock[],
+      label: string
+    ): string => {
+      const assignedBlockIds = targetBlocks.map((b) => b.blockId);
+      const formattedTarget = formatClusterBlocksForPrompt(
+        targetBlocks,
+        ocrConfirmed,
+        OCR_BLOCK_LOW_CONFIDENCE_THRESHOLD
+      );
+      return [
+        'Chỉ trả về duy nhất một JSON object hợp lệ, không markdown và không giải thích ngoài JSON.',
+        `Kiểm định nhanh phần ${label}. Chỉ chấm các blockId được giao: ${assignedBlockIds.join(', ')}.`,
+        'Mỗi claim cần blockId, sourceText, concept, importanceWeight và evaluationStatus; lỗi cần errorSpan, shortFix, explanation, correctKnowledge.',
+        fencePromptData(formattedTarget),
+      ].join('\n');
+    };
+    const liteRecoverySchema =
+      '{"claims":[{"blockId":"p1_b1","sourceText":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","errorSpan":"...","shortFix":"...","explanation":"...","correctKnowledge":"..."}]}';
     type Job = {
       clusterId: string;
       index: number;
@@ -1880,16 +2026,37 @@ export class KnowledgeAnalysisService {
       };
       if (oversized && canSplit) return enqueueHalves();
       const compact = !full || oversized;
+      const jobDeadlineMs = Date.now() + Math.min(34_000, remainingBudgetMs(8_000));
       try {
-        const res = await runGradeSlot({
-          promptText: full && compact ? buildClusterPrompt(blocks, clusterId) : prompt,
-          schema: compact ? clusterSchema : schema,
-          canSplit,
-          slot,
-          partKey: clusterId,
-          maxOutputTokens: job.compensation ? GRADING_COMPENSATION_OUTPUT_TOKENS
-            : compact ? GRADING_CLUSTER_OUTPUT_TOKENS : STRICT_GRADING_MIN_OUTPUT_TOKENS,
-        });
+        const maxOutputTokens = job.compensation ? GRADING_COMPENSATION_OUTPUT_TOKENS
+          : compact ? GRADING_CLUSTER_OUTPUT_TOKENS : STRICT_GRADING_MIN_OUTPUT_TOKENS;
+        let res: RoutedAiTaskResult<ProviderJsonResult<RawKnowledgeEvalResult>>;
+        try {
+          res = await runGradeSlot({
+            promptText: full && compact ? buildClusterPrompt(blocks, clusterId) : prompt,
+            schema: compact ? clusterSchema : schema,
+            canSplit,
+            slot,
+            partKey: clusterId,
+            maxOutputTokens,
+            deadlineMs: jobDeadlineMs,
+          });
+        } catch (err) {
+          const retryLiteWithShortPrompt =
+            isGeminiLiteModel(resolvedPrimaryModel) &&
+            !(err instanceof Error && /AI_TIMEOUT|timed out|vượt quá thời gian chờ/i.test(err.message)) &&
+            /GRADING_JSON_INVALID|429|RESOURCE_EXHAUSTED/i.test(err instanceof Error ? err.message : String(err));
+          if (!retryLiteWithShortPrompt) throw err;
+          res = await runGradeSlot({
+            promptText: buildLiteRecoveryPrompt(blocks, clusterId),
+            schema: liteRecoverySchema,
+            canSplit,
+            slot,
+            partKey: `${clusterId}.lite-retry`,
+            maxOutputTokens,
+            deadlineMs: jobDeadlineMs,
+          });
+        }
         const payload = res.data.data;
         const claims = filterClaimsToAssignedCluster(payload.claims || [], ids, pageNumbers)
           .filter((c) => !isEmptyHeading(c.sourceText || ''))
@@ -1900,8 +2067,10 @@ export class KnowledgeAnalysisService {
           }));
         const coverage = findUncoveredGradableBlocks(blocks.filter((b) => !isEmptyHeading(b.text)), claims, isNonGradableLeadInClaim);
         if (coverage.needsCompensation) {
-          if (job.compensation) incompleteClusters.push(clusterId);
-          else jobs.push({ ...job, clusterId: `${clusterId}.comp`, slot: slot === 1 ? 2 : 1,
+          if (job.compensation) {
+            incompleteClusters.push(clusterId);
+            markClusterUnassessed(job);
+          } else jobs.push({ ...job, clusterId: `${clusterId}.comp`, slot: slot === 1 ? 2 : 1,
             blocks: coverage.uncoveredBlocks, compensation: true });
         }
         results.push({ job, res, payload: { ...payload, claims } });
@@ -1919,6 +2088,7 @@ export class KnowledgeAnalysisService {
         if (outcome.status === 'rejected') {
           firstError ??= outcome.reason;
           incompleteClusters.push(wave[i].clusterId);
+          markClusterUnassessed(wave[i]);
         }
       });
     }
@@ -2163,7 +2333,7 @@ export class KnowledgeAnalysisService {
     if (gradingIncomplete) coverageItems = coverageItems.filter((item) => item.status !== 'MISSING');
     // Keep textbook omissions for verification, but count each document section exactly once.
     const rubricCoverage = coverageItems;
-    if (sections.length) coverageItems = sectionCoverage(sections, initialClaims);
+    if (sections.length) coverageItems = sectionCoverage(sections, initialClaims, { unassessedBlockIds });
     const uncoveredCoverageSummary = coverageItems
       .filter((item) => item.status === 'PARTIALLY_COVERED' || item.status === 'MISSING')
       .slice(0, 12)
@@ -2297,7 +2467,7 @@ export class KnowledgeAnalysisService {
               prompt: verifyPrompt,
               thinkingTier: 'low',
               maxOutputTokens: STRICT_GRADING_MIN_OUTPUT_TOKENS,
-              timeoutMs: Math.min(isGeminiLiteModel(modelId) ? 14_500 : verifyHopTimeoutMs, remMs - 250),
+              timeoutMs: Math.min(isGeminiLiteModel(modelId) ? LITE_GRADING_HOP_TIMEOUT_MS : verifyHopTimeoutMs, remMs - 250),
               temperature: 0,
               seed: DETERMINISTIC_GRADING_SEED,
               strictModelLock: false,
@@ -2391,7 +2561,7 @@ export class KnowledgeAnalysisService {
     });
     const claims = anchoredResult.claims;
     const annotations = anchoredResult.annotations;
-    if (sections.length) coverageItems = sectionCoverage(sections, claims);
+    if (sections.length) coverageItems = sectionCoverage(sections, claims, { unassessedBlockIds });
 
     const modelUsed =
       gradeModelsUsed.length > 1

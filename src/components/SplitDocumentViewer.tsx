@@ -763,7 +763,9 @@ export const SplitDocumentViewer: React.FC<SplitDocumentViewerProps> = ({
   leftMarkRefs.current = {};
 
   const missingCoverageItems: KnowledgeCoverageItem[] = useMemo(
-    () => (analysis.coverageItems || []).filter((c) => c.status !== 'COVERED'),
+    () => (analysis.coverageItems || []).filter(
+      (c) => c.status === 'MISSING' || c.status === 'PARTIALLY_COVERED'
+    ),
     [analysis.coverageItems]
   );
 

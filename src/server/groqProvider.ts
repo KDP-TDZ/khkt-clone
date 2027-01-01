@@ -292,6 +292,8 @@ export async function callGroqChatCompletion(params: {
   apiKeyOverride?: string;
   disableModelAutoFallback?: boolean;
   strictModelLock?: boolean;
+  /** Optional cap for Retry-After on grading hops; generic calls keep provider headers intact. */
+  retry429MaxBackoffMs?: number;
 }): Promise<GroqCompletionResult> {
   const apiKey = (params.apiKeyOverride || '').trim() || getGroqApiKey();
   if (!apiKey) {
@@ -349,7 +351,13 @@ export async function callGroqChatCompletion(params: {
       ? Math.max(0, Math.min(2, params.temperature))
       : 0;
 
-  const fetchLlm = createLlmFetch('groq');
+  const fetchLlm = createLlmFetch(
+    'groq',
+    1500,
+    typeof params.retry429MaxBackoffMs === 'number'
+      ? { capRetryAfterMs: params.retry429MaxBackoffMs }
+      : undefined
+  );
   const firstAttempt = await executeGroqRequest({
     fetchLlm,
     apiKey,

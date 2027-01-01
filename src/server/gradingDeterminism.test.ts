@@ -13,6 +13,7 @@ import type { ExtractedClaim, ReferenceChunk, SystemAiConfig } from '../core/typ
 import { DEFAULT_TASK_MODELS } from './modelDefaults.js';
 import { clearAiResponseCache, executeRoutedAiTask } from './modelRouter.js';
 import {
+  getKnowledgeEvalJsonRejectionCode,
   normalizePagesForCanonicalGrading,
   parseAndValidateKnowledgeEvalJson,
 } from './geminiPipeline.js';
@@ -135,20 +136,39 @@ const BIOLOGY_10_CHUNKS: ReferenceChunk[] = [
   },
 ];
 
-test('parseAndValidateKnowledgeEvalJson rejects empty, truncated, or missing-claims JSON instead of silent fallback', () => {
-  assert.throws(() => parseAndValidateKnowledgeEvalJson(''), /GRADING_JSON_INVALID/);
-  assert.throws(() => parseAndValidateKnowledgeEvalJson('{}'), /GRADING_JSON_INVALID/);
+test('parseAndValidateKnowledgeEvalJson rejects empty, truncated, or missing-claims JSON with sanitized codes and salvages complete claims', () => {
+  assert.throws(() => parseAndValidateKnowledgeEvalJson(''), (err) => {
+    assert.equal(getKnowledgeEvalJsonRejectionCode(err), 'invalid_json');
+    return true;
+  });
+  assert.throws(() => parseAndValidateKnowledgeEvalJson('{}'), (err) => {
+    assert.equal(getKnowledgeEvalJsonRejectionCode(err), 'missing_claims');
+    return true;
+  });
+  assert.throws(() => parseAndValidateKnowledgeEvalJson('{"claims":[]}'), (err) => {
+    assert.equal(getKnowledgeEvalJsonRejectionCode(err), 'empty_claims');
+    return true;
+  });
   assert.throws(
     () =>
       parseAndValidateKnowledgeEvalJson(
         '{"claims":[{"sourcePage":1,"sourceText":"s = v.t","evaluationStatus":"CORR'
       ),
-    /GRADING_JSON_INVALID/
+    (err) => {
+      assert.equal(getKnowledgeEvalJsonRejectionCode(err), 'invalid_json');
+      return true;
+    }
   );
   assert.throws(
     () => parseAndValidateKnowledgeEvalJson('{"coverageItems":[],"strengths":[]}'),
-    /GRADING_JSON_INVALID/
+    /missing_claims/
   );
+
+  const salvaged = parseAndValidateKnowledgeEvalJson(
+    '{"claims":[{"blockId":"p1_b1","sourcePage":1,"sourceText":"a = b","evaluationStatus":"CORRECT"},'
+  );
+  assert.equal(salvaged.claims?.length, 1);
+  assert.equal(salvaged.claims?.[0].blockId, 'p1_b1');
 
   // Valid JSON including unescaped LaTeX backslashes must parse cleanly
   const valid = parseAndValidateKnowledgeEvalJson(

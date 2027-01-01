@@ -46,7 +46,12 @@ export type ClaimStatus =
 
 export type ImportanceLevel = 'core' | 'supporting' | 'detail';
 
-export type CoverageStatus = 'COVERED' | 'PARTIALLY_COVERED' | 'MISSING' | 'OUT_OF_SCOPE';
+export type CoverageStatus =
+  | 'COVERED'
+  | 'PARTIALLY_COVERED'
+  | 'MISSING'
+  | 'UNASSESSED'
+  | 'OUT_OF_SCOPE';
 
 export type AnalysisStage =
   | 'queued'

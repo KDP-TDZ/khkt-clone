@@ -30,6 +30,7 @@ import {
   type FlashcardItem,
 } from '../core/types';
 import { sanitizeExternalHttpUrl } from '../core/urlSecurity';
+import { calculateCoveragePercentage } from '../core/documentSections';
 import { authorizedFetch } from '../services/apiClient';
 import { saveFlashcard, submitFeedback } from '../services/firestoreService';
 import {
@@ -335,10 +336,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
   }, [analysis.claims]);
 
   const accuracyPct = analysis.claims.length > 0 ? Math.round((correctClaimsCount / analysis.claims.length) * 100) : 0;
-  const coveragePct =
-    analysis.coverageItems.length > 0
-      ? Math.round((analysis.coverageItems.filter((i) => i.status === 'COVERED').length / analysis.coverageItems.length) * 100)
-      : null;
+  const coveragePct = calculateCoveragePercentage(analysis.coverageItems);
 
   const handleCreateFlashcards = async () => {
     if (!user || generatingCards) return;
@@ -419,7 +417,9 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
       }
 
       if (cards.length < 10) {
-        const uncoveredItems = analysis.coverageItems.filter((item) => item.status !== 'COVERED');
+        const uncoveredItems = analysis.coverageItems.filter(
+          (item) => item.status === 'MISSING' || item.status === 'PARTIALLY_COVERED'
+        );
         for (let idx = 0; idx < uncoveredItems.length && cards.length < 10; idx += 1) {
           const cov = uncoveredItems[idx];
           const front = `[Cần bổ sung] ${cov.concept}\nÝ kiến thức còn thiếu trong bài làm (${
@@ -658,7 +658,7 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
               </p>
             </div>
             <div>
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Bao phủ chương trình</p>
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Bao phủ nội dung</p>
               <p className="text-3xl font-bold font-mono tabular-nums leading-none mt-1 text-[#0D9488] dark:text-[#2DD4BF]">
                 {coveragePct === null ? '—' : coveragePct}
                 {coveragePct !== null && <span className="text-base font-semibold">%</span>}
@@ -905,6 +905,8 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
                     • [{cov.statusLabel}] <strong><MathText text={cov.concept} /></strong> ({cov.chapter}):{' '}
                     {cov.status === 'COVERED'
                       ? 'Đã bao phủ đầy đủ'
+                      : cov.status === 'UNASSESSED'
+                      ? 'Chưa đủ dữ liệu chấm; không quy là để trống'
                       : <MathText text={cov.suggestedAddition || cov.referenceExcerpt} />}
                   </li>
                 ))}
@@ -953,12 +955,18 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
 
           <div>
             <h3 className="text-sm font-bold mb-2">2. Kiến thức nên tìm hiểu theo phạm vi chương</h3>
-            {analysis.coverageItems.filter((i) => i.status !== 'COVERED').length === 0 ? (
-              <p className="text-xs">Đã bao phủ đầy đủ các mục tiêu kiểm tra.</p>
+            {analysis.coverageItems.filter(
+              (i) => i.status === 'MISSING' || i.status === 'PARTIALLY_COVERED'
+            ).length === 0 ? (
+              <p className="text-xs">
+                {analysis.coverageItems.some((i) => i.status === 'UNASSESSED')
+                  ? 'Một số mục chưa đủ dữ liệu chấm; không quy là học sinh để trống.'
+                  : 'Đã bao phủ đầy đủ các mục tiêu kiểm tra.'}
+              </p>
             ) : (
               <ul className="space-y-1 text-xs">
                 {analysis.coverageItems
-                  .filter((i) => i.status !== 'COVERED')
+                  .filter((i) => i.status === 'MISSING' || i.status === 'PARTIALLY_COVERED')
                   .map((cov) => (
                     <li key={cov.itemId}>
                       • <strong><MathText text={cov.concept} /></strong>: <MathText text={cov.suggestedAddition} />
@@ -1689,6 +1697,8 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : cov.status === 'PARTIALLY_COVERED'
                             ? 'text-amber-700 dark:text-amber-400'
+                            : cov.status === 'UNASSESSED'
+                            ? 'text-slate-600 dark:text-slate-300'
                             : 'text-rose-700 dark:text-rose-400'
                         }`}
                       >
@@ -1696,6 +1706,8 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
                           ? 'Đã bao phủ'
                           : cov.status === 'PARTIALLY_COVERED'
                           ? 'Thiếu một phần'
+                          : cov.status === 'UNASSESSED'
+                          ? 'Chưa đủ dữ liệu chấm'
                           : 'Còn thiếu'}
                       </span>
                     </div>
@@ -1703,7 +1715,9 @@ export const AnalysisReportView: React.FC<AnalysisReportViewProps> = ({
                       {cov.chapter}
                       {cov.referencePage ? ` · SGK Tr. ${cov.referencePage}` : ''}
                     </p>
-                    {cov.status !== 'COVERED' && cov.suggestedAddition && (
+                    {(
+                      cov.status === 'MISSING' || cov.status === 'PARTIALLY_COVERED'
+                    ) && cov.suggestedAddition && (
                       <p className="text-slate-700 dark:text-slate-200 mt-1.5 bg-amber-50/75 dark:bg-amber-950/35 rounded-xl px-2.5 py-1.5">
                         Cần bổ sung: {cov.suggestedAddition}
                       </p>

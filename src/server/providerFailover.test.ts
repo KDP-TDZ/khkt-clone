@@ -13,7 +13,7 @@ import {
 import type { ReferenceChunk, SubjectId, SystemAiConfig } from '../core/types.js';
 import { getAuthoritativeAiConfigSnapshot, mergeTaskModels, updateAuthoritativeAiConfig } from './aiGuardService.js';
 import { llmDeadline, MIN_HOP_MS } from './llmAttempt.js';
-import { DocumentExtractionService, KnowledgeAnalysisService } from './geminiPipeline.js';
+import { DocumentExtractionService, KnowledgeAnalysisService, LITE_GRADING_HOP_TIMEOUT_MS, OCR_FAST_TIMEOUT_MS } from './geminiPipeline.js';
 import { callGeminiChatCompletion } from './geminiProvider.js';
 import { callGroqChatCompletion } from './groqProvider.js';
 
@@ -193,6 +193,89 @@ test('CHAM sends Flash Lite and DO falls back from Groq 120B to Flash Lite', asy
   assert.deepEqual(gradingAudit.adaptiveApiPlan?.verifyModels, ['gemini:gemini-3.1-flash-lite']);
 });
 
+test('Lite grading and OCR hops are capped at 8s and a Lite timeout fails over to Groq', async (t) => {
+  assert.equal(LITE_GRADING_HOP_TIMEOUT_MS, 8_000);
+  assert.equal(OCR_FAST_TIMEOUT_MS, 8_000);
+  const previous = process.env;
+  process.env = { ...previous, GEMINI_API_KEY: 'test_gemini', GROQ_API_KEY: 'gsk_test' };
+  clearAiResponseCache();
+  clearProviderCooldown();
+  t.after(() => {
+    process.env = previous;
+    clearAiResponseCache();
+    clearProviderCooldown();
+  });
+
+  const calls: string[] = [];
+  const result = await executeRoutedAiTask({
+    taskType: 'subject_classification',
+    config: createBaseConfig('gemini:gemini-3.1-flash-lite', 'groq:openai/gpt-oss-120b'),
+    bypassCache: true,
+    overallTimeoutMs: 4_000,
+    runWithModel: async (modelId) => {
+      calls.push(modelId);
+      if (modelId.startsWith('gemini:')) throw new Error('AI_TIMEOUT: timed out');
+      return { ok: true, modelId };
+    },
+  });
+
+  assert.equal(result.usedFallback, true);
+  assert.deepEqual(calls, ['gemini:gemini-3.1-flash-lite', 'groq:openai/gpt-oss-120b']);
+});
+
+test('broken Lite HTTP 200 logs only its rejection code and a Groq 429 retry preserves the cluster', async (t) => {
+  const previous = process.env;
+  process.env = { ...previous, GEMINI_API_KEY: 'test_gemini', GROQ_API_KEY: 'gsk_test', AI_VERIFY_MODE: 'off' };
+  clearAiResponseCache();
+  clearProviderCooldown();
+  t.after(() => {
+    process.env = previous;
+    clearAiResponseCache();
+    clearProviderCooldown();
+  });
+
+  const warnings = t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'log', () => {});
+  let liteCalls = 0;
+  let groqCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const { model } = JSON.parse(String(init?.body));
+    if (model === 'gemini-3.1-flash-lite') {
+      liteCalls += 1;
+      if (liteCalls === 1) {
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'not-json' } }] });
+      }
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"adjustments":[]}' } }] });
+    }
+    groqCalls += 1;
+    if (groqCalls === 1) {
+      return Response.json(
+        { error: { code: 'rate_limit_exceeded' } },
+        { status: 429, headers: { 'Retry-After': '46' } }
+      );
+    }
+    return Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+        claims: [{ blockId: 'p1_b1', sourceText: 'The sum is five.', evaluationStatus: 'CORRECT' }],
+      }) } }],
+    });
+  });
+
+  const result = await KnowledgeAnalysisService.runFullVerification({
+    pages: [{ pageNumber: 1, rawText: 'The sum is five.', blocks: [], ocrAverageConfidence: 1 }],
+    config: createBaseConfig('gemini:gemini-3.1-flash-lite', 'groq:openai/gpt-oss-120b'),
+    grade: '10', subject: 'toan', textbookReferenceId: '', textbookTitle: '',
+    selectedChapters: [], scope: '', referenceChunks: [], enableWebGrounding: false,
+    tokensOut: { promptTokens: 0, candidateTokens: 0, totalTokens: 0 },
+  });
+
+  const rejection = warnings.mock.calls.find((call) => call.arguments[0] === '[ai-json-rejection]');
+  assert.equal((rejection?.arguments[1] as { code?: string })?.code, 'invalid_json');
+  assert.doesNotMatch(JSON.stringify(rejection?.arguments || []), /not-json|test_gemini|The sum is five/);
+  assert.ok(result.claims.length > 0, 'the broken Lite response must not lose the cluster');
+  assert.equal(groqCalls, 2, 'Groq must retry one 429 within the grading backoff budget');
+});
+
 async function gradePages(
   t: TestContext, texts: string[], intercept?: (ids: string[], model: string) => Response | undefined,
   referenceChunks: ReferenceChunk[] = [], subject: SubjectId = 'toan',
@@ -341,7 +424,8 @@ test('a failed cluster reports its ID and preserves the other grade without fals
       chapter: 'Arithmetic', lesson: 'Addition', pageNumber: 1, sectionTitle: 'Addition across ten',
       content: 'Five and six make eleven.', keywords: [], learningObjectives: [], conceptTags: [],
     }]);
-  assert.equal(result.attempts.length, 3);
+  // Cluster 2 gets the initial Lite hop, provider failover, then one bounded Lite short-prompt recovery hop.
+  assert.equal(result.attempts.length, 4);
   assert.deepEqual(result.claims.map((c) => c.blockId), ['p1_b1']);
   assert.equal(result.gradingAudit.rubricMode, 'fixed_textbook_rubric');
   assert.equal(result.coverageItems.some((item) => item.status === 'MISSING'), false);

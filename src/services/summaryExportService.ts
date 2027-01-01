@@ -431,6 +431,8 @@ export async function exportSummaryAsDocx(report: VerificationSummaryReport): Pr
                     makeCell(
                       cov.status === 'COVERED'
                         ? 'Đã bao phủ đầy đủ'
+                        : cov.status === 'UNASSESSED'
+                        ? 'Chưa đủ dữ liệu chấm; không quy là để trống'
                         : cov.suggestedAddition || cov.referenceExcerpt || 'Cần bổ sung',
                       { widthPct: 32 }
                     ),
@@ -630,6 +632,8 @@ export async function exportSummaryAsXlsx(report: VerificationSummaryReport): Pr
                 value:
                   cov.status === 'COVERED'
                     ? 'Đã bao phủ đầy đủ'
+                    : cov.status === 'UNASSESSED'
+                    ? 'Chưa đủ dữ liệu chấm; không quy là để trống'
                     : cov.suggestedAddition || cov.referenceExcerpt,
                 ...bodyStyle,
               },

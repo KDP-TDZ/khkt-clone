@@ -47,19 +47,58 @@ export function documentSections(pages: ExtractedPage[]): DocumentSection[] {
   return sections;
 }
 
-export function sectionCoverage(sections: DocumentSection[], claims: ExtractedClaim[]): KnowledgeCoverageItem[] {
+export interface SectionCoverageOptions {
+  /** Blocks whose grading cluster failed or was not completed. */
+  unassessedBlockIds?: ReadonlySet<string>;
+}
+
+export function sectionCoverage(
+  sections: DocumentSection[],
+  claims: ExtractedClaim[],
+  options: SectionCoverageOptions = {}
+): KnowledgeCoverageItem[] {
   return sections.map(({ heading, blockIds, hasContent, anchor }, index) => {
-    const related = claims.filter((c) => (c.blockId && blockIds.has(c.blockId)) || c.blockIds?.some((id) => blockIds.has(id)));
-    const complete = related.length > 0 && related.every((c) => c.evaluationStatus === 'CORRECT');
+    const related = claims.filter(
+      (c) => (c.blockId && blockIds.has(c.blockId)) || c.blockIds?.some((id) => blockIds.has(id))
+    );
+    const hasUnassessedBlock = Array.from(blockIds).some((id) => options.unassessedBlockIds?.has(id));
+    const status = !hasContent
+      ? 'MISSING'
+      : hasUnassessedBlock || related.length === 0
+      ? 'UNASSESSED'
+      : 'COVERED';
     return {
       itemId: `section_${index + 1}`,
       concept: heading,
       chapter: heading,
       importanceWeight: 2,
-      status: !hasContent ? 'MISSING' : complete ? 'COVERED' : 'PARTIALLY_COVERED',
-      suggestedAddition: hasContent ? '' : 'Bổ sung nội dung cho mục đang để trống.',
+      status,
+      suggestedAddition: !hasContent
+        ? 'Bổ sung nội dung cho mục đang để trống.'
+        : status === 'UNASSESSED'
+        ? 'Chưa đủ dữ liệu chấm mục này; không quy là học sinh để trống.'
+        : '',
       referenceExcerpt: '',
       ...(!hasContent ? { anchorBlockId: anchor.blockId } : {}),
     };
   });
+}
+
+/**
+ * Calculates content coverage without mixing it with claim correctness.
+ * UNASSESSED sections are excluded because a failed AI cluster is not a blank answer.
+ */
+export function calculateCoveragePercentage(
+  items: ReadonlyArray<Pick<KnowledgeCoverageItem, 'status' | 'importanceWeight'>>
+): number | null {
+  let totalWeight = 0;
+  let coveredWeight = 0;
+  for (const item of items) {
+    if (item.status === 'UNASSESSED' || item.status === 'OUT_OF_SCOPE') continue;
+    const weight = item.importanceWeight || 1;
+    totalWeight += weight;
+    if (item.status === 'COVERED') coveredWeight += weight;
+    else if (item.status === 'PARTIALLY_COVERED') coveredWeight += weight * 0.5;
+  }
+  return totalWeight > 0 ? Math.round((coveredWeight / totalWeight) * 100) : null;
 }

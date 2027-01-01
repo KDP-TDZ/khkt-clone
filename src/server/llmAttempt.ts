@@ -30,13 +30,19 @@ const safeCodes = new Set([
 
 export const MAX_BACKOFF_MS = 3000;
 
-function retryDelayMs(header: string | null, fallback: number): number {
+function retryDelayMs(header: string | null, fallback: number, maxDelayMs = Infinity): number {
   if (!header) return Math.min(fallback, MAX_BACKOFF_MS);
   const ms = Number.isFinite(Number(header)) ? Number(header) * 1000 : Date.parse(header) - Date.now();
-  return Number.isFinite(ms) ? Math.max(1000, Math.ceil(ms)) : Math.min(fallback, MAX_BACKOFF_MS);
+  if (!Number.isFinite(ms)) return Math.min(fallback, MAX_BACKOFF_MS);
+  const delay = Math.max(1000, Math.ceil(ms));
+  return Number.isFinite(maxDelayMs) ? Math.min(delay, Math.min(MAX_BACKOFF_MS, maxDelayMs)) : delay;
 }
 
-export function createLlmFetch(provider: AiProviderId, retryMs = provider === 'groq' ? 1500 : 0) {
+export function createLlmFetch(
+  provider: AiProviderId,
+  retryMs = provider === 'groq' ? 1500 : 0,
+  options?: { capRetryAfterMs?: number }
+) {
   const attempts = llmAttempts.getStore() ?? { count: 0 };
   const grading = attempts.grading;
   const fetchOnce = async (model: string, url: string | URL, init: RequestInit, maxTokens: number) => {
@@ -110,7 +116,7 @@ export function createLlmFetch(provider: AiProviderId, retryMs = provider === 'g
       }
       if (response.res.status !== 429 && response.res.status !== 413) return response;
       const header = response.res.headers.get('retry-after');
-      const delay = retryDelayMs(header, retryMs);
+      const delay = retryDelayMs(header, retryMs, options?.capRetryAfterMs ?? Infinity);
       if (delay > MAX_BACKOFF_MS) {
         grading?.blockedUntil.set(provider, Math.max(grading.blockedUntil.get(provider) ?? 0, Date.now() + delay));
         return { ...response, skipProvider: true };
