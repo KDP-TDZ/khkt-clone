@@ -1790,18 +1790,13 @@ export class KnowledgeAnalysisService {
       clusterTextbookSlice: textbookSlice,
     });
 
+    // Keep this an actual JSON example. Pseudo-unions such as `1|2|3` are copied by Lite
+    // into the response and make the entire object unparsable before claim filtering can run.
     const gradeSchemaHint =
-      rubricMode === 'fixed_textbook_rubric'
-        ? '{"claims":[{"blockId":"p1_b1","sourcePage":1,"sourceText":"...","chapter":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","explanation":"...","correctKnowledge":"...","errorSpan":"...","contextBefore":"...","contextAfter":"...","shortFix":"...","matchedChunkId":"..."}],"coverageItems":[{"criterionId":"KT01","status":"COVERED|PARTIALLY_COVERED|MISSING","suggestedAddition":"..."}],"strengths":[{"title":"...","detail":"...","pageNumber":1}],"weaknesses":[{"title":"...","detail":"...","pageNumber":1}],"suggestions":[{"priority":1,"title":"...","description":"..."}]}'
-        : '{"claims":[{"blockId":"p1_b1","sourcePage":1,"sourceText":"...","chapter":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","explanation":"...","correctKnowledge":"...","errorSpan":"...","contextBefore":"...","contextAfter":"...","shortFix":"...","matchedChunkId":"...","matchedPage":1}],"coverageItems":[{"criterionId":"KT01","concept":"...","chapter":"...","importanceWeight":1|2|3,"status":"COVERED|PARTIALLY_COVERED|MISSING|OUT_OF_SCOPE","suggestedAddition":"...","matchedChunkId":"..."}],"strengths":[{"title":"...","detail":"...","pageNumber":1}],"weaknesses":[{"title":"...","detail":"...","pageNumber":1}],"suggestions":[{"priority":1,"title":"...","description":"..."}]}';
+      '{"claims":[{"blockId":"p1_b1","sourceText":"...","concept":"...","importanceWeight":2,"evaluationStatus":"CORRECT","explanation":"Đúng chuẩn."}],"coverageItems":[{"criterionId":"KT01","status":"COVERED"}]}';
 
-    const clusterSchema = [
-      '{"claims":[{"blockId":"p1_b1","sourceText":"...","concept":"...","importanceWeight":2,"evaluationStatus":"CORRECT","errorSpan":"...","shortFix":"...","explanation":"...","correctKnowledge":"...","matchedChunkId":"..."}]',
-      fixedRubric.criteria.length
-        ? ',"coverageItems":[{"criterionId":"KT01","status":"COVERED"}]'
-        : sections.length ? '' : ',"coverageItems":[{"concept":"...","chapter":"...","status":"COVERED"}]',
-      '}',
-    ].join('');
+    // This hint is appended to the model prompt; it must itself be valid JSON, not a type notation.
+    const clusterSchema = '{"claims":[{"blockId":"p1_b1","sourceText":"...","concept":"...","importanceWeight":2,"evaluationStatus":"CORRECT"}]}';
     const estimatedTokens = (prompt: string, schema: string) =>
       Math.ceil(Buffer.byteLength(prompt + schema, 'utf8') / 3) + 100;
     const adaptiveModeKey =
@@ -1989,7 +1984,7 @@ export class KnowledgeAnalysisService {
       ].join('\n');
     };
     const liteRecoverySchema =
-      '{"claims":[{"blockId":"p1_b1","sourceText":"...","concept":"...","importanceWeight":1|2|3,"evaluationStatus":"CORRECT|PARTIALLY_CORRECT|INCORRECT|MISSING|OCR_UNCERTAIN|OUT_OF_SCOPE","errorSpan":"...","shortFix":"...","explanation":"...","correctKnowledge":"..."}]}';
+      '{"claims":[{"blockId":"p1_b1","sourceText":"...","concept":"...","importanceWeight":2,"evaluationStatus":"CORRECT"}]}';
     type Job = {
       clusterId: string;
       index: number;

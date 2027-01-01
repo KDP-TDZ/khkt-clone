@@ -172,10 +172,59 @@ test('parseAndValidateKnowledgeEvalJson rejects empty, truncated, or missing-cla
 
   // Valid JSON including unescaped LaTeX backslashes must parse cleanly
   const valid = parseAndValidateKnowledgeEvalJson(
-    '```json\n{"claims":[{"sourcePage":1,"sourceText":"\\Delta x = v \\cdot t","chapter":"C1","concept":"Chuyển động","importanceWeight":3,"evaluationStatus":"CORRECT","explanation":"Đúng","correctKnowledge":"\\Delta x = v \\cdot t"}],"coverageItems":[]}\n```'
+    '```json\n{"claims":[{"sourcePage":1,"sourceText":"\\Delta x = v \\\cdot t","chapter":"C1","concept":"Chuyển động","importanceWeight":3,"evaluationStatus":"CORRECT","explanation":"Đúng","correctKnowledge":"\\Delta x = v \\cdot t"}],"coverageItems":[]}\n```'
   );
   assert.equal(valid.claims?.length, 1);
   assert.equal(valid.claims?.[0].evaluationStatus, 'CORRECT');
+});
+
+test('Lite-style grading output keeps valid claims when optional or malformed claims are present', () => {
+  const liteOutput = [
+    'Đây là kết quả kiểm định:',
+    '```json',
+    JSON.stringify({
+      claims: [
+        {
+          blockId: 'p1_b1',
+          sourceText: 'DNA có nguyên tắc A-U và G-C.',
+          concept: 'Nguyên tắc bổ sung DNA',
+          importanceWeight: 3,
+          evaluationStatus: 'incorrect',
+          explanation: 'DNA bắt cặp A-T và G-C.',
+          correctKnowledge: 'A-T và G-C.',
+        },
+        { blockId: 'p1_b2', evaluationStatus: 'CORRECT' },
+        {
+          blockId: 'p1_b3',
+          sourceText: 'Protein gồm amino acid.',
+          concept: 'Protein',
+          importanceWeight: 2,
+          evaluationStatus: 'CORRECT',
+        },
+      ],
+      coverageItems: [{ criterionId: 'KT01', status: 'COVERED' }],
+    }),
+    '```',
+  ].join('\\n');
+
+  const parsed = parseAndValidateKnowledgeEvalJson(liteOutput);
+  assert.equal(parsed.claims?.length, 2);
+  assert.equal(parsed.claims?.[0].evaluationStatus, 'incorrect');
+  const salvagedAfterMalformedClaim = parseAndValidateKnowledgeEvalJson(
+    '{"claims":[{"blockId":"p1_b1","sourceText":"lỗi mẫu",importanceWeight:2,"evaluationStatus":"INCORRECT"},{"blockId":"p1_b3","sourceText":"Protein gồm amino acid.","evaluationStatus":"CORRECT"}'
+  );
+  assert.deepEqual(
+    salvagedAfterMalformedClaim.claims?.map((claim) => claim.blockId),
+    ['p1_b3']
+  );
+});
+
+test('Lite-style JSON with unescaped LaTeX backslashes is repaired without discarding the cluster', () => {
+  const parsed = parseAndValidateKnowledgeEvalJson(
+    String.raw`{"claims":[{"blockId":"p1_b1","sourceText":"\Delta x = v \cdot t","concept":"Chuyển động","importanceWeight":3,"evaluationStatus":"CORRECT"}]}`
+  );
+  assert.equal(parsed.claims?.length, 1);
+  assert.equal(parsed.claims?.[0].blockId, 'p1_b1');
 });
 
 test('Full-document cache hashing detects edits beyond 12,000 chars and canonicalizes nested keys', () => {
