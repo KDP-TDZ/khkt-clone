@@ -406,27 +406,49 @@ function isUsableKnowledgeClaim(claim: unknown): claim is NonNullable<RawKnowled
   );
 }
 
-/** Recovers complete claim objects from a truncated claims array without accepting raw text. */
+/** Recovers complete claim objects from truncated output without accepting raw text. */
 function salvagePartialKnowledgeEvalJson(rawText: string): RawKnowledgeEvalResult | null {
   const cleaned = (rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const claimsMatch = /["']claims["']\s*:\s*\[/i.exec(cleaned);
-  if (!claimsMatch || claimsMatch.index === undefined) return null;
-
-  const claimsStart = claimsMatch.index + claimsMatch[0].length;
-  const claims: NonNullable<RawKnowledgeEvalResult['claims']> = [];
-  let cursor = claimsStart;
-  while (cursor < cleaned.length) {
-    while (cursor < cleaned.length && /[\s,]/.test(cleaned[cursor])) cursor += 1;
-    const nextObject = cleaned.indexOf('{', cursor);
-    if (nextObject < 0) break;
-    const balanced = readBalancedJsonObject(cleaned, nextObject);
-    if (!balanced) break;
-    const parsed = parseJsonObjectCandidate(balanced.value);
-    if (isUsableKnowledgeClaim(parsed)) claims.push(parsed);
-    cursor = balanced.end;
+  if (claimsMatch && claimsMatch.index !== undefined) {
+    const claimsStart = claimsMatch.index + claimsMatch[0].length;
+    const claims: NonNullable<RawKnowledgeEvalResult['claims']> = [];
+    let cursor = claimsStart;
+    while (cursor < cleaned.length) {
+      while (cursor < cleaned.length && /[\s,]/.test(cleaned[cursor])) cursor += 1;
+      const nextObject = cleaned.indexOf('{', cursor);
+      if (nextObject < 0) break;
+      const balanced = readBalancedJsonObject(cleaned, nextObject);
+      if (!balanced) break;
+      const parsed = parseJsonObjectCandidate(balanced.value);
+      if (isUsableKnowledgeClaim(parsed)) claims.push(parsed);
+      cursor = balanced.end;
+    }
+    return claims.length > 0 ? { claims } : null;
   }
 
-  return claims.length > 0 ? { claims } : null;
+  const firstObject = cleaned.indexOf('{');
+  if (firstObject < 0 || cleaned.slice(0, firstObject).trim()) return null;
+  const claims: NonNullable<RawKnowledgeEvalResult['claims']> = [];
+  let coverageItems: RawKnowledgeEvalResult['coverageItems'];
+  let cursor = firstObject;
+  while (cursor < cleaned.length) {
+    while (cursor < cleaned.length && /[\s,]/.test(cleaned[cursor])) cursor += 1;
+    if (cursor >= cleaned.length) break;
+    if (cleaned[cursor] !== '{') return null;
+    const balanced = readBalancedJsonObject(cleaned, cursor);
+    if (!balanced) break;
+    const parsed = parseJsonObjectCandidate(balanced.value);
+    if (isUsableKnowledgeClaim(parsed)) {
+      claims.push(parsed);
+    } else if (Array.isArray(parsed?.coverageItems) && !coverageItems) {
+      coverageItems = parsed.coverageItems as RawKnowledgeEvalResult['coverageItems'];
+    } else {
+      return null;
+    }
+    cursor = balanced.end;
+  }
+  return claims.length > 0 ? { claims, ...(coverageItems ? { coverageItems } : {}) } : null;
 }
 
 /**
@@ -456,6 +478,9 @@ export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledge
     );
   }
 
+  if (!Array.isArray(parsed.claims) && isUsableKnowledgeClaim(parsed)) {
+    parsed = { claims: [parsed] };
+  }
   if (!Array.isArray(parsed.claims)) {
     logKnowledgeEvalJsonRejection(rawText);
     throw new KnowledgeEvalJsonError(
@@ -1747,7 +1772,8 @@ export class KnowledgeAnalysisService {
           'Tự tính lại từng ví dụ, kiểm tra dấu, hệ số, đơn vị, định nghĩa, cú pháp và điều kiện biên. Sai bản chất: INCORRECT. Thiếu điều kiện không nêu ở nơi khác: PARTIALLY_CORRECT. Cả hai cần errorSpan nguyên văn và shortFix ≤12 từ.',
           notationChecks,
           'Thiếu hoàn toàn ý bắt buộc: MISSING, không bịa errorSpan. Không đọc rõ hoặc ocrConf <0.65: OCR_UNCERTAIN. Lạc đề: OUT_OF_SCOPE. Chỉ CORRECT khi đúng và đủ.',
-          'JSON nén. Mỗi claim: blockId, sourceText nguyên văn ≤100 ký tự, concept, importanceWeight (1 phụ, 2 thường, 3 cốt lõi). Chỉ thêm matchedChunkId nếu đúng SGK. Với CORRECT bỏ trường giải thích và sửa lỗi. Với lỗi: explanation ≤15 từ, correctKnowledge ≤18 từ. Không lặp trang, chương, trường rỗng.',
+          'JSON nén. Trả đúng một JSON object {"claims":[...]}; không bao giờ xuất các object claim rời nhau.',
+          'Mỗi claim: blockId, sourceText nguyên văn ≤100 ký tự, concept, importanceWeight (1 phụ, 2 thường, 3 cốt lõi). Chỉ thêm matchedChunkId nếu đúng SGK. Với CORRECT bỏ trường giải thích và sửa lỗi. Với lỗi: explanation ≤15 từ, correctKnowledge ≤18 từ. Không lặp trang, chương, trường rỗng.',
           criteria || !sections.length ? 'coverageItems: đánh giá từng tiêu chí (hoặc ý chính) COVERED, PARTIALLY_COVERED hoặc MISSING.' : '',
           criteria ? fencePromptData(criteria) : '',
           readOnlyContext ? `Ngữ cảnh chỉ đọc, không chấm:\n${fencePromptData(readOnlyContext)}` : '',

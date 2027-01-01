@@ -171,6 +171,46 @@ test('parseAndValidateKnowledgeEvalJson rejects empty, truncated, or missing-cla
   assert.equal(salvaged.claims?.length, 1);
   assert.equal(salvaged.claims?.[0].blockId, 'p1_b1');
 
+  const bareClaim = {
+    blockId: 'p1_b1',
+    sourceText: 'a = b',
+    evaluationStatus: 'CORRECT',
+  };
+  const secondBareClaim = {
+    blockId: 'p1_b2',
+    sourceText: 'c = d',
+    evaluationStatus: 'MISSING',
+  };
+  const concatenatedBareClaims = parseAndValidateKnowledgeEvalJson(
+    `${JSON.stringify(bareClaim)}${JSON.stringify(secondBareClaim)}`
+  );
+  assert.deepEqual(
+    concatenatedBareClaims.claims?.map((claim) => claim.blockId),
+    ['p1_b1', 'p1_b2']
+  );
+
+  const wrappedBareClaim = parseAndValidateKnowledgeEvalJson(JSON.stringify(bareClaim));
+  assert.deepEqual(wrappedBareClaim.claims?.map((claim) => claim.blockId), ['p1_b1']);
+
+  const bareClaimsWithCoverage = parseAndValidateKnowledgeEvalJson(
+    `${JSON.stringify(bareClaim)}${JSON.stringify({ coverageItems: [{ status: 'MISSING' }] })}`
+  );
+  assert.deepEqual(bareClaimsWithCoverage.claims?.map((claim) => claim.blockId), ['p1_b1']);
+  assert.equal(bareClaimsWithCoverage.coverageItems?.[0].status, 'MISSING');
+
+  assert.throws(
+    () => parseAndValidateKnowledgeEvalJson(`${JSON.stringify(bareClaim)}{"notAClaim":true}`),
+    (err) => {
+      assert.equal(getKnowledgeEvalJsonRejectionCode(err), 'invalid_json');
+      return true;
+    }
+  );
+
+  const bareClaimsWithTruncatedTail = parseAndValidateKnowledgeEvalJson(
+    `${JSON.stringify(bareClaim)}{"blockId":"p1_b2","sourceText":"cut off"`
+  );
+  assert.deepEqual(bareClaimsWithTruncatedTail.claims?.map((claim) => claim.blockId), ['p1_b1']);
+
   // Valid JSON including unescaped LaTeX backslashes must parse cleanly
   const valid = parseAndValidateKnowledgeEvalJson(
     '```json\n{"claims":[{"sourcePage":1,"sourceText":"\\Delta x = v \\\cdot t","chapter":"C1","concept":"Chuyển động","importanceWeight":3,"evaluationStatus":"CORRECT","explanation":"Đúng","correctKnowledge":"\\Delta x = v \\cdot t"}],"coverageItems":[]}\n```'
