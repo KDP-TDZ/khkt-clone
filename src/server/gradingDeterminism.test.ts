@@ -14,6 +14,7 @@ import { DEFAULT_TASK_MODELS } from './modelDefaults.js';
 import { clearAiResponseCache, executeRoutedAiTask } from './modelRouter.js';
 import {
   getKnowledgeEvalJsonRejectionCode,
+  getKnowledgeEvalJsonStructuralDiagnostic,
   normalizePagesForCanonicalGrading,
   parseAndValidateKnowledgeEvalJson,
 } from './geminiPipeline.js';
@@ -176,6 +177,20 @@ test('parseAndValidateKnowledgeEvalJson rejects empty, truncated, or missing-cla
   );
   assert.equal(valid.claims?.length, 1);
   assert.equal(valid.claims?.[0].evaluationStatus, 'CORRECT');
+});
+
+test('JSON rejection diagnostics expose structure without exposing content', () => {
+  const diagnostic = getKnowledgeEvalJsonStructuralDiagnostic(
+    '{"claims":[{"sourceText":"student \\\"quote\\\""}],"coverageItems":[{"status":"MISSING"}]'
+  );
+  assert.ok(!/[A-Za-z0-9]/.test(diagnostic.prefix));
+  assert.match(diagnostic.prefix, /^\{"\*+"\s*:\s*\[\{"\*+"\s*:\s*"/);
+  assert.ok(!diagnostic.prefix.includes('claims'));
+  assert.ok(!diagnostic.prefix.includes('student'));
+  assert.equal(diagnostic.hasMarkdownFence, false);
+  assert.deepEqual(diagnostic.topLevelKeys, ['claims', 'coverageItems']);
+  assert.equal(diagnostic.errorClass, 'syntax_error');
+  assert.equal(typeof diagnostic.errorPosition, 'number');
 });
 
 test('Lite-style grading output keeps valid claims when optional or malformed claims are present', () => {

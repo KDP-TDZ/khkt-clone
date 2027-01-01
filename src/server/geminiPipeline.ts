@@ -318,6 +318,58 @@ function parseJsonObjectCandidate(candidate: string): Record<string, unknown> | 
   return null;
 }
 
+export function getKnowledgeEvalJsonStructuralDiagnostic(rawText: string): {
+  prefix: string;
+  hasMarkdownFence: boolean;
+  topLevelKeys: string[];
+  errorPosition: number | null;
+  errorClass: string;
+} {
+  const trimmed = (rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const prefix = trimmed.slice(0, 40).replace(/[\p{L}\p{N}]/gu, '*');
+  const topLevelKeys: string[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length && topLevelKeys.length < 12; i += 1) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      if (depth === 1) {
+        const match = trimmed.slice(i).match(/^"([^"\r\n]+)"\s*:/);
+        if (match) topLevelKeys.push(match[1]);
+      }
+      inString = true;
+    } else if (ch === '{') depth += 1;
+    else if (ch === '}') depth = Math.max(0, depth - 1);
+  }
+  let errorPosition: number | null = null;
+  let errorClass = 'none';
+  try {
+    JSON.parse(repairJsonLikeText(trimmed));
+  } catch (error) {
+    errorClass = error instanceof SyntaxError ? 'syntax_error' : 'parse_error';
+    const position = String(error instanceof Error ? error.message : error).match(/position (\d+)/i);
+    errorPosition = position ? Number(position[1]) : null;
+  }
+  return {
+    prefix,
+    hasMarkdownFence: /```/.test(trimmed),
+    topLevelKeys,
+    errorPosition,
+    errorClass,
+  };
+}
+
+function logKnowledgeEvalJsonRejection(rawText: string): void {
+  console.warn('[grading-json-rejection]', getKnowledgeEvalJsonStructuralDiagnostic(rawText));
+}
+
 function readBalancedJsonObject(source: string, start: number): { value: string; end: number } | null {
   let depth = 0;
   let inString = false;
@@ -385,6 +437,7 @@ function salvagePartialKnowledgeEvalJson(rawText: string): RawKnowledgeEvalResul
 export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledgeEvalResult {
   const trimmed = (rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (!trimmed) {
+    logKnowledgeEvalJsonRejection(rawText);
     throw new KnowledgeEvalJsonError(
       'invalid_json',
       'Mô hình AI trả về phản hồi rỗng khi kiểm định kiến thức. Vui lòng thử chấm lại.'
@@ -396,6 +449,7 @@ export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledge
   if (!parsed) {
     const salvaged = salvagePartialKnowledgeEvalJson(trimmed);
     if (salvaged) return salvaged;
+    logKnowledgeEvalJsonRejection(rawText);
     throw new KnowledgeEvalJsonError(
       'invalid_json',
       'Phản hồi chấm điểm từ AI bị cắt cụt hoặc sai định dạng JSON. Hệ thống không trả kết quả rỗng giả — vui lòng thử lại.'
@@ -403,6 +457,7 @@ export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledge
   }
 
   if (!Array.isArray(parsed.claims)) {
+    logKnowledgeEvalJsonRejection(rawText);
     throw new KnowledgeEvalJsonError(
       'missing_claims',
       'Phản hồi kiểm định thiếu mảng mệnh đề (claims). Vui lòng chấm lại.'
@@ -410,6 +465,7 @@ export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledge
   }
   const usableClaims = parsed.claims.filter(isUsableKnowledgeClaim);
   if (usableClaims.length === 0) {
+    logKnowledgeEvalJsonRejection(rawText);
     throw new KnowledgeEvalJsonError(
       'empty_claims',
       'Phản hồi kiểm định có mảng claims rỗng. Vui lòng chấm lại.'
@@ -418,6 +474,7 @@ export function parseAndValidateKnowledgeEvalJson(rawText: string): RawKnowledge
   parsed.claims = usableClaims;
 
   if (parsed.coverageItems !== undefined && !Array.isArray(parsed.coverageItems)) {
+    logKnowledgeEvalJsonRejection(rawText);
     throw new KnowledgeEvalJsonError(
       'invalid_json',
       'Trường coverageItems trong phản hồi kiểm định không đúng định dạng mảng.'
@@ -1665,7 +1722,7 @@ export class KnowledgeAnalysisService {
 
     const coverageInstruction =
       rubricMode === 'fixed_textbook_rubric'
-        ? `- ĐÁNH GIÁ ĐỘ ĐẦY ĐỦ (coverageItems): BẮT BUỘC chấm đủ TẤT CẢ ${fixedRubric.criteria.length} tiêu chí KT01..KT${String(fixedRubric.criteria.length).padStart(2, '0')} từ bảng Rubric cố định bên dưới. Để tiết kiệm thời gian & token, với mỗi tiêu chí CHỈ xuất {"criterionId":"KTxx","status":"COVERED|PARTIALLY_COVERED|MISSING"} (chỉ thêm "suggestedAddition" ngắn ≤18 từ khi status khác COVERED; KHÔNG cần lặp lại concept/chapter/referenceExcerpt vì máy chủ tự điền từ Rubric).`
+        ? `- ĐÁNH GIÁ ĐỘ ĐẦY ĐỦ (coverageItems): BẮT BUỘC chấm đủ TẤT CẢ ${fixedRubric.criteria.length} tiêu chí KT01..KT${String(fixedRubric.criteria.length).padStart(2, '0')} từ bảng Rubric cố định bên dưới. Để tiết kiệm thời gian & token, với mỗi tiêu chí CHỈ xuất một JSON object có criterionId và status; status phải là một trong các giá trị COVERED, PARTIALLY_COVERED hoặc MISSING (chỉ thêm suggestedAddition ngắn ≤18 từ khi status khác COVERED; KHÔNG cần lặp lại concept/chapter/referenceExcerpt vì máy chủ tự điền từ Rubric).`
         : rubricMode === 'scope_guided'
         ? '- ĐÁNH GIÁ ĐỘ ĐẦY ĐỦ (coverageItems): Đánh giá các ý trọng tâm theo phạm vi chương/mục trong bài, phân loại rõ COVERED / PARTIALLY_COVERED / MISSING.'
         : '- Không có rubric SGK cố định: vẫn BẮT BUỘC ghi nhận trong "claims" (trạng thái PARTIALLY_CORRECT) và "coverageItems" (PARTIALLY_COVERED/MISSING) mọi điều kiện áp dụng cốt lõi, trường hợp biên hoặc quy tắc trọng tâm bị bỏ sót xuyên suốt toàn bài.';
