@@ -224,6 +224,56 @@ describe('adaptiveApiPlan — block & claim splitting and deterministic merging'
     assert.equal(`${h1[0].text}\n${h2[0].text}`, giant);
   });
 
+  it('drops same-page OCR fragments but keeps the fuller claim and never drops MISSING fragments', () => {
+    const claim = (sourceText: string, evaluationStatus = 'INCORRECT') => ({
+      blockId: `p1_${sourceText.length}`,
+      sourcePage: 1,
+      sourceText,
+      chapter: 'Cơ học',
+      concept: 'Quỹ đạo',
+      importanceWeight: 3,
+      evaluationStatus,
+      explanation: 'Sai.',
+      correctKnowledge: 'Đúng.',
+    });
+
+    const eval1 = {
+      claims: [claim('quỹ đạo là đường t'), claim('n t.')],
+      coverageItems: [], strengths: [], weaknesses: [], suggestions: [],
+    };
+    const eval2 = {
+      claims: [claim('Quỹ đạo là đường tròn t.')],
+      coverageItems: [], strengths: [], weaknesses: [], suggestions: [],
+    };
+    assert.deepEqual(
+      reconcileDualFullContextGradings(eval1, eval2).claims.map((c) => c.sourceText),
+      ['Quỹ đạo là đường tròn t.']
+    );
+    assert.deepEqual(
+      mergeClusterGradings([eval1, eval2]).claims.map((c) => c.sourceText),
+      ['Quỹ đạo là đường tròn t.']
+    );
+
+    const missing = claim('n t.', 'MISSING');
+    const withMissing = mergeClusterGradings([
+      { claims: [missing], coverageItems: [], strengths: [], weaknesses: [], suggestions: [] },
+      eval2,
+    ]);
+    assert.equal(withMissing.claims.length, 2);
+    assert.ok(withMissing.claims.some((c) => c.evaluationStatus === 'MISSING'));
+  });
+
+  it('does not retain pure heading claims during either merge path', () => {
+    const heading = {
+      blockId: 'p1_heading', sourcePage: 1, sourceText: 'Công thức quãng đường:',
+      chapter: 'Cơ học', concept: 'Tiêu đề', importanceWeight: 1,
+      evaluationStatus: 'CORRECT', explanation: 'Đúng.', correctKnowledge: '',
+    };
+    const payload = { claims: [heading], coverageItems: [], strengths: [], weaknesses: [], suggestions: [] };
+    assert.equal(reconcileDualFullContextGradings(payload, payload).claims.length, 0);
+    assert.equal(mergeClusterGradings([payload]).claims.length, 0);
+  });
+
   it('splits claims into 2 balanced halves and merges coverage with strict precedence', () => {
     const [c1, c2] = splitClaimsIntoTwoHalves(['c1', 'c2', 'c3', 'c4', 'c5']);
     assert.deepEqual(c1, ['c1', 'c2', 'c3']);

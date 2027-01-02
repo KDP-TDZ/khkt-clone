@@ -140,6 +140,11 @@ export interface TokenTelemetry {
 export const STRICT_GRADING_MIN_OUTPUT_TOKENS = 4096;
 export const GRADING_CLUSTER_OUTPUT_TOKENS = 6144;
 export const GRADING_COMPENSATION_OUTPUT_TOKENS = 4096;
+export const MAX_GRADING_CLUSTER_JOBS = 8;
+export const MAX_GRADING_RESCUE_JOBS = 6;
+export const MAX_GRADING_SPLIT_DEPTH = 2;
+export const GRADING_OVERSIZED_BLOCK_LIMIT = 12;
+export const GRADING_OVERSIZED_TOKEN_LIMIT = 6500;
 
 function accumulateRawTokens(
   acc: TokenTelemetry,
@@ -1957,7 +1962,7 @@ export class KnowledgeAnalysisService {
         preferredFallbackModelId: resolvedFallbackModel,
         overallTimeoutMs,
         maxFallbackRetries: 0,
-        primary429RetryBackoffMs: 2_500,
+        primary429RetryBackoffMs: 0,
         extractExecutionMeta: (res) => ({
           actualModel: res.resolvedModel,
           systemFingerprint: res.systemFingerprint,
@@ -2005,8 +2010,6 @@ export class KnowledgeAnalysisService {
     const markClusterUnassessed = (job: { blocks: GradingClusterBlock[] }) => {
       for (const block of job.blocks) unassessedBlockIds.add(block.blockId);
     };
-    const emptySections = sections.filter((s) => !s.hasContent);
-    const isEmptyHeading = (text: string) => emptySections.some((s) => s.heading === text.trim());
     const blockMap = new Map(pages.flatMap((p) => p.blocks.map((b) => [b.blockId, b] as const)));
     const buildClusterPrompt = (
       targetBlocks: GradingClusterBlock[],
@@ -2036,7 +2039,8 @@ export class KnowledgeAnalysisService {
               .slice(0, 1_400)
           : textbookSlice.slice(0, 2_200);
 
-      const readOnlyContext = buildCompactReadOnlyContext(pages, assignedBlockIds, 900);
+      const readOnlyContext = buildCompactReadOnlyContext(pages, assignedBlockIds, 900)
+        .replace(/\[(p\d+_b\d+)\]/g, '[context:$1]');
       const formattedTarget = formatClusterBlocksForPrompt(
         targetBlocks,
         ocrConfirmed,
@@ -2073,9 +2077,18 @@ export class KnowledgeAnalysisService {
       index: number;
       slot: AdaptiveSlotNumber;
       blocks: GradingClusterBlock[];
+      splitDepth?: number;
       compensation?: boolean;
     };
-    const jobs: Job[] = [...gradingClusters];
+    const emptySections = sections.filter((s) => !s.hasContent);
+    const isEmptyHeading = (text: string) => emptySections.some((s) => s.heading === text.trim());
+    const jobs: Job[] = gradingClusters
+      .filter((cluster) => cluster.blocks.some((block) => !isEmptyHeading(block.text)))
+      .map((cluster) => ({
+        ...cluster,
+        blocks: cluster.blocks.filter((block) => !isEmptyHeading(block.text)),
+      }));
+    let rescueJobCount = 0;
     const results: Array<{
       job: Job;
       res: RoutedAiTaskResult<ProviderJsonResult<RawKnowledgeEvalResult>>;
@@ -2090,19 +2103,33 @@ export class KnowledgeAnalysisService {
       const full = gradingClusters.length === 1 && clusterId === gradingClusters[0].clusterId;
       const prompt = full ? analysisPrompt : buildClusterPrompt(blocks, clusterId);
       const schema = full ? gradeSchemaHint : clusterSchema;
-      const oversized = blocks.length > 8 || estimatedTokens(prompt, schema) > 4000;
+      const oversized =
+        blocks.length > GRADING_OVERSIZED_BLOCK_LIMIT ||
+        estimatedTokens(prompt, schema) > GRADING_OVERSIZED_TOKEN_LIMIT;
       const halves = splitBlocksByAtomicUnits(blocks) ?? splitStudentBlocksIntoTwoHalves(blocks);
-      const canSplit = halves[1].length > 0 && (blocks.length > 1 || blocks[0].text.length > 800);
-      const enqueueHalves = () => {
+      const canSplit =
+        halves[1].length > 0 &&
+        (blocks.length > 1 || blocks[0].text.length > 2_000);
+      const enqueueHalves = (): boolean => {
+        if (
+          !canSplit ||
+          (job.splitDepth ?? 0) >= MAX_GRADING_SPLIT_DEPTH ||
+          rescueJobCount + 2 > MAX_GRADING_RESCUE_JOBS
+        ) {
+          return false;
+        }
+        rescueJobCount += 2;
         halves.forEach((half, i) => jobs.push({
           ...job,
           clusterId: `${clusterId}.${i + 1}`,
           slot: i === 0 ? slot : slot === 1 ? 2 : 1,
+          splitDepth: (job.splitDepth ?? 0) + 1,
           // A split paragraph still anchors to its original OCR block.
           blocks: blocks.length === 1 ? [{ ...blocks[0], text: half[0].text }] : half,
         }));
+        return true;
       };
-      if (oversized && canSplit) return enqueueHalves();
+      if (oversized && enqueueHalves()) return;
       const compact = !full || oversized;
       const jobDeadlineMs = Date.now() + Math.min(34_000, remainingBudgetMs(8_000));
       try {
@@ -2145,15 +2172,24 @@ export class KnowledgeAnalysisService {
           }));
         const coverage = findUncoveredGradableBlocks(blocks.filter((b) => !isEmptyHeading(b.text)), claims, isNonGradableLeadInClaim);
         if (coverage.needsCompensation) {
-          if (job.compensation) {
+          if (job.compensation || rescueJobCount >= MAX_GRADING_RESCUE_JOBS) {
             incompleteClusters.push(clusterId);
             markClusterUnassessed(job);
-          } else jobs.push({ ...job, clusterId: `${clusterId}.comp`, slot: slot === 1 ? 2 : 1,
-            blocks: coverage.uncoveredBlocks, compensation: true });
+          } else {
+            rescueJobCount += 1;
+            jobs.push({ ...job, clusterId: `${clusterId}.comp`, slot: slot === 1 ? 2 : 1,
+              blocks: coverage.uncoveredBlocks, compensation: true });
+          }
         }
         results.push({ job, res, payload: { ...payload, claims } });
       } catch (err) {
-        if (err instanceof ClusterLengthError && canSplit) return enqueueHalves();
+        const lengthFailure = err instanceof ClusterLengthError ||
+          /finish_reason=length|Truncated response/i.test(err instanceof Error ? err.message : String(err));
+        if (lengthFailure && enqueueHalves()) return;
+        if (canSplit && enqueueHalves()) {
+          incompleteClusters.push(clusterId);
+          return;
+        }
         throw err;
       }
     };
@@ -2518,7 +2554,7 @@ export class KnowledgeAnalysisService {
           preferredFallbackModelId: verifierChoice.fallbackModel,
           overallTimeoutMs: verifyOverallTimeoutMs,
           maxFallbackRetries: 0,
-          primary429RetryBackoffMs: 2_500,
+          primary429RetryBackoffMs: 0,
           extractExecutionMeta: (out) => ({
             actualModel: out.resolvedModel,
             systemFingerprint: out.systemFingerprint,

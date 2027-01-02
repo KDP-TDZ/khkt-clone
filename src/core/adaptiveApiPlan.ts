@@ -393,6 +393,44 @@ function normalizeMergeKey(val: string | undefined): string {
     .trim();
 }
 
+function isPureHeadingSourceText(sourceText: string): boolean {
+  const text = String(sourceText || '').normalize('NFC').trim();
+  if (!text || text.length > 140) return false;
+  if (/^(chương|bài|mục|phần|[ivxlcdm]+\.|[a-z]\)|\d+[.)])\s+/i.test(text)) return true;
+  return /^(trong đó|chú ý|lưu ý|giải thích)\s*:?$|[:：]$/.test(text);
+}
+
+function dedupeFragmentClaims<T extends ReconcilableRawClaim>(claims: T[]): T[] {
+  const kept: T[] = [];
+  for (const claim of claims) {
+    const source = normalizeMergeKey(claim.sourceText);
+    if (!source || isPureHeadingSourceText(claim.sourceText)) continue;
+
+    let drop = false;
+    const fragmentIndexes: number[] = [];
+    for (let i = 0; i < kept.length; i += 1) {
+      const existing = kept[i];
+      if ((Number(existing.sourcePage) || 1) !== (Number(claim.sourcePage) || 1)) continue;
+      const existingSource = normalizeMergeKey(existing.sourceText);
+      if (!existingSource || existingSource === source) continue;
+      if (!existingSource.includes(source) && !source.includes(existingSource)) continue;
+      // Never remove a MISSING claim merely because OCR produced a fuller fragment.
+      if (existing.evaluationStatus === 'MISSING' || claim.evaluationStatus === 'MISSING') continue;
+      if (existingSource.includes(source)) {
+        drop = true;
+        break;
+      }
+      fragmentIndexes.push(i);
+    }
+    if (drop) continue;
+    for (let i = fragmentIndexes.length - 1; i >= 0; i -= 1) {
+      kept.splice(fragmentIndexes[i], 1);
+    }
+    kept.push(claim);
+  }
+  return kept;
+}
+
 function deduplicateStringsPreserveOrder(listA: string[], listB: string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -563,12 +601,11 @@ export function reconcileDualFullContextGradings<
 
   const makeClaimKey = (c: TClaim): string => {
     const loc = (c.blockId || `p${c.sourcePage || 1}`).trim().replace(/_part2$/, '');
-    const src = normalizeMergeKey(c.sourceText).slice(0, 140);
+    const src = normalizeMergeKey(c.sourceText);
     return `${loc}|${src}`;
   };
 
-  for (const c of [...(eval1.claims || []), ...(eval2.claims || [])]) {
-    if (!c || !String(c.sourceText || '').trim()) continue;
+  for (const c of dedupeFragmentClaims([...((eval1.claims || []) as TClaim[]), ...((eval2.claims || []) as TClaim[])])) {
     const key = makeClaimKey(c);
     const existing = claimMap.get(key);
     if (!existing) {
@@ -1608,11 +1645,12 @@ export function mergeClusterGradings<
   const claimMap = new Map<string, TClaim>();
   const claimOrder: string[] = [];
 
-  for (const payload of clusterPayloads || []) {
-    for (const c of payload?.claims || []) {
-      if (!c || !String(c.sourceText || '').trim()) continue;
+  const claimsToMerge = dedupeFragmentClaims(
+    (clusterPayloads || []).flatMap((payload) => (payload?.claims || []) as TClaim[])
+  );
+  for (const c of claimsToMerge) {
       const loc = (c.blockId || `p${c.sourcePage || 1}`).trim().replace(/_part2$/, '');
-      const key = `${loc}|${normalizeMergeKey(c.sourceText).slice(0, 140)}`;
+      const key = `${loc}|${normalizeMergeKey(c.sourceText)}`;
       const existing = claimMap.get(key);
       if (!existing) {
         claimMap.set(key, { ...c });
@@ -1635,7 +1673,6 @@ export function mergeClusterGradings<
           matchedPage: existing.matchedPage ?? c.matchedPage,
         });
       }
-    }
   }
 
   let mergedCoverage: TCov[] = [];

@@ -13,7 +13,14 @@ import {
 import type { ReferenceChunk, SubjectId, SystemAiConfig } from '../core/types.js';
 import { getAuthoritativeAiConfigSnapshot, mergeTaskModels, updateAuthoritativeAiConfig } from './aiGuardService.js';
 import { llmDeadline, MIN_HOP_MS } from './llmAttempt.js';
-import { DocumentExtractionService, KnowledgeAnalysisService, LITE_GRADING_HOP_TIMEOUT_MS, OCR_FAST_TIMEOUT_MS } from './geminiPipeline.js';
+import {
+  DocumentExtractionService,
+  KnowledgeAnalysisService,
+  LITE_GRADING_HOP_TIMEOUT_MS,
+  MAX_GRADING_CLUSTER_JOBS,
+  MAX_GRADING_SPLIT_DEPTH,
+  OCR_FAST_TIMEOUT_MS,
+} from './geminiPipeline.js';
 import { callGeminiChatCompletion } from './geminiProvider.js';
 import { callGroqChatCompletion } from './groqProvider.js';
 
@@ -293,7 +300,7 @@ async function gradePages(
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
     const { messages, model } = JSON.parse(String(init?.body));
     const prompt: string = messages.at(-1).content;
-    const blocks = [...prompt.matchAll(/\[blockId=(p\d+_b\d+) [^\]]+\] ([^\n]+)/g)];
+    const blocks = [...prompt.matchAll(/\[(?:blockId=)?(p\d+_b\d+)(?: [^\]]+)?\] ([^\n]+)/g)];
     const response = intercept?.(blocks.map((m) => m[1]), model);
     if (response) return response;
     const claims = blocks.filter((m) => !m[2].startsWith('Phần ')).map(([, blockId, sourceText]) => ({
@@ -311,6 +318,43 @@ async function gradePages(
   const attempts = logs.mock.calls.filter((c) => c.arguments[0] === '[llm-attempt]').map((c) => c.arguments[1]);
   return { ...result, attempts };
 }
+
+test('one-page grading stays within the cluster-job and split-depth caps', async (t) => {
+  const result = await gradePages(t, ['Quỹ đạo là đường tròn. Vận tốc tiếp tuyến thay đổi theo thời gian.']);
+  assert.ok(result.attempts.length <= 4);
+  assert.ok(result.attempts.every((attempt) => String(attempt.clusterId).split('.').length - 1 <= 2));
+});
+
+test('recursive cluster splitting stops at the hard job and depth budgets', async (t) => {
+  const result = await gradePages(t, [`First ${'word '.repeat(6000)}last.`]);
+  assert.ok(result.attempts.length <= MAX_GRADING_CLUSTER_JOBS);
+  assert.ok(result.attempts.every((attempt) => String(attempt.clusterId).split('.').length - 1 <= MAX_GRADING_SPLIT_DEPTH));
+});
+test('Gemini 429 fails over to Groq without a second Gemini attempt', async () => {
+  const previous = process.env;
+  process.env = { ...previous, GEMINI_API_KEY: 'test_gemini', GROQ_API_KEY: 'gsk_test' };
+  clearAiResponseCache();
+  clearProviderCooldown();
+  try {
+    const calls: string[] = [];
+    const result = await executeRoutedAiTask({
+      taskType: 'knowledge_analysis',
+      config: createBaseConfig('gemini:gemini-4-hydrogen', 'groq:openai/gpt-oss-120b'),
+      bypassCache: true,
+      runWithModel: async (modelId) => {
+        calls.push(modelId);
+        if (modelId.startsWith('gemini:')) throw new Error('Gemini API error (HTTP 429): rate limit');
+        return { ok: true };
+      },
+    });
+    assert.equal(result.usedFallback, true);
+    assert.deepEqual(calls, ['gemini:gemini-4-hydrogen', 'groq:openai/gpt-oss-120b']);
+  } finally {
+    process.env = previous;
+    clearAiResponseCache();
+    clearProviderCooldown();
+  }
+});
 
 const motionDefinitions = 's là quãng đường (m); v là vận tốc (m/s); t là thời gian';
 
@@ -396,7 +440,7 @@ test('all eight sections count, including two consecutive empty headings omitted
 });
 
 test('large prompts split before the first request, retaining both ends of the same OCR block', async (t) => {
-  const large = `First ${'word '.repeat(3000)}last.`;
+  const large = `First ${'word '.repeat(7000)}last.`;
   const result = await gradePages(t, [large, 'The sum of two and three is five.']);
   const parts = result.claims.filter((c) => c.blockId === 'p1_b1');
   assert.ok(parts.length >= 2);

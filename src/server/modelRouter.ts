@@ -361,8 +361,12 @@ export async function callWithTimeout<T>(
 export function isTransientProviderError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   // The provider has already retried these or declined the retry for lack of time.
-  if (msg.includes('vượt quá thời gian chờ') || msg.includes('finish_reason=length') ||
-      /^(429 RESOURCE_EXHAUSTED \(Groq\)|Groq API error \(HTTP 413|Gemini (?:HTTP 413|429))/.test(msg)) {
+  if (
+    msg.includes('vượt quá thời gian chờ') ||
+    msg.includes('finish_reason=length') ||
+    /Gemini.*(?:HTTP\s+)?429/i.test(msg) ||
+    /^(429 RESOURCE_EXHAUSTED \(Groq\)|Groq API error \(HTTP 413|Gemini (?:HTTP 413|429))/.test(msg)
+  ) {
     return false;
   }
   return (
